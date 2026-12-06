@@ -3,6 +3,8 @@ project(AIDA-X VERSION 1.1.0)
 
 set(CMAKE_POLICY_DEFAULT_CMP0063 NEW)
 set(CMAKE_POLICY_DEFAULT_CMP0069 NEW)
+# RTNeural submodule declares cmake_minimum_required(VERSION 3.1), rejected by CMake >= 4.0 without this.
+set(CMAKE_POLICY_VERSION_MINIMUM 3.5 CACHE STRING "Minimum CMake policy version for submodules")
 
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_CXX_STANDARD 17)

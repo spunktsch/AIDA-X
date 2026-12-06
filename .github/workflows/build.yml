@@ -18,6 +18,10 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+env:
+  # macos-15 ships CMake 4.x, which rejects modules/rtneural's cmake_minimum_required(VERSION 3.1) otherwise.
+  CMAKE_POLICY_VERSION_MINIMUM: "3.5"
+
 jobs:
   linux:
     strategy:
