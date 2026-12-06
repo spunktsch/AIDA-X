@@ -189,8 +189,11 @@ jobs:
           cat ./*.sha256 > SHA256SUMS
           ls -la
       # No codesigning/notarization yet (needs Apple/Windows signing secrets).
+      # Coordinated with build.yml: both workflows upload distinct asset names to the same v* release.
       - uses: softprops/action-gh-release@v2
         with:
+          tag_name: ${{ github.ref_name }}
+          name: ${{ github.ref_name }}
           files: |
             dist/*.zip
             dist/SHA256SUMS
