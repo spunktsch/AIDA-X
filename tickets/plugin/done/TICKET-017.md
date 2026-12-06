@@ -1,10 +1,10 @@
 ---
 id: TICKET-017
-status: active
+status: done
 assignee:
 priority: high
 created: 2026-11-07
-updated: 2026-11-07
+updated: 2026-12-06
 ---
 
 # Wire neural model and cabinet IR stages into the plugin
@@ -28,7 +28,7 @@ Depends on TICKET-016 and TICKET-018.
 - [x] Tests written
 - [x] Self-review passed
 - [ ] PR created
-- [ ] Merged
+- [x] Merged (into integration/rust-core, 97eaa74)
 
 ## Results
 

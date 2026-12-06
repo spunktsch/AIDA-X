@@ -1,10 +1,10 @@
 ---
 id: TICKET-016
-status: active
+status: done
 assignee:
 priority: critical
 created: 2026-11-07
-updated: 2026-11-07
+updated: 2026-12-06
 ---
 
 # RTNeural FFI backend for real-time neural inference
@@ -29,7 +29,7 @@ Builds on Windows (MSVC) and Linux; macOS/iOS/WASM noted as follow-up. Submodule
 - [x] Tests written
 - [x] Self-review passed
 - [ ] PR created
-- [ ] Merged
+- [x] Merged (into integration/rust-core, a29faf1)
 
 ## Results
 

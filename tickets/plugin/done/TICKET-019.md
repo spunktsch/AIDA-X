@@ -1,10 +1,10 @@
 ---
 id: TICKET-019
-status: active
+status: done
 assignee:
 priority: high
 created: 2026-11-07
-updated: 2026-11-07
+updated: 2026-12-06
 ---
 
 # Non-realtime file loading, state restore and default model/IR
@@ -26,7 +26,7 @@ Depends on TICKET-017. Coordinate with TICKET-014 (asset bundle).
 - [x] Tests written
 - [x] Self-review passed
 - [ ] PR created
-- [ ] Merged
+- [x] Merged (into integration/rust-core, 97eaa74)
 
 ## Results
 

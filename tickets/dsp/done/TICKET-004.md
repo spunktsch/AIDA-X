@@ -1,10 +1,10 @@
 ---
 id: TICKET-004
-status: active
+status: done
 assignee:
 priority: critical
 created: 2026-11-01
-updated: 2026-11-07
+updated: 2026-12-06
 ---
 
 # Implement neural model JSON loader with candle inference
@@ -39,7 +39,7 @@ Commit 32b4247 never compiled with `--features candle` (65 errors) and its math 
 - [x] Tests written
 - [x] Self-review passed
 - [ ] PR created
-- [ ] Merged
+- [x] Merged (into integration/rust-core, 8d95692)
 
 ## Review 2026-11-07
 All criteria met; candle is now an optional offline backend.

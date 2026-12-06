@@ -1,10 +1,10 @@
 ---
 id: TICKET-022
-status: active
+status: done
 assignee:
 priority: medium
 created: 2026-11-07
-updated: 2026-11-07
+updated: 2026-12-06
 ---
 
 # Golden-reference tests for biquad/tone control against C++
@@ -26,7 +26,7 @@ SIMD optimisation out of scope (separate ticket if profiling shows need).
 - [x] Tests written
 - [x] Self-review passed
 - [ ] PR created
-- [ ] Merged
+- [x] Merged (into integration/rust-core, 304346b)
 
 ## Results
 

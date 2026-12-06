@@ -1,10 +1,10 @@
 ---
 id: TICKET-024
-status: active
+status: done
 assignee:
 priority: high
 created: 2026-11-07
-updated: 2026-11-07
+updated: 2026-12-06
 ---
 
 # AtomicModel may free a retired model on the audio thread
@@ -26,7 +26,7 @@ See TICKET-017 "## Results".
 - [x] Tests written
 - [x] Self-review passed
 - [ ] PR created
-- [ ] Merged
+- [x] Merged (into integration/rust-core, ef35d81)
 
 ## Results
 - New `aidadx_core::handoff::Handoff<T>` (moved from `aidadx_plugin/src/handoff.rs`, now deleted). API: `new`, `publish(impl Into<Box<T>>)` (collects garbage first, latest wins), `collect_garbage`, `take(&mut Option<Box<T>>) -> bool` (consumer, never allocates/frees; defers the swap while the retired slot is full), `has_pending`, `has_retired`, `#[doc(hidden)] publish_without_gc`.
