@@ -3,6 +3,8 @@ project(AIDA-X VERSION 1.1.0)
 
 set(CMAKE_POLICY_DEFAULT_CMP0063 NEW)
 set(CMAKE_POLICY_DEFAULT_CMP0069 NEW)
+# RTNeural submodule declares cmake_minimum_required(VERSION 3.1), rejected by CMake >= 4.0 without this.
+set(CMAKE_POLICY_VERSION_MINIMUM 3.5 CACHE STRING "Minimum CMake policy version for submodules")
 
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_CXX_STANDARD 17)
@@ -158,10 +160,10 @@ add_custom_command(
   POST_BUILD
   COMMAND utils/windows-installer.sh "${CMAKE_BINARY_DIR}" "${CMAKE_PROJECT_VERSION}"
   DEPENDS AIDA-X-clap AIDA-X-lv2 AIDA-X-lv2-ui AIDA-X-vst2 AIDA-X-vst3 AIDA-X-Standalone-jack
-  OUTPUT "${CMAKE_SOURCE_DIR}/utils/inno/AIDA-X-${CMAKE_PROJECT_VERSION}-win64-installer.exe"
+  OUTPUT "${CMAKE_BINARY_DIR}/AIDA-X-${CMAKE_PROJECT_VERSION}-win64-installer.exe"
   WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
 )
 add_custom_target(AIDA-X-Installer ALL
-  DEPENDS "${CMAKE_SOURCE_DIR}/utils/inno/AIDA-X-${CMAKE_PROJECT_VERSION}-win64-installer.exe"
+  DEPENDS "${CMAKE_BINARY_DIR}/AIDA-X-${CMAKE_PROJECT_VERSION}-win64-installer.exe"
 )
 endif()
