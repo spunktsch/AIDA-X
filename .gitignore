@@ -12,3 +12,5 @@
 !/tickets/_meta.json
 /.claude/worktrees/
 /.claude/settings.local.json
+/.agents/
+/PROJECT.md
