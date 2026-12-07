@@ -76,8 +76,8 @@ pub enum FrequencySmoothing {
     /// C++ `setParameterValue()` parity (`src/aidadsp-plugin.cpp:512-555`).
     #[default]
     Immediate,
-    /// Allocation-free per-sample [`LinearValueSmoother`] ramp of duration `ramp_seconds`
-    /// updating biquad cutoff `fc` continuously while ramping.
+    /// Allocation-free per-sample `f64` linear ramp of duration `ramp_seconds` updating
+    /// biquad cutoff `fc` continuously while ramping and settling cleanly to the target.
     Linear { ramp_seconds: f32 },
 }
 
@@ -104,10 +104,10 @@ pub struct AidaEngine {
     param1: LinearValueSmoother,
     param2: LinearValueSmoother,
 
-    antialiasing_smoother: LinearValueSmoother,
-    bass_freq_smoother: LinearValueSmoother,
-    mid_freq_smoother: LinearValueSmoother,
-    treble_freq_smoother: LinearValueSmoother,
+    antialiasing_smoother: FreqRamp,
+    bass_freq_smoother: FreqRamp,
+    mid_freq_smoother: FreqRamp,
+    treble_freq_smoother: FreqRamp,
 
     /// Copy of the unprocessed input (`bypassInplaceBuffer`).
     dry: Vec<f32>,
@@ -152,10 +152,10 @@ impl AidaEngine {
             cabsim_gain: ExponentialValueSmoother::with_time_constant(0.1),
             param1: LinearValueSmoother::with_time_constant(0.1),
             param2: LinearValueSmoother::with_time_constant(0.1),
-            antialiasing_smoother: LinearValueSmoother::new(),
-            bass_freq_smoother: LinearValueSmoother::new(),
-            mid_freq_smoother: LinearValueSmoother::new(),
-            treble_freq_smoother: LinearValueSmoother::new(),
+            antialiasing_smoother: FreqRamp::new(),
+            bass_freq_smoother: FreqRamp::new(),
+            mid_freq_smoother: FreqRamp::new(),
+            treble_freq_smoother: FreqRamp::new(),
             dry: Vec::new(),
             cab_in: Vec::new(),
             model: None,
@@ -189,16 +189,12 @@ impl AidaEngine {
     /// Configures cutoff frequency smoothing (`Immediate` C++ parity vs `Linear`).
     pub fn set_frequency_smoothing(&mut self, smoothing: FrequencySmoothing) {
         self.frequency_smoothing = smoothing;
-        let tc = freq_ramp_seconds(smoothing);
-        self.antialiasing_smoother.set_time_constant(tc);
-        self.bass_freq_smoother.set_time_constant(tc);
-        self.mid_freq_smoother.set_time_constant(tc);
-        self.treble_freq_smoother.set_time_constant(tc);
-        if tc == 0.0 {
-            self.antialiasing_smoother.clear_to_target_value();
-            self.bass_freq_smoother.clear_to_target_value();
-            self.mid_freq_smoother.clear_to_target_value();
-            self.treble_freq_smoother.clear_to_target_value();
+        let sr = self.sample_rate;
+        self.antialiasing_smoother.set_config(smoothing, sr);
+        self.bass_freq_smoother.set_config(smoothing, sr);
+        self.mid_freq_smoother.set_config(smoothing, sr);
+        self.treble_freq_smoother.set_config(smoothing, sr);
+        if !self.is_freq_smoothing_linear() {
             self.sync_biquad_cutoffs_to_targets();
         }
     }
@@ -291,16 +287,15 @@ impl AidaEngine {
         self.param2.set_sample_rate(sr);
         self.param2.set_target_value(p.param2 as f64);
 
-        let tc = freq_ramp_seconds(self.frequency_smoothing);
+        let smoothing = self.frequency_smoothing;
         for (smoother, target) in [
             (&mut self.antialiasing_smoother, p.antialiasing as f64),
             (&mut self.bass_freq_smoother, p.bass_freq as f64),
             (&mut self.mid_freq_smoother, p.mid_freq as f64),
             (&mut self.treble_freq_smoother, p.treble_freq as f64),
         ] {
-            smoother.set_time_constant(tc);
-            smoother.set_sample_rate(sr);
-            smoother.set_target_value(target);
+            smoother.set_config(smoothing, sr);
+            smoother.set_target(target);
         }
 
         // max 60 fps meter refresh (`(uint32_t)(sr * 0.016666)`)
@@ -353,10 +348,10 @@ impl AidaEngine {
         self.cabsim_gain.clear_to_target_value();
         self.param1.clear_to_target_value();
         self.param2.clear_to_target_value();
-        self.antialiasing_smoother.clear_to_target_value();
-        self.bass_freq_smoother.clear_to_target_value();
-        self.mid_freq_smoother.clear_to_target_value();
-        self.treble_freq_smoother.clear_to_target_value();
+        self.antialiasing_smoother.clear_to_target();
+        self.bass_freq_smoother.clear_to_target();
+        self.mid_freq_smoother.clear_to_target();
+        self.treble_freq_smoother.clear_to_target();
         self.sync_biquad_cutoffs_to_targets();
         for bq in [
             &mut self.dc_blocker,
@@ -396,7 +391,7 @@ impl AidaEngine {
 
     #[inline]
     fn is_freq_smoothing_linear(&self) -> bool {
-        freq_ramp_seconds(self.frequency_smoothing) > 0.0
+        freq_ramp_samples(self.frequency_smoothing, self.sample_rate) > 0
     }
 
     /// `setParameterValue()` for every parameter whose value differs from the last
@@ -410,10 +405,9 @@ impl AidaEngine {
         let smooth_freq = self.is_freq_smoothing_linear();
 
         if p.antialiasing != old.antialiasing {
-            self.antialiasing_smoother
-                .set_target_value(p.antialiasing as f64);
-            if !smooth_freq {
-                self.antialiasing_smoother.clear_to_target_value();
+            self.antialiasing_smoother.set_target(p.antialiasing as f64);
+            if !smooth_freq || self.antialiasing_smoother.is_settled() {
+                self.antialiasing_smoother.clear_to_target();
                 self.in_lpf.set_cutoff(in_lpf_cutoff(p.antialiasing));
             }
         }
@@ -424,9 +418,9 @@ impl AidaEngine {
             self.bass.set_peak_gain_db(p.bass_db as f64);
         }
         if p.bass_freq != old.bass_freq {
-            self.bass_freq_smoother.set_target_value(p.bass_freq as f64);
-            if !smooth_freq {
-                self.bass_freq_smoother.clear_to_target_value();
+            self.bass_freq_smoother.set_target(p.bass_freq as f64);
+            if !smooth_freq || self.bass_freq_smoother.is_settled() {
+                self.bass_freq_smoother.clear_to_target();
                 self.bass.set_cutoff(p.bass_freq as f64 / sr);
             }
         }
@@ -434,9 +428,9 @@ impl AidaEngine {
             self.mid.set_peak_gain_db(p.mid_db as f64);
         }
         if p.mid_freq != old.mid_freq {
-            self.mid_freq_smoother.set_target_value(p.mid_freq as f64);
-            if !smooth_freq {
-                self.mid_freq_smoother.clear_to_target_value();
+            self.mid_freq_smoother.set_target(p.mid_freq as f64);
+            if !smooth_freq || self.mid_freq_smoother.is_settled() {
+                self.mid_freq_smoother.clear_to_target();
                 self.mid.set_cutoff(p.mid_freq as f64 / sr);
             }
         }
@@ -453,10 +447,9 @@ impl AidaEngine {
             self.treble.set_peak_gain_db(p.treble_db as f64);
         }
         if p.treble_freq != old.treble_freq {
-            self.treble_freq_smoother
-                .set_target_value(p.treble_freq as f64);
-            if !smooth_freq {
-                self.treble_freq_smoother.clear_to_target_value();
+            self.treble_freq_smoother.set_target(p.treble_freq as f64);
+            if !smooth_freq || self.treble_freq_smoother.is_settled() {
+                self.treble_freq_smoother.clear_to_target();
                 self.treble.set_cutoff(p.treble_freq as f64 / sr);
             }
         }
@@ -535,6 +528,7 @@ impl AidaEngine {
         let internal_reset = std::mem::replace(&mut self.meter_reset_pending, false);
         let (mut meter_in, mut meter_out);
         if external_reset || internal_reset {
+            outputs.clear_meter_published();
             let floor = db_to_coeff(MINIMUM_METER_DB) as f32;
             meter_in = floor;
             meter_out = floor;
@@ -559,14 +553,21 @@ impl AidaEngine {
 
         // High-frequency roll-off (anti-aliasing low-pass). `d_isNotZero(v)`: |v| >= FLT_EPSILON.
         let dry = &self.dry[..n];
-        if smooth_freq && !is_settled(&self.antialiasing_smoother) {
-            for (d, o) in dry.iter().zip(out.iter_mut()) {
+        if smooth_freq && !self.antialiasing_smoother.is_settled() {
+            let ramp_n = n.min(self.antialiasing_smoother.remaining_samples());
+            for (d, o) in dry[..ramp_n].iter().zip(&mut out[..ramp_n]) {
                 let aa = self.antialiasing_smoother.next_f32();
+                self.in_lpf.set_cutoff(in_lpf_cutoff(aa));
                 if aa.abs() >= f32::EPSILON {
-                    self.in_lpf.set_cutoff(in_lpf_cutoff(aa));
                     *o = self.in_lpf.process(*d);
                 } else {
                     *o = *d;
+                }
+            }
+            if self.antialiasing_smoother.is_settled() {
+                self.in_lpf.set_cutoff(in_lpf_cutoff(p.antialiasing));
+                if ramp_n < n && p.antialiasing.abs() >= f32::EPSILON {
+                    self.in_lpf.process_buffer(&dry[ramp_n..], &mut out[ramp_n..]);
                 }
             }
         } else if p.antialiasing.abs() >= f32::EPSILON {
@@ -626,8 +627,7 @@ impl AidaEngine {
     #[inline]
     fn publish_meters(&mut self, meter_in: f32, meter_out: f32, outputs: &EngineOutputs) {
         if self.tmp_meter_frames >= self.meter_max_frame_count {
-            outputs.meter_in.store(meter_in, Ordering::Relaxed);
-            outputs.meter_out.store(meter_out, Ordering::Relaxed);
+            outputs.publish_meters(meter_in, meter_out);
             self.tmp_meter_frames -= self.meter_max_frame_count;
         }
         self.tmp_meter_in = meter_in;
@@ -637,11 +637,13 @@ impl AidaEngine {
     /// `applyToneControls()`: in BANDPASS mode only the mid filter runs.
     fn apply_tone_controls(&mut self, buf: &mut [f32]) {
         let sr = self.sample_rate;
+        let p = self.params;
         let smooth_freq = self.is_freq_smoothing_linear();
-        if self.params.mid_type == MidType::Bandpass {
+        if p.mid_type == MidType::Bandpass {
             process_biquad_with_freq_smoother(
                 &mut self.mid,
                 &mut self.mid_freq_smoother,
+                p.mid_freq,
                 sr,
                 smooth_freq,
                 buf,
@@ -651,6 +653,7 @@ impl AidaEngine {
             process_biquad_with_freq_smoother(
                 &mut self.bass,
                 &mut self.bass_freq_smoother,
+                p.bass_freq,
                 sr,
                 smooth_freq,
                 buf,
@@ -658,6 +661,7 @@ impl AidaEngine {
             process_biquad_with_freq_smoother(
                 &mut self.mid,
                 &mut self.mid_freq_smoother,
+                p.mid_freq,
                 sr,
                 smooth_freq,
                 buf,
@@ -665,6 +669,7 @@ impl AidaEngine {
             process_biquad_with_freq_smoother(
                 &mut self.treble,
                 &mut self.treble_freq_smoother,
+                p.treble_freq,
                 sr,
                 smooth_freq,
                 buf,
@@ -732,20 +737,132 @@ impl Default for AidaEngine {
     }
 }
 
+/// Upper bound on linear frequency ramp duration (seconds) so pathological inputs like
+/// `f32::MAX` still converge deterministically in finite time.
+const MAX_FREQ_RAMP_SECONDS: f64 = 60.0;
+/// Upper bound on ramp sample count (`<= 2^32`, exact in `f64`).
+const MAX_FREQ_RAMP_SAMPLES: f64 = (1_u64 << 32) as f64;
+
+/// Allocation-free `f64` sample-counted linear ramp for biquad cutoff frequencies.
+///
+/// Unlike [`LinearValueSmoother`] (which uses `f32` state and an `f32::EPSILON` target
+/// deadband for `[0, 1]` conditioning), `FreqRamp` accumulates in `f64` with zero target
+/// deadband and counts down an exact `u64` sample budget, preventing sub-ULP `f32` step
+/// stalls at kHz cutoffs and guaranteeing [`Self::is_settled`] becomes `true` once the
+/// ramp completes.
+#[derive(Debug, Clone, Copy)]
+struct FreqRamp {
+    current: f64,
+    target: f64,
+    step: f64,
+    remaining: u64,
+    ramp_samples: u64,
+}
+
+impl FreqRamp {
+    #[inline]
+    fn new() -> Self {
+        Self {
+            current: 0.0,
+            target: 0.0,
+            step: 0.0,
+            remaining: 0,
+            ramp_samples: 0,
+        }
+    }
+
+    #[inline]
+    fn set_config(&mut self, mode: FrequencySmoothing, sample_rate: f64) {
+        let new_ramp_samples = freq_ramp_samples(mode, sample_rate);
+        let prev_ramp_samples = self.ramp_samples;
+        self.ramp_samples = new_ramp_samples;
+        if new_ramp_samples == 0 {
+            self.clear_to_target();
+        } else if self.remaining > 0 {
+            let scaled = if prev_ramp_samples > 0 {
+                ((self.remaining as f64 / prev_ramp_samples as f64) * new_ramp_samples as f64)
+                    .round() as u64
+            } else {
+                new_ramp_samples
+            };
+            self.remaining = scaled.max(1);
+            self.step = (self.target - self.current) / (self.remaining as f64);
+        }
+    }
+
+    #[inline]
+    fn set_target(&mut self, target: f64) {
+        if !target.is_finite() || (target - self.target).abs() == 0.0 {
+            return;
+        }
+        self.target = target;
+        if self.ramp_samples == 0 || (self.target - self.current).abs() == 0.0 {
+            self.current = self.target;
+            self.step = 0.0;
+            self.remaining = 0;
+        } else {
+            self.remaining = self.ramp_samples;
+            self.step = (self.target - self.current) / (self.remaining as f64);
+        }
+    }
+
+    #[inline]
+    fn clear_to_target(&mut self) {
+        self.current = self.target;
+        self.step = 0.0;
+        self.remaining = 0;
+    }
+
+    #[inline]
+    fn is_settled(&self) -> bool {
+        self.remaining == 0
+    }
+
+    #[inline]
+    fn remaining_samples(&self) -> usize {
+        self.remaining.min(usize::MAX as u64) as usize
+    }
+
+    #[inline]
+    fn next_f32(&mut self) -> f32 {
+        if self.remaining == 0 {
+            return self.target as f32;
+        }
+        self.remaining -= 1;
+        if self.remaining == 0 {
+            self.current = self.target;
+            self.step = 0.0;
+        } else {
+            self.current += self.step;
+        }
+        self.current as f32
+    }
+}
+
 #[inline]
 fn is_settled(smoother: &LinearValueSmoother) -> bool {
     smoother.current_value() == smoother.target_value()
 }
 
 #[inline]
-fn freq_ramp_seconds(mode: FrequencySmoothing) -> f64 {
+fn freq_ramp_samples(mode: FrequencySmoothing, sample_rate: f64) -> u64 {
     match mode {
-        FrequencySmoothing::Immediate => 0.0,
+        FrequencySmoothing::Immediate => 0,
         FrequencySmoothing::Linear { ramp_seconds } => {
-            if ramp_seconds.is_finite() && ramp_seconds > 0.0 {
-                ramp_seconds as f64
+            if !ramp_seconds.is_finite()
+                || ramp_seconds <= 0.0
+                || !sample_rate.is_finite()
+                || sample_rate <= 0.0
+            {
+                0
             } else {
-                0.0
+                let secs = (ramp_seconds as f64).min(MAX_FREQ_RAMP_SECONDS);
+                let samples = (secs * sample_rate).round();
+                if !samples.is_finite() {
+                    MAX_FREQ_RAMP_SAMPLES as u64
+                } else {
+                    samples.clamp(1.0, MAX_FREQ_RAMP_SAMPLES) as u64
+                }
             }
         }
     }
@@ -754,16 +871,24 @@ fn freq_ramp_seconds(mode: FrequencySmoothing) -> f64 {
 #[inline]
 fn process_biquad_with_freq_smoother(
     bq: &mut Biquad,
-    smoother: &mut LinearValueSmoother,
+    smoother: &mut FreqRamp,
+    target_hz: f32,
     sample_rate: f64,
     smooth_freq: bool,
     buf: &mut [f32],
 ) {
-    if smooth_freq && !is_settled(smoother) {
-        for s in buf.iter_mut() {
+    if smooth_freq && !smoother.is_settled() {
+        let ramp_n = buf.len().min(smoother.remaining_samples());
+        for s in &mut buf[..ramp_n] {
             let hz = smoother.next_f32();
             bq.set_cutoff(hz as f64 / sample_rate);
             *s = bq.process(*s);
+        }
+        if smoother.is_settled() {
+            bq.set_cutoff(target_hz as f64 / sample_rate);
+            if ramp_n < buf.len() {
+                bq.process_inplace(&mut buf[ramp_n..]);
+            }
         }
     } else {
         bq.process_inplace(buf);
@@ -1528,5 +1653,235 @@ mod tests {
         // Next 300-sample block reaches frames = 812 (>= 799): held peak 0.5 publishes!
         e.process(&mut [0.0; 300], &out);
         assert_eq!(out.meter_in.load(Ordering::Relaxed), 0.5);
+    }
+
+    #[test]
+    fn linear_freq_smoothing_converges_on_small_steps_and_syncs_in_lpf_across_epsilon() {
+        use crate::pipeline::{AudioGraph, ParameterIndex};
+
+        // 1a. Challenge 1 reproducer: sub-ULP f32 step at 192 kHz, 100 ms ramp (+2 Hz at 4 kHz).
+        let sr = 192_000.0;
+        let p0 = ParamSnapshot {
+            antialiasing: 0.0,
+            eq_bypass: false,
+            dc_blocker: false,
+            mid_db: 8.0,
+            mid_q: 4.0,
+            mid_freq: 4000.0,
+            ..ParamSnapshot::default()
+        };
+        let mut g = AudioGraph::builder()
+            .sample_rate(sr)
+            .frequency_smoothing(FrequencySmoothing::Linear { ramp_seconds: 0.10 })
+            .params(p0)
+            .build();
+        g.set_parameter(ParameterIndex::MIDFREQ, 4002.0);
+        assert!(!g.engine().mid_freq_smoother.is_settled());
+        g.process(&mut vec![0.0_f32; 38_400]); // 2x the 100 ms ramp
+        assert!(g.engine().mid_freq_smoother.is_settled());
+
+        let mut g_target = AudioGraph::builder()
+            .sample_rate(sr)
+            .params(ParamSnapshot {
+                mid_freq: 4002.0,
+                ..p0
+            })
+            .build();
+        g_target.process(&mut vec![0.0_f32; 38_400]);
+
+        let tone: Vec<f32> = (0..2048)
+            .map(|i| (2.0 * std::f64::consts::PI * 4002.0 * i as f64 / sr).sin() as f32)
+            .collect();
+        let (mut a, mut b) = (tone.clone(), tone);
+        g.process(&mut a);
+        g_target.process(&mut b);
+        let err = a
+            .iter()
+            .zip(&b)
+            .map(|(x, y)| (x - y).abs())
+            .fold(0.0_f32, f32::max);
+        assert!(
+            err <= 1e-5,
+            "Challenge 1 (192 kHz): mid_freq stalled below target (err = {err})"
+        );
+
+        // 1b. Challenge 1 reproducer: +0.2 Hz step at 48 kHz, 50 ms ramp.
+        let sr48 = 48_000.0;
+        let mut g48 = AudioGraph::builder()
+            .sample_rate(sr48)
+            .frequency_smoothing(FrequencySmoothing::Linear { ramp_seconds: 0.05 })
+            .params(p0)
+            .build();
+        g48.set_parameter(ParameterIndex::MIDFREQ, 4000.2);
+        g48.process(&mut vec![0.0_f32; 4_800]);
+        assert!(g48.engine().mid_freq_smoother.is_settled());
+
+        let mut g48_target = AudioGraph::builder()
+            .sample_rate(sr48)
+            .params(ParamSnapshot {
+                mid_freq: 4000.2,
+                ..p0
+            })
+            .build();
+        g48_target.process(&mut vec![0.0_f32; 4_800]);
+        let tone48: Vec<f32> = (0..1024)
+            .map(|i| (2.0 * std::f64::consts::PI * 4000.2 * i as f64 / sr48).sin() as f32)
+            .collect();
+        let (mut a48, mut b48) = (tone48.clone(), tone48);
+        g48.process(&mut a48);
+        g48_target.process(&mut b48);
+        let err48 = a48
+            .iter()
+            .zip(&b48)
+            .map(|(x, y)| (x - y).abs())
+            .fold(0.0_f32, f32::max);
+        assert!(
+            err48 <= 1e-5,
+            "Challenge 1 (48 kHz): mid_freq stalled below target (err48 = {err48})"
+        );
+
+        // 1c. Pathological `ramp_seconds = f32::MAX` progresses immediately and settles cleanly
+        // within the capped `MAX_FREQ_RAMP_SECONDS` (60 s) window.
+        let sr_low = 4_000.0;
+        let mut g_max = AudioGraph::builder()
+            .sample_rate(sr_low)
+            .frequency_smoothing(FrequencySmoothing::Linear {
+                ramp_seconds: f32::MAX,
+            })
+            .params(ParamSnapshot {
+                mid_freq: 500.0,
+                ..p0
+            })
+            .build();
+        g_max.set_parameter(ParameterIndex::MIDFREQ, 1500.0);
+        g_max.process(&mut vec![0.0_f32; 4_000]); // 1.0 s into capped 60.0 s ramp
+        assert!(!g_max.engine().mid_freq_smoother.is_settled());
+        assert!(
+            g_max.engine().mid.params().cutoff_normalized > 505.0 / sr_low,
+            "f32::MAX ramp must make forward progress"
+        );
+        g_max.process(&mut vec![0.0_f32; 236_000]); // remaining 59.0 s -> 60.0 s total
+        assert!(g_max.engine().mid_freq_smoother.is_settled());
+        assert!(
+            (g_max.engine().mid.params().cutoff_normalized - 1500.0 / sr_low).abs() < 1e-12
+        );
+
+        // 2. Challenge 2 reproducer: stale `in_lpf` cutoff desync across `f32::EPSILON`.
+        let p_aa = ParamSnapshot {
+            antialiasing: 100.0,
+            eq_bypass: true,
+            dc_blocker: false,
+            ..ParamSnapshot::default()
+        };
+        let mut g_aa_ref = AudioGraph::builder()
+            .sample_rate(sr48)
+            .params(ParamSnapshot {
+                antialiasing: f32::EPSILON,
+                ..p_aa
+            })
+            .build();
+        g_aa_ref.process(&mut vec![0.0_f32; 1024]);
+        let hi: Vec<f32> = (0..1024)
+            .map(|i| (2.0 * std::f64::consts::PI * 16_000.0 * i as f64 / sr48).sin() as f32)
+            .collect();
+        let mut out_ref = hi.clone();
+        g_aa_ref.process(&mut out_ref);
+
+        for ramp_seconds in [1e-5_f32, 1e-3_f32] {
+            let mut g_aa = AudioGraph::builder()
+                .sample_rate(sr48)
+                .frequency_smoothing(FrequencySmoothing::Linear { ramp_seconds })
+                .params(p_aa)
+                .build();
+            g_aa.set_parameter(ParameterIndex::INLPF, 0.5 * f32::EPSILON);
+            g_aa.process(&mut vec![0.0_f32; 512]);
+            assert!(g_aa.engine().antialiasing_smoother.is_settled());
+
+            g_aa.set_parameter(ParameterIndex::INLPF, f32::EPSILON);
+            g_aa.process(&mut vec![0.0_f32; 512]);
+            assert!(g_aa.engine().antialiasing_smoother.is_settled());
+
+            let mut out_aa = hi.clone();
+            g_aa.process(&mut out_aa);
+            let aa_err = out_aa[512..]
+                .iter()
+                .zip(&out_ref[512..])
+                .map(|(x, y)| (x - y).abs())
+                .fold(0.0_f32, f32::max);
+            assert!(
+                aa_err <= 1e-5,
+                "Challenge 2 (ramp={ramp_seconds}): stale in_lpf cutoff desync (aa_err = {aa_err})"
+            );
+        }
+    }
+
+    #[test]
+    fn take_meters_periodic_ui_polling_tracks_signal_and_decays_to_floor() {
+        let floor = db_to_coeff(MINIMUM_METER_DB) as f32;
+        let p = transparent();
+
+        for sr in [44_100.0_f64, 48_000.0] {
+            for ui_fps in [60.0_f64, 120.0, 240.0] {
+                let ui_period_frames = (sr / ui_fps).round() as usize;
+                for bs in [64usize, 128, 256, 512] {
+                    let mut e = AidaEngine::new();
+                    e.prepare(sr, bs, &p);
+                    let out = EngineOutputs::default();
+
+                    let mut frames_since_ui = 0usize;
+                    let mut max_seen_in = 0.0_f32;
+                    let mut max_seen_out = 0.0_f32;
+
+                    // Phase 1: 0.5 s of active 0.9 full-scale audio must publish and be observed.
+                    let active_blocks = ((sr * 0.5) as usize).div_ceil(bs);
+                    let mut block = vec![0.0_f32; bs];
+                    for _ in 0..active_blocks {
+                        block.fill(0.9);
+                        e.process(&mut block, &out);
+                        frames_since_ui += bs;
+                        while frames_since_ui >= ui_period_frames {
+                            frames_since_ui -= ui_period_frames;
+                            let (mi, mo) = out.take_meters();
+                            max_seen_in = max_seen_in.max(mi);
+                            max_seen_out = max_seen_out.max(mo);
+                        }
+                    }
+                    assert!(
+                        (max_seen_in - 0.9).abs() <= 1e-6 && (max_seen_out - 0.9).abs() <= 1e-6,
+                        "take_meters() starved on active audio: sr={sr}, fps={ui_fps}, bs={bs}, got ({max_seen_in}, {max_seen_out})"
+                    );
+
+                    // Inject a 0.95 transient peak, ensure UI observes it, then feed 0.5 s of silence
+                    // and verify meters recover to the -60 dB (0.001) floor.
+                    let spike_blocks = ((sr * 0.1) as usize).div_ceil(bs);
+                    for _ in 0..spike_blocks {
+                        block.fill(0.95);
+                        e.process(&mut block, &out);
+                        frames_since_ui += bs;
+                        while frames_since_ui >= ui_period_frames {
+                            frames_since_ui -= ui_period_frames;
+                            let _ = out.take_meters();
+                        }
+                    }
+
+                    let mut last_read = (1.0_f32, 1.0_f32);
+                    let silent_blocks = ((sr * 0.5) as usize).div_ceil(bs);
+                    for _ in 0..silent_blocks {
+                        block.fill(0.0);
+                        e.process(&mut block, &out);
+                        frames_since_ui += bs;
+                        while frames_since_ui >= ui_period_frames {
+                            frames_since_ui -= ui_period_frames;
+                            last_read = out.take_meters();
+                        }
+                    }
+                    assert!(
+                        (last_read.0 - floor).abs() <= 1e-6
+                            && (last_read.1 - floor).abs() <= 1e-6,
+                        "take_meters() stuck on peak in silence: sr={sr}, fps={ui_fps}, bs={bs}, got {last_read:?}, expected ({floor}, {floor})"
+                    );
+                }
+            }
+        }
     }
 }

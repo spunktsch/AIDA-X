@@ -1,7 +1,7 @@
 //! Host-agnostic [`AudioGraph`] and [`AudioGraphBuilder`] wiring [`AidaEngine`],
 //! [`EngineOutputs`], and an optional background [`FileLoader`].
 
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use crate::convolver::TwoStageConvolver;
 use crate::model::DynamicModel;
@@ -149,12 +149,17 @@ impl AudioGraphBuilder {
             engine.cabinet_slot().publish(Box::new(cabinet));
         }
 
-        let mut active_cabinet_source = None;
         let loader = if self.background_loader {
-            let loader = FileLoader::spawn_with_logger(
+            let initial_cab_rate = (has_preloaded_cabinet
+                && self.sample_rate.is_finite()
+                && self.sample_rate > 0.0)
+                .then_some(self.sample_rate);
+            let loader = FileLoader::spawn_with_initial_state(
                 engine.model_slot(),
                 engine.cabinet_slot(),
                 self.logger,
+                has_preloaded_model,
+                initial_cab_rate,
             );
 
             let model_req = if let Some(src) = self.model_source {
@@ -176,7 +181,6 @@ impl AudioGraphBuilder {
                 None
             };
             if let Some(src) = cab_req {
-                active_cabinet_source = Some(src.clone());
                 loader.request_cabinet(src, self.sample_rate, false);
             }
 
@@ -189,7 +193,6 @@ impl AudioGraphBuilder {
             engine,
             outputs,
             loader,
-            cabinet_source: Mutex::new(active_cabinet_source),
         }
     }
 }
@@ -206,7 +209,6 @@ pub struct AudioGraph {
     engine: AidaEngine,
     outputs: Arc<EngineOutputs>,
     loader: Option<FileLoader>,
-    cabinet_source: Mutex<Option<FileSource>>,
 }
 
 impl AudioGraph {
@@ -274,17 +276,14 @@ impl AudioGraph {
 
     /// Re-prepares scratch buffers and filter coefficients for `sample_rate` and
     /// `max_block_size` (not real-time safe). If a background [`FileLoader`] is active with
-    /// a tracked cabinet source, automatically queues a cabinet IR reload for the new rate.
+    /// a confirmed cabinet [`FileSource`], automatically queues a cabinet IR reload for the
+    /// new rate.
     pub fn prepare(&mut self, sample_rate: f64, max_block_size: usize) {
         let params = *self.engine.params();
         self.engine.prepare(sample_rate, max_block_size, &params);
         self.outputs.request_meter_reset();
         if let Some(loader) = &self.loader {
-            if let Ok(guard) = self.cabinet_source.lock() {
-                if let Some(src) = guard.clone() {
-                    loader.request_cabinet(src, sample_rate, false);
-                }
-            }
+            loader.reload_cabinet_for_sample_rate(sample_rate);
         }
     }
 
@@ -332,9 +331,6 @@ impl AudioGraph {
         let Some(loader) = &self.loader else {
             return false;
         };
-        if let Ok(mut guard) = self.cabinet_source.lock() {
-            *guard = Some(source.clone());
-        }
         loader.request_cabinet(source, self.engine.sample_rate(), true);
         true
     }
@@ -348,13 +344,33 @@ impl Default for AudioGraph {
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
     use std::time::Duration;
 
     use super::*;
+    use crate::pipeline::engine::CABINET_MAX_GAIN_F32;
     use crate::pipeline::loader::{load_cabinet, load_model};
     use crate::pipeline::params::ModelInputSize;
+    use crate::pipeline::test_models::lstm_json;
 
     const WAIT: Duration = Duration::from_secs(30);
+
+    fn write_custom_cabinet_wav(path: &Path, sample_rate: u32) {
+        let spec = hound::WavSpec {
+            channels: 1,
+            sample_rate,
+            bits_per_sample: 32,
+            sample_format: hound::SampleFormat::Float,
+        };
+        let mut writer = hound::WavWriter::create(path, spec).unwrap();
+        // Distinct impulse response (`s[0] = 0.5`) unmistakable from bundled V30 (`s[0] ≈ 1e-7`).
+        writer.write_sample(0.5_f32).unwrap();
+        for i in 1..256 {
+            let decay = 0.25 * (-(i as f32) / 32.0).exp();
+            writer.write_sample(decay).unwrap();
+        }
+        writer.finalize().unwrap();
+    }
 
     fn noise(len: usize) -> Vec<f32> {
         let mut x = 7u32;
@@ -452,5 +468,124 @@ mod tests {
         graph.process_stereo(&mut left, &mut right);
         assert_eq!(left, right);
         assert!(graph.parameter(ParameterIndex::MeterIn) >= 0.8);
+    }
+
+    #[test]
+    fn preloaded_assets_with_background_loader_survive_failed_reloads() {
+        let dir = tempfile::tempdir().unwrap();
+        let custom_wav = dir.path().join("custom_cab.wav");
+        let corrupt_wav = dir.path().join("corrupt.wav");
+        let corrupt_json = dir.path().join("corrupt.json");
+        write_custom_cabinet_wav(&custom_wav, 48_000);
+        std::fs::write(&corrupt_wav, b"not a valid wav file").unwrap();
+        std::fs::write(&corrupt_json, b"{invalid json").unwrap();
+
+        let model_3p = DynamicModel::from_json(&lstm_json(3, 8, 42)).unwrap();
+        let custom_cab = load_cabinet(&FileSource::Path(custom_wav), 48_000.0).unwrap();
+
+        let params = ParamSnapshot {
+            antialiasing: 0.0,
+            net_bypass: true,
+            eq_bypass: true,
+            dc_blocker: false,
+            ..ParamSnapshot::default()
+        };
+        let mut graph = AudioGraph::builder()
+            .sample_rate(48_000.0)
+            .max_block_size(256)
+            .params(params)
+            .model(model_3p)
+            .cabinet(custom_cab)
+            .background_loader(true)
+            .build();
+
+        graph.process(&mut [0.0; 256]);
+        assert_eq!(
+            graph.outputs().model_input_size(),
+            ModelInputSize::WithTwoParams
+        );
+
+        // Attempt invalid model and cabinet reloads: preloaded 3-param model and custom IR
+        // must remain active (NOT overwritten by bundled 1-param default / V30 IR).
+        assert!(graph.load_model(FileSource::Path(corrupt_json)));
+        assert!(graph.load_cabinet(FileSource::Path(corrupt_wav)));
+        assert!(graph.loader().unwrap().wait_idle(WAIT));
+        assert!(graph.loader().unwrap().last_error().is_some());
+        assert!(!graph.engine().model_slot().has_pending());
+        assert!(!graph.engine().cabinet_slot().has_pending());
+
+        let mut impulse = vec![0.0_f32; 256];
+        impulse[0] = 1.0;
+        graph.process(&mut impulse);
+        assert_eq!(
+            graph.outputs().model_input_size(),
+            ModelInputSize::WithTwoParams,
+            "preloaded 3-param model clobbered by failed reload"
+        );
+        let expected_s0 = 0.5 * CABINET_MAX_GAIN_F32;
+        assert!(
+            (impulse[0] - expected_s0).abs() < 1e-5,
+            "preloaded custom cabinet clobbered by failed reload: got {}, expected {}",
+            impulse[0],
+            expected_s0
+        );
+    }
+
+    #[test]
+    fn failed_cabinet_load_preserves_custom_ir_across_sample_rate_change() {
+        let dir = tempfile::tempdir().unwrap();
+        let custom_wav = dir.path().join("custom_cab.wav");
+        let corrupt_wav = dir.path().join("corrupt.wav");
+        write_custom_cabinet_wav(&custom_wav, 48_000);
+        std::fs::write(&corrupt_wav, b"corrupt riff bytes").unwrap();
+
+        let params = ParamSnapshot {
+            antialiasing: 0.0,
+            net_bypass: true,
+            eq_bypass: true,
+            dc_blocker: false,
+            ..ParamSnapshot::default()
+        };
+        let mut graph = AudioGraph::builder()
+            .sample_rate(48_000.0)
+            .max_block_size(256)
+            .params(params)
+            .background_loader(true)
+            .build();
+        assert!(graph.loader().unwrap().wait_idle(WAIT));
+        graph.process(&mut [0.0; 256]);
+
+        // 1. Load valid custom_cab.wav at 48 kHz.
+        assert!(graph.load_cabinet(FileSource::Path(custom_wav.clone())));
+        assert!(graph.loader().unwrap().wait_idle(WAIT));
+        graph.process(&mut [0.0; 256]);
+
+        // 2. Attempt corrupt cabinet load at 48 kHz (fails, keeps custom_cab.wav).
+        assert!(graph.load_cabinet(FileSource::Path(corrupt_wav)));
+        assert!(graph.loader().unwrap().wait_idle(WAIT));
+        assert!(graph.loader().unwrap().last_error().is_some());
+        assert!(!graph.engine().cabinet_slot().has_pending());
+
+        // 3. Switch sample rate to 96 kHz: must resample custom_cab.wav, NOT fall back to default.
+        graph.prepare(96_000.0, 256);
+        assert!(graph.loader().unwrap().wait_idle(WAIT));
+        assert!(graph.engine().cabinet_slot().has_pending());
+
+        let mut impulse = vec![0.0_f32; 256];
+        impulse[0] = 1.0;
+        graph.process(&mut impulse);
+
+        let mut ref_conv = load_cabinet(&FileSource::Path(custom_wav), 96_000.0).unwrap();
+        let mut unit = vec![0.0_f32; 256];
+        unit[0] = 1.0;
+        let mut ref_wet = vec![0.0_f32; 256];
+        ref_conv.process(&unit, &mut ref_wet);
+        for (i, (&got, &w)) in impulse.iter().zip(ref_wet.iter()).enumerate() {
+            let exp = w * CABINET_MAX_GAIN_F32;
+            assert!(
+                (got - exp).abs() < 1e-6,
+                "96 kHz sample {i} mismatch after failed cabinet load: got {got}, expected {exp}"
+            );
+        }
     }
 }

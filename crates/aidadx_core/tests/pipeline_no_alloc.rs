@@ -179,7 +179,7 @@ fn engine_process_swaps_ramps_stereo_mute_and_reset_never_allocate() {
     assert_eq!((a, f), (0, 0));
     assert_eq!(outputs.model_input_size(), ModelInputSize::WithOneParam);
 
-    // 4. Conditioning ramps + linear frequency smoothing ramps + MTYPE toggle.
+    // 4. Conditioning ramps + linear frequency smoothing ramps + MTYPE toggle + take_meters().
     let (a, f, ()) = count(|| {
         engine.set_frequency_smoothing(FrequencySmoothing::Linear { ramp_seconds: 0.05 });
         engine.set_params(&ParamSnapshot {
@@ -197,6 +197,7 @@ fn engine_process_swaps_ramps_stereo_mute_and_reset_never_allocate() {
         });
         for _ in 0..40 {
             engine.process(&mut ch0, &outputs);
+            let _ = outputs.take_meters();
         }
     });
     assert_eq!((a, f), (0, 0), "param + frequency ramps allocated");
@@ -231,6 +232,7 @@ fn audio_graph_rt_methods_never_allocate() {
         .model(model)
         .cabinet(cabinet)
         .build();
+    let outputs = graph.outputs();
 
     let mut left = signal(128, 10);
     let mut right = signal(128, 20);
@@ -254,6 +256,7 @@ fn audio_graph_rt_methods_never_allocate() {
 
         for _ in 0..20 {
             graph.process(&mut left);
+            let _ = outputs.take_meters();
         }
         graph.process(&mut big);
         graph.reset();

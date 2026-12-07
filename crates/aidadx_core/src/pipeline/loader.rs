@@ -125,6 +125,7 @@ struct CabinetRequest {
 enum Request {
     Model(ModelRequest, bool),
     Cabinet(CabinetRequest, bool),
+    ReloadCabinetRate(f64),
 }
 
 #[derive(Default)]
@@ -173,8 +174,25 @@ impl FileLoader {
         cabinet_slot: Arc<CabinetSlot>,
         logger: Option<LogFn>,
     ) -> Self {
+        Self::spawn_with_initial_state(model_slot, cabinet_slot, logger, false, None)
+    }
+
+    /// Starts the loader thread when `model_slot` and/or `cabinet_slot` may already hold
+    /// preloaded assets (used by `AudioGraphBuilder::build`).
+    pub(crate) fn spawn_with_initial_state(
+        model_slot: Arc<ModelSlot>,
+        cabinet_slot: Arc<CabinetSlot>,
+        logger: Option<LogFn>,
+        model_loaded: bool,
+        cabinet_loaded_rate: Option<f64>,
+    ) -> Self {
         let (tx, rx) = mpsc::channel();
+        let initial_sr_bits = cabinet_loaded_rate
+            .filter(|sr| sr.is_finite() && *sr > 0.0)
+            .unwrap_or(0.0)
+            .to_bits();
         let shared = Arc::new(Shared {
+            sample_rate: AtomicU64::new(initial_sr_bits),
             logger,
             ..Shared::default()
         });
@@ -183,9 +201,10 @@ impl FileLoader {
             cabinet_slot,
             shared: shared.clone(),
             model_requested: None,
-            model_loaded: false,
+            model_loaded,
             cabinet_requested: None,
-            cabinet_loaded_rate: None,
+            cabinet_loaded_source: None,
+            cabinet_loaded_rate,
         };
         let thread = std::thread::Builder::new()
             .name("aidax-loader".into())
@@ -238,6 +257,15 @@ impl FileLoader {
         ));
     }
 
+    /// Re-prepares the last *successfully* loaded cabinet [`FileSource`] (if any) when the
+    /// host sample rate changes (`sampleRateChanged()` in `src/aidadsp-plugin.cpp:1115-1123`).
+    pub fn reload_cabinet_for_sample_rate(&self, sample_rate: f64) {
+        self.shared
+            .sample_rate
+            .store(sample_rate.to_bits(), Ordering::Relaxed);
+        self.send(Request::ReloadCabinetRate(sample_rate));
+    }
+
     /// Sample rate of the last cabinet request, if any.
     pub fn sample_rate(&self) -> Option<f64> {
         let sr = f64::from_bits(self.shared.sample_rate.load(Ordering::Relaxed));
@@ -284,6 +312,7 @@ struct Worker {
     model_requested: Option<FileSource>,
     model_loaded: bool,
     cabinet_requested: Option<CabinetRequest>,
+    cabinet_loaded_source: Option<FileSource>,
     cabinet_loaded_rate: Option<f64>,
 }
 
@@ -300,7 +329,7 @@ impl Worker {
             };
             // Coalesce a burst (hosts may call initialize() several times): the latest
             // request of each kind wins, a forced one stays forced.
-            let (mut model, mut cabinet, mut handled) = (None, None, 0);
+            let (mut model, mut cabinet, mut rate_reload, mut handled) = (None, None, None, 0);
             let (mut model_force, mut cabinet_force) = (false, false);
             for req in std::iter::once(first).chain(rx.try_iter()) {
                 handled += 1;
@@ -312,6 +341,14 @@ impl Worker {
                     Request::Cabinet(r, force) => {
                         cabinet = Some(r);
                         cabinet_force |= force;
+                        rate_reload = None;
+                    }
+                    Request::ReloadCabinetRate(sr) => {
+                        if let Some(ref mut cab_req) = cabinet {
+                            cab_req.sample_rate = sr;
+                        } else {
+                            rate_reload = Some(sr);
+                        }
                     }
                 }
             }
@@ -320,6 +357,12 @@ impl Worker {
             }
             if let Some(r) = cabinet {
                 self.handle_cabinet(r, cabinet_force);
+            } else if let Some(sr) = rate_reload {
+                if self.cabinet_loaded_rate != Some(sr) {
+                    if let Some(source) = self.cabinet_loaded_source.clone() {
+                        self.handle_cabinet(CabinetRequest { source, sample_rate: sr }, true);
+                    }
+                }
             }
             self.collect_garbage();
             self.shared.outstanding.fetch_sub(handled, Ordering::AcqRel);
@@ -405,6 +448,7 @@ impl Worker {
                 self.shared
                     .log_info(&format!("loaded cabinet IR {}", source.describe()));
                 publish(&self.cabinet_slot, conv);
+                self.cabinet_loaded_source = Some(source.clone());
                 self.cabinet_loaded_rate = Some(sample_rate);
                 true
             }

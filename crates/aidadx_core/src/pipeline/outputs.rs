@@ -63,6 +63,10 @@ pub struct EngineOutputs {
     pub meter_out: AtomicF32,
     /// Equivalent of DPF `setState("reset-meters", "")`.
     pub reset_meters: AtomicBool,
+    /// Set when `AidaEngine` publishes a new 60 Hz meter window so [`Self::take_meters`]
+    /// only arms [`Self::reset_meters`] once per published window (matching DPF
+    /// `parameterChanged` -> `resetOnNextIdle` -> `uiIdle`).
+    meter_published: AtomicBool,
 }
 
 impl EngineOutputs {
@@ -74,6 +78,7 @@ impl EngineOutputs {
             meter_in: AtomicF32::new(0.0),
             meter_out: AtomicF32::new(0.0),
             reset_meters: AtomicBool::new(true),
+            meter_published: AtomicBool::new(false),
         }
     }
 
@@ -98,12 +103,33 @@ impl EngineOutputs {
         self.reset_meters.store(true, Ordering::Relaxed);
     }
 
-    /// Reads `(meter_in, meter_out)` and immediately requests a meter reset, matching the
-    /// DPF UI `parameterChanged` + `uiIdle` consume-and-reset cycle.
+    /// Stores newly published `(meter_in, meter_out)` peaks and marks a fresh meter window
+    /// available for [`Self::take_meters`].
+    #[cfg(any(feature = "rtneural", feature = "candle", test))]
+    #[inline]
+    pub(crate) fn publish_meters(&self, meter_in: f32, meter_out: f32) {
+        self.meter_in.store(meter_in, Ordering::Relaxed);
+        self.meter_out.store(meter_out, Ordering::Relaxed);
+        self.meter_published.store(true, Ordering::Release);
+    }
+
+    /// Clears the published-window latch when a meter reset fires on the audio thread.
+    #[cfg(any(feature = "rtneural", feature = "candle", test))]
+    #[inline]
+    pub(crate) fn clear_meter_published(&self) {
+        self.meter_published.store(false, Ordering::Relaxed);
+    }
+
+    /// Reads `(meter_in, meter_out)` and requests a meter reset when a new meter window has
+    /// been published since the last consume/reset, matching the DPF UI `parameterChanged`
+    /// + `uiIdle` consume-and-reset cycle (`src/aidadsp-ui.cpp:313-320, 676-682`).
     #[inline]
     pub fn take_meters(&self) -> (f32, f32) {
+        let published = self.meter_published.swap(false, Ordering::AcqRel);
         let peaks = self.meters();
-        self.request_meter_reset();
+        if published {
+            self.request_meter_reset();
+        }
         peaks
     }
 
@@ -162,8 +188,23 @@ mod tests {
         assert_eq!(out.value(ParameterIndex::INLPF), None);
         assert_eq!(out.value(ParameterIndex::DCBLOCKER), None);
 
+        // Polling `take_meters()` before `publish_meters` does not spuriously arm `reset_meters`.
+        assert_eq!(out.take_meters(), (0.42, 0.84));
+        assert!(!out.reset_meters.load(Ordering::Relaxed));
+
+        // Once the engine publishes a window, `take_meters()` arms `reset_meters` exactly once.
+        out.publish_meters(0.42, 0.84);
         assert_eq!(out.take_meters(), (0.42, 0.84));
         assert!(out.reset_meters.load(Ordering::Relaxed));
-        assert!(format!("{out:?}").contains("0.42"));
+        out.reset_meters.store(false, Ordering::Relaxed);
+        assert_eq!(out.take_meters(), (0.42, 0.84));
+        assert!(!out.reset_meters.load(Ordering::Relaxed));
+
+        // Audio-thread reset clears any unconsumed publish latch.
+        out.publish_meters(0.5, 0.6);
+        out.clear_meter_published();
+        assert_eq!(out.take_meters(), (0.5, 0.6));
+        assert!(!out.reset_meters.load(Ordering::Relaxed));
+        assert!(format!("{out:?}").contains("0.5"));
     }
 }
