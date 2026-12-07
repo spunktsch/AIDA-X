@@ -1,0 +1,264 @@
+//! Zero-allocation real-time audio-thread proof for `aidadx_core::pipeline` (`TICKET-005`).
+//!
+//! Uses **thread-local** `Cell<usize>` allocation/deallocation counters (matching
+//! `handoff_no_alloc.rs`) so multiple `#[test]` functions can execute concurrently without
+//! cross-thread interference.
+
+#![cfg(feature = "rtneural")]
+
+use std::alloc::{GlobalAlloc, Layout, System};
+use std::cell::Cell;
+use std::sync::atomic::Ordering;
+
+use aidadx_core::handoff::Handoff;
+use aidadx_core::model::DynamicModel;
+use aidadx_core::pipeline::loader::{load_cabinet, load_model, FileSource};
+use aidadx_core::pipeline::test_models::lstm_json;
+use aidadx_core::pipeline::{
+    AidaEngine, AudioGraph, BypassMode, EngineOutputs, EqPosition, FrequencySmoothing, MidType,
+    ModelInputSize, ParamSnapshot, ParameterIndex,
+};
+
+struct CountingAllocator;
+
+thread_local! {
+    static COUNTING: Cell<bool> = const { Cell::new(false) };
+    static ALLOCS: Cell<usize> = const { Cell::new(0) };
+    static FREES: Cell<usize> = const { Cell::new(0) };
+}
+
+#[inline]
+fn is_counting() -> bool {
+    COUNTING.try_with(Cell::get).unwrap_or(false)
+}
+
+#[inline]
+fn bump(counter: &'static std::thread::LocalKey<Cell<usize>>) {
+    let _ = counter.try_with(|c| c.set(c.get() + 1));
+}
+
+unsafe impl GlobalAlloc for CountingAllocator {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        if is_counting() {
+            bump(&ALLOCS);
+        }
+        System.alloc(layout)
+    }
+
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        if is_counting() {
+            bump(&FREES);
+        }
+        System.dealloc(ptr, layout)
+    }
+
+    unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
+        if is_counting() {
+            bump(&ALLOCS);
+        }
+        System.alloc_zeroed(layout)
+    }
+
+    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+        if is_counting() {
+            bump(&ALLOCS);
+        }
+        System.realloc(ptr, layout, new_size)
+    }
+}
+
+#[global_allocator]
+static GLOBAL: CountingAllocator = CountingAllocator;
+
+/// Runs `f` with thread-local counting enabled and returns `(allocs, frees, result)`.
+fn count<R>(f: impl FnOnce() -> R) -> (usize, usize, R) {
+    let (a0, f0) = (ALLOCS.with(Cell::get), FREES.with(Cell::get));
+    COUNTING.with(|c| c.set(true));
+    let r = f();
+    COUNTING.with(|c| c.set(false));
+    (ALLOCS.with(Cell::get) - a0, FREES.with(Cell::get) - f0, r)
+}
+
+fn signal(len: usize, seed: u32) -> Vec<f32> {
+    let mut x = seed | 1;
+    (0..len)
+        .map(|_| {
+            x = x.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (x >> 8) as f32 / (1u32 << 24) as f32 - 0.5
+        })
+        .collect()
+}
+
+fn param_model(inputs: usize, seed: u64) -> DynamicModel {
+    let mut m = DynamicModel::from_json(&lstm_json(inputs, 8, seed)).unwrap();
+    m.prewarm(0.0, 0.0).unwrap();
+    m
+}
+
+fn publish_without_gc<T>(slot: &Handoff<T>, value: Box<T>) {
+    slot.publish_without_gc(value);
+}
+
+#[test]
+fn allocator_counter_sanity_check() {
+    let (a, f, v) = count(|| vec![1u8; 64]);
+    assert_eq!((a, f), (1, 0));
+    let (a, f, ()) = count(|| drop(v));
+    assert_eq!((a, f), (0, 1));
+}
+
+#[test]
+fn engine_process_swaps_ramps_stereo_mute_and_reset_never_allocate() {
+    const SR: f64 = 48_000.0;
+    const BLOCK: usize = 128;
+
+    let params = ParamSnapshot {
+        antialiasing: 55.0,
+        eq_bypass: false,
+        eq_pos: EqPosition::Pre,
+        bass_db: 3.0,
+        ..ParamSnapshot::default()
+    };
+
+    let mut engine = AidaEngine::new();
+    engine.prepare(SR, BLOCK, &params);
+    let outputs = EngineOutputs::default();
+    let model_slot = engine.model_slot();
+    let cabinet_slot = engine.cabinet_slot();
+
+    let mut ch0 = signal(BLOCK, 1);
+    let mut ch1 = signal(BLOCK, 2);
+    let mut ch2 = signal(BLOCK, 3);
+    let mut oversized = signal(BLOCK * 3 + 19, 4);
+
+    // 1. First install of model + cabinet.
+    model_slot.publish(Box::new(load_model(&FileSource::Default).unwrap()));
+    cabinet_slot.publish(Box::new(load_cabinet(&FileSource::Default, SR).unwrap()));
+
+    let (a, f, ()) = count(|| {
+        for _ in 0..32 {
+            engine.process(&mut ch0, &outputs);
+        }
+    });
+    assert_eq!((a, f), (0, 0), "initial install + process allocated");
+    assert_eq!(outputs.model_input_size(), ModelInputSize::Snapshot);
+
+    // 2. Swap to a 3-input model + new cabinet (previous objects retired, NOT freed here).
+    model_slot.publish(Box::new(param_model(3, 11)));
+    cabinet_slot.publish(Box::new(load_cabinet(&FileSource::Default, SR).unwrap()));
+
+    let (a, f, ()) = count(|| {
+        for _ in 0..32 {
+            engine.process_stereo(&mut ch0, &mut ch1, &outputs);
+        }
+    });
+    assert_eq!((a, f), (0, 0), "swap + process_stereo allocated");
+    assert_eq!(outputs.model_input_size(), ModelInputSize::WithTwoParams);
+    assert!(model_slot.has_retired() && cabinet_slot.has_retired());
+
+    // 3. Deferred swap when retired slots are still occupied.
+    publish_without_gc(&model_slot, Box::new(param_model(2, 23)));
+    publish_without_gc(
+        &cabinet_slot,
+        Box::new(load_cabinet(&FileSource::Default, SR).unwrap()),
+    );
+
+    let (a, f, ()) = count(|| {
+        let mut slices: [&mut [f32]; 3] = [&mut ch0, &mut ch1, &mut ch2];
+        for _ in 0..10 {
+            engine.process_channels(&mut slices, &outputs);
+        }
+    });
+    assert_eq!((a, f), (0, 0), "deferred swap + process_channels allocated");
+    assert_eq!(outputs.model_input_size.load(Ordering::Relaxed), 3);
+
+    // Collect off-thread, then complete the deferred swap on-thread.
+    model_slot.collect_garbage();
+    cabinet_slot.collect_garbage();
+    let (a, f, ()) = count(|| engine.process(&mut ch0, &outputs));
+    assert_eq!((a, f), (0, 0));
+    assert_eq!(outputs.model_input_size(), ModelInputSize::WithOneParam);
+
+    // 4. Conditioning ramps + linear frequency smoothing ramps + MTYPE toggle.
+    let (a, f, ()) = count(|| {
+        engine.set_frequency_smoothing(FrequencySmoothing::Linear { ramp_seconds: 0.05 });
+        engine.set_params(&ParamSnapshot {
+            antialiasing: 10.0,
+            input_db: 6.0,
+            bass_freq: 500.0,
+            mid_freq: 2200.0,
+            treble_freq: 3500.0,
+            mid_type: MidType::Bandpass,
+            output_db: -4.0,
+            cabsim_bypass: true,
+            param1: 1.0,
+            param2: 0.5,
+            ..params
+        });
+        for _ in 0..40 {
+            engine.process(&mut ch0, &outputs);
+        }
+    });
+    assert_eq!((a, f), (0, 0), "param + frequency ramps allocated");
+
+    // 5. BypassMode::Mute fade-out + early-out (< 0.001) + 0-length + oversized blocks + reset.
+    let (a, f, ()) = count(|| {
+        engine.set_bypass_mode(BypassMode::Mute);
+        engine.set_params(&ParamSnapshot {
+            bypass: true,
+            ..*engine.params()
+        });
+        for _ in 0..120 {
+            engine.process(&mut ch0, &outputs);
+        }
+        engine.process(&mut [], &outputs);
+        engine.process_channels(&mut [], &outputs);
+        engine.process(&mut oversized, &outputs);
+        engine.reset();
+    });
+    assert_eq!((a, f), (0, 0), "Mute bypass / oversized / reset allocated");
+}
+
+#[test]
+fn audio_graph_rt_methods_never_allocate() {
+    let model = param_model(3, 99);
+    let cabinet = load_cabinet(&FileSource::Default, 48_000.0).unwrap();
+
+    let mut graph = AudioGraph::builder()
+        .sample_rate(48_000.0)
+        .max_block_size(128)
+        .frequency_smoothing(FrequencySmoothing::Linear { ramp_seconds: 0.03 })
+        .model(model)
+        .cabinet(cabinet)
+        .build();
+
+    let mut left = signal(128, 10);
+    let mut right = signal(128, 20);
+    let mut short = signal(64, 30);
+    let mut big = signal(400, 40);
+
+    let (a, f, ()) = count(|| {
+        graph.process(&mut left);
+        graph.process_stereo(&mut left, &mut right);
+        let mut chs: [&mut [f32]; 3] = [&mut left, &mut right, &mut short];
+        graph.process_channels(&mut chs);
+
+        assert!(graph.set_parameter(ParameterIndex::INLEVEL, 4.0));
+        assert!(graph.set_parameter(ParameterIndex::PARAM1, 0.75));
+        assert!(graph.set_parameter(ParameterIndex::PARAM2, 0.25));
+        assert!(graph.set_parameter(ParameterIndex::MIDFREQ, 1800.0));
+        let _ = graph.parameter(ParameterIndex::INLEVEL);
+        let _ = graph.parameter(ParameterIndex::ModelInputSize);
+        let _ = graph.parameter(ParameterIndex::MeterIn);
+        let _ = graph.parameter(ParameterIndex::MeterOut);
+
+        for _ in 0..20 {
+            graph.process(&mut left);
+        }
+        graph.process(&mut big);
+        graph.reset();
+        graph.process(&mut left);
+    });
+
+    assert_eq!((a, f), (0, 0), "AudioGraph RT methods allocated {a} / freed {f}");
+}

@@ -1,10 +1,10 @@
 ---
 id: TICKET-005
-status: backlog
+status: active
 assignee:
 priority: high
 created: 2026-11-01
-updated: 2026-11-07
+updated: 2026-12-07
 ---
 
 # Implement full audio processing pipeline and parameter system
