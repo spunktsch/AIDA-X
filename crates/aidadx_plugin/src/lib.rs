@@ -68,7 +68,7 @@ pub type AidaXVst3 = AidaX<Vst3Format>;
 impl<F: HostFormat> Default for AidaX<F> {
     fn default() -> Self {
         let engine = AidaEngine::new();
-        let loader = FileLoader::spawn(engine.model_slot(), engine.cabinet_slot());
+        let loader = loader::spawn_loader(&engine);
         Self {
             params: Arc::new(AidaParams::new(F::PARAM_ID_SCHEME)),
             outputs: Arc::new(PluginOutputs::default()),
@@ -212,14 +212,8 @@ impl<F: HostFormat> Plugin for AidaX<F> {
     ) -> ProcessStatus {
         self.engine.set_params(&self.params.snapshot());
 
-        // Mono processing on the first channel; with the 2-in/2-out layout the result is
-        // copied to the second channel, as the C++ plugin does for stereo AU / extra IO.
-        if let Some((first, rest)) = buffer.as_slice().split_first_mut() {
-            self.engine.process(first, &self.outputs);
-            for channel in rest {
-                channel.copy_from_slice(first);
-            }
-        }
+        // Mono processing on channel 0 mirrored into any extra output channels (stereo AU / 2x2).
+        self.engine.process_channels(buffer.as_slice(), &self.outputs);
 
         ProcessStatus::Normal
     }

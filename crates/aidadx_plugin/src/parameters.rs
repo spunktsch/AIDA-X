@@ -34,16 +34,16 @@ use std::sync::{Arc, RwLock};
 use nih_plug::params::persist::{self, PersistentField};
 use nih_plug::prelude::*;
 
-/// DPF state key for the neural model file (`kStateModelFile`).
-pub const STATE_KEY_MODEL: &str = "json";
-/// DPF state key for the cabinet impulse response file (`kStateImpulseFile`).
-pub const STATE_KEY_CABINET: &str = "cabinet";
-/// DPF default value for file states; means "load the bundled default".
-pub const STATE_DEFAULT_FILE: &str = "default";
+pub use aidadx_core::pipeline::params::{
+    EqPosition, MidType, ParamSnapshot, STATE_DEFAULT_FILE, STATE_KEY_CABINET, STATE_KEY_MODEL,
+};
 
-/// EQ position (`enum EqPos` / `kEQPOS`). Variant order is the plain value: POST=0, PRE=1.
+/// `nih-plug` `Enum` mirror for [`EqPosition`] (`enum EqPos` / `kEQPOS`: `POST = 0`, `PRE = 1`).
+///
+/// Kept local to `aidadx_plugin` to satisfy Rust's orphan rule without coupling
+/// `aidadx_core` to `nih_plug`, while preserving exact `#[id]` and `#[name]` host state.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Enum)]
-pub enum EqPosition {
+pub enum EqPositionParam {
     #[id = "post"]
     #[name = "POST"]
     Post,
@@ -52,15 +52,51 @@ pub enum EqPosition {
     Pre,
 }
 
-/// Mid band type (`enum MidEqType` / `kMTYPE`). PEAK=0, BANDPASS=1.
+impl From<EqPositionParam> for EqPosition {
+    fn from(v: EqPositionParam) -> Self {
+        match v {
+            EqPositionParam::Post => Self::Post,
+            EqPositionParam::Pre => Self::Pre,
+        }
+    }
+}
+
+impl From<EqPosition> for EqPositionParam {
+    fn from(v: EqPosition) -> Self {
+        match v {
+            EqPosition::Post => Self::Post,
+            EqPosition::Pre => Self::Pre,
+        }
+    }
+}
+
+/// `nih-plug` `Enum` mirror for [`MidType`] (`enum MidEqType` / `kMTYPE`: `PEAK = 0`, `BANDPASS = 1`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Enum)]
-pub enum MidType {
+pub enum MidTypeParam {
     #[id = "peak"]
     #[name = "PEAK"]
     Peak,
     #[id = "bandpass"]
     #[name = "BANDPASS"]
     Bandpass,
+}
+
+impl From<MidTypeParam> for MidType {
+    fn from(v: MidTypeParam) -> Self {
+        match v {
+            MidTypeParam::Peak => Self::Peak,
+            MidTypeParam::Bandpass => Self::Bandpass,
+        }
+    }
+}
+
+impl From<MidType> for MidTypeParam {
+    fn from(v: MidType) -> Self {
+        match v {
+            MidType::Peak => Self::Peak,
+            MidType::Bandpass => Self::Bandpass,
+        }
+    }
 }
 
 /// DPF parameter *symbols* in C++ `enum Parameters` order (input parameters only). The
@@ -209,7 +245,7 @@ pub struct AidaParams {
     /// `kParameterEQBYPASS`: bypass the tone stack.
     pub eq_bypass: BoolParam,
     /// `kParameterEQPOS`: tone stack before or after the model.
-    pub eq_pos: EnumParam<EqPosition>,
+    pub eq_pos: EnumParam<EqPositionParam>,
     /// `kParameterBASSGAIN`
     pub bass: FloatParam,
     /// `kParameterBASSFREQ`
@@ -221,7 +257,7 @@ pub struct AidaParams {
     /// `kParameterMIDQ`
     pub mid_q: FloatParam,
     /// `kParameterMTYPE`
-    pub mid_type: EnumParam<MidType>,
+    pub mid_type: EnumParam<MidTypeParam>,
     /// `kParameterTREBLEGAIN`
     pub treble: FloatParam,
     /// `kParameterTREBLEFREQ`
@@ -313,14 +349,14 @@ impl AidaParams {
             input: db("INPUT", -12.0, 12.0),
             net_bypass: on_off("NETBYPASS", false),
             eq_bypass: on_off("EQBYPASS", false),
-            eq_pos: EnumParam::new("EQPOS", EqPosition::Post),
+            eq_pos: EnumParam::new("EQPOS", EqPositionParam::Post),
             bass: db("BASS", -8.0, 8.0),
             bass_freq: hz("BFREQ", 305.0, 75.0, 600.0),
             mid: db("MID", -8.0, 8.0),
             mid_freq: hz("MFREQ", 750.0, 150.0, 5000.0),
             mid_q: linear("MIDQ", 0.707, 0.2, 5.0, "")
                 .with_value_to_string(formatters::v2s_f32_rounded(3)),
-            mid_type: EnumParam::new("MTYPE", MidType::Peak),
+            mid_type: EnumParam::new("MTYPE", MidTypeParam::Peak),
             treble: db("TREBLE", -8.0, 8.0),
             treble_freq: hz("TFREQ", 2000.0, 1000.0, 4000.0),
             depth: db("DEPTH", -8.0, 8.0),
@@ -447,41 +483,6 @@ unsafe impl Params for AidaParams {
     }
 }
 
-/// Plain-value snapshot of all input parameters, read once per block on the audio thread.
-///
-/// This is the boundary between nih-plug and the format-agnostic [`crate::audio`] engine.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct ParamSnapshot {
-    pub antialiasing: f32,
-    pub input_db: f32,
-    pub net_bypass: bool,
-    pub eq_bypass: bool,
-    pub eq_pos: EqPosition,
-    pub bass_db: f32,
-    pub bass_freq: f32,
-    pub mid_db: f32,
-    pub mid_freq: f32,
-    pub mid_q: f32,
-    pub mid_type: MidType,
-    pub treble_db: f32,
-    pub treble_freq: f32,
-    pub depth_db: f32,
-    pub presence_db: f32,
-    pub output_db: f32,
-    pub cabsim_bypass: bool,
-    pub bypass: bool,
-    pub param1: f32,
-    pub param2: f32,
-    pub dc_blocker: bool,
-}
-
-impl Default for ParamSnapshot {
-    /// The DPF defaults from `kParameters[]`.
-    fn default() -> Self {
-        AidaParams::default().snapshot()
-    }
-}
-
 impl AidaParams {
     /// Read the current (unsmoothed) plain value of every input parameter.
     pub fn snapshot(&self) -> ParamSnapshot {
@@ -490,13 +491,13 @@ impl AidaParams {
             input_db: self.input.value(),
             net_bypass: self.net_bypass.value(),
             eq_bypass: self.eq_bypass.value(),
-            eq_pos: self.eq_pos.value(),
+            eq_pos: self.eq_pos.value().into(),
             bass_db: self.bass.value(),
             bass_freq: self.bass_freq.value(),
             mid_db: self.mid.value(),
             mid_freq: self.mid_freq.value(),
             mid_q: self.mid_q.value(),
-            mid_type: self.mid_type.value(),
+            mid_type: self.mid_type.value().into(),
             treble_db: self.treble.value(),
             treble_freq: self.treble_freq.value(),
             depth_db: self.depth.value(),
@@ -721,5 +722,42 @@ mod tests {
         restored.deserialize_fields(&fields);
         assert_eq!(*restored.model_file.read().unwrap(), "C:/models/amp.json");
         assert_eq!(*restored.cabinet_file.read().unwrap(), "C:/irs/cab.wav");
+    }
+
+    #[test]
+    fn snapshot_defaults_match_core() {
+        for scheme in [ParamIdScheme::Clap, ParamIdScheme::Vst3] {
+            assert_eq!(
+                AidaParams::new(scheme).snapshot(),
+                ParamSnapshot::default(),
+                "{scheme:?} default snapshot drifted from core"
+            );
+        }
+        assert_eq!(EqPosition::from(EqPositionParam::Post), EqPosition::Post);
+        assert_eq!(EqPosition::from(EqPositionParam::Pre), EqPosition::Pre);
+        assert_eq!(EqPositionParam::from(EqPosition::Post), EqPositionParam::Post);
+        assert_eq!(EqPositionParam::from(EqPosition::Pre), EqPositionParam::Pre);
+        assert_eq!(MidType::from(MidTypeParam::Peak), MidType::Peak);
+        assert_eq!(MidType::from(MidTypeParam::Bandpass), MidType::Bandpass);
+        assert_eq!(MidTypeParam::from(MidType::Peak), MidTypeParam::Peak);
+        assert_eq!(MidTypeParam::from(MidType::Bandpass), MidTypeParam::Bandpass);
+    }
+
+    #[test]
+    fn symbols_match_core_table() {
+        use aidadx_core::pipeline::params::{INPUT_PARAMETER_COUNT, PARAMETERS};
+
+        assert_eq!(PARAMETER_SYMBOLS.len(), INPUT_PARAMETER_COUNT);
+        for (i, row) in DPF_TABLE.iter().enumerate() {
+            let core = &PARAMETERS[i];
+            assert_eq!(PARAMETER_SYMBOLS[i], core.symbol);
+            assert_eq!(row.0, core.symbol);
+            assert_eq!(row.1, core.name);
+            assert_eq!(row.2, core.unit);
+            assert_eq!(row.3, core.default);
+            assert_eq!(row.4, core.min);
+            assert_eq!(row.5, core.max);
+            assert_eq!(row.6, core.is_discrete());
+        }
     }
 }
