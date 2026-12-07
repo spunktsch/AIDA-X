@@ -588,4 +588,139 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn nonblocking_corrupt_cabinet_and_prepare_overlap_preserves_custom_ir_both_orders() {
+        let dir = tempfile::tempdir().unwrap();
+        let valid_a = dir.path().join("valid_a.wav");
+        let corrupt_wav = dir.path().join("corrupt.wav");
+        write_custom_cabinet_wav(&valid_a, 48_000);
+        std::fs::write(&corrupt_wav, b"not a valid riff wav").unwrap();
+
+        let mut ref_conv = load_cabinet(&FileSource::Path(valid_a.clone()), 96_000.0).unwrap();
+        let mut unit = vec![0.0_f32; 256];
+        unit[0] = 1.0;
+        let mut ref_wet = vec![0.0_f32; 256];
+        ref_conv.process(&unit, &mut ref_wet);
+
+        let params = ParamSnapshot {
+            antialiasing: 0.0,
+            net_bypass: true,
+            eq_bypass: true,
+            dc_blocker: false,
+            ..ParamSnapshot::default()
+        };
+
+        for corrupt_before_prepare in [true, false] {
+            for round in 0..4 {
+                let mut graph = AudioGraph::builder()
+                    .sample_rate(48_000.0)
+                    .max_block_size(256)
+                    .params(params)
+                    .background_loader(true)
+                    .build();
+                assert!(graph.loader().unwrap().wait_idle(WAIT));
+                graph.process(&mut [0.0; 256]);
+
+                // Confirm custom cabinet `valid_a` active at 48 kHz.
+                assert!(graph.load_cabinet(FileSource::Path(valid_a.clone())));
+                assert!(graph.loader().unwrap().wait_idle(WAIT));
+                graph.process(&mut [0.0; 256]);
+
+                // Overlap corrupt cabinet load and 96 kHz sample-rate change WITHOUT any
+                // intermediate `wait_idle()` barrier in both call orders.
+                if corrupt_before_prepare {
+                    assert!(graph.load_cabinet(FileSource::Path(corrupt_wav.clone())));
+                    graph.prepare(96_000.0, 256);
+                } else {
+                    graph.prepare(96_000.0, 256);
+                    assert!(graph.load_cabinet(FileSource::Path(corrupt_wav.clone())));
+                }
+
+                assert!(graph
+                    .loader()
+                    .unwrap()
+                    .wait_idle(Duration::from_secs(5)));
+                assert!(graph.loader().unwrap().last_error().is_some());
+
+                let mut impulse = vec![0.0_f32; 256];
+                impulse[0] = 1.0;
+                graph.process(&mut impulse);
+
+                for (i, (&got, &w)) in impulse.iter().zip(ref_wet.iter()).enumerate() {
+                    let exp = w * CABINET_MAX_GAIN_F32;
+                    assert!(
+                        (got - exp).abs() < 1e-6,
+                        "order(corrupt_before_prepare={corrupt_before_prepare}) round {round} sample {i}: got {got}, expected {exp}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn mixed_nonblocking_burst_deterministically_selects_latest_valid_assets() {
+        let dir = tempfile::tempdir().unwrap();
+        let valid_a = dir.path().join("valid_a.wav");
+        let corrupt_wav = dir.path().join("corrupt.wav");
+        let valid_3p_json = dir.path().join("valid_3param.json");
+        let corrupt_json = dir.path().join("corrupt.json");
+        write_custom_cabinet_wav(&valid_a, 48_000);
+        std::fs::write(&corrupt_wav, b"corrupt wav payload").unwrap();
+        std::fs::write(&valid_3p_json, lstm_json(3, 8, 77)).unwrap();
+        std::fs::write(&corrupt_json, b"{corrupt model json").unwrap();
+
+        let mut ref_conv = load_cabinet(&FileSource::Path(valid_a.clone()), 96_000.0).unwrap();
+        let mut unit = vec![0.0_f32; 256];
+        unit[0] = 1.0;
+        let mut ref_wet = vec![0.0_f32; 256];
+        ref_conv.process(&unit, &mut ref_wet);
+
+        let params = ParamSnapshot {
+            antialiasing: 0.0,
+            net_bypass: true,
+            eq_bypass: true,
+            dc_blocker: false,
+            ..ParamSnapshot::default()
+        };
+
+        for round in 0..8 {
+            let mut graph = AudioGraph::builder()
+                .sample_rate(44_100.0)
+                .max_block_size(256)
+                .params(params)
+                .background_loader(true)
+                .build();
+
+            // Queue full mixed burst with zero intermediate `wait_idle()` calls.
+            assert!(graph.load_cabinet(FileSource::Path(valid_a.clone())));
+            graph.prepare(48_000.0, 256);
+            assert!(graph.load_cabinet(FileSource::Path(corrupt_wav.clone())));
+            graph.prepare(96_000.0, 256);
+            assert!(graph.load_model(FileSource::Path(valid_3p_json.clone())));
+            assert!(graph.load_model(FileSource::Path(corrupt_json.clone())));
+
+            let loader = graph.loader().unwrap();
+            assert!(loader.wait_idle(Duration::from_secs(5)));
+            assert!(loader.is_idle());
+            assert!(loader.last_error().is_some());
+
+            let mut impulse = vec![0.0_f32; 256];
+            impulse[0] = 1.0;
+            graph.process(&mut impulse);
+
+            assert_eq!(
+                graph.outputs().model_input_size(),
+                ModelInputSize::WithTwoParams,
+                "round {round}: expected valid_3param model to win over trailing corrupt_json"
+            );
+            for (i, (&got, &w)) in impulse.iter().zip(ref_wet.iter()).enumerate() {
+                let exp = w * CABINET_MAX_GAIN_F32;
+                assert!(
+                    (got - exp).abs() < 1e-6,
+                    "round {round} sample {i}: expected valid_a @ 96 kHz ({exp}), got {got}"
+                );
+            }
+        }
+    }
 }

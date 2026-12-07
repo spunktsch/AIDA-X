@@ -327,43 +327,58 @@ impl Worker {
                 }
                 Err(RecvTimeoutError::Disconnected) => break,
             };
-            // Coalesce a burst (hosts may call initialize() several times): the latest
-            // request of each kind wins, a forced one stays forced.
-            let (mut model, mut cabinet, mut rate_reload, mut handled) = (None, None, None, 0);
-            let (mut model_force, mut cabinet_force) = (false, false);
+            // Coalesce a burst (hosts may call initialize() several times, or callers may
+            // queue multiple loads and sample-rate changes without blocking): collect
+            // candidates in arrival order, propagate `force` across duplicate sources in
+            // the burst, track the latest cabinet sample rate, and evaluate newest-to-oldest
+            // so valid latest requests stay O(1) while trailing failures fall back
+            // deterministically to preceding valid candidates or confirmed active assets.
+            let mut models: Vec<(ModelRequest, bool)> = Vec::new();
+            let mut cabinets: Vec<(FileSource, bool)> = Vec::new();
+            let mut latest_cabinet_rate: Option<f64> = None;
+            let mut handled = 0usize;
+
             for req in std::iter::once(first).chain(rx.try_iter()) {
                 handled += 1;
                 match req {
                     Request::Model(r, force) => {
-                        model = Some(r);
-                        model_force |= force;
+                        let mut merged_force = force;
+                        models.retain(|(prev, prev_force)| {
+                            if prev.source == r.source {
+                                merged_force |= *prev_force;
+                                false
+                            } else {
+                                true
+                            }
+                        });
+                        models.push((r, merged_force));
                     }
                     Request::Cabinet(r, force) => {
-                        cabinet = Some(r);
-                        cabinet_force |= force;
-                        rate_reload = None;
+                        latest_cabinet_rate = Some(r.sample_rate);
+                        let mut merged_force = force;
+                        cabinets.retain(|(prev_source, prev_force)| {
+                            if *prev_source == r.source {
+                                merged_force |= *prev_force;
+                                false
+                            } else {
+                                true
+                            }
+                        });
+                        cabinets.push((r.source, merged_force));
                     }
                     Request::ReloadCabinetRate(sr) => {
-                        if let Some(ref mut cab_req) = cabinet {
-                            cab_req.sample_rate = sr;
-                        } else {
-                            rate_reload = Some(sr);
-                        }
+                        latest_cabinet_rate = Some(sr);
                     }
                 }
             }
-            if let Some(r) = model {
-                self.handle_model(r, model_force);
+
+            if !models.is_empty() {
+                self.handle_model_burst(&models);
             }
-            if let Some(r) = cabinet {
-                self.handle_cabinet(r, cabinet_force);
-            } else if let Some(sr) = rate_reload {
-                if self.cabinet_loaded_rate != Some(sr) {
-                    if let Some(source) = self.cabinet_loaded_source.clone() {
-                        self.handle_cabinet(CabinetRequest { source, sample_rate: sr }, true);
-                    }
-                }
+            if let Some(target_sr) = latest_cabinet_rate {
+                self.handle_cabinet_burst(&cabinets, target_sr);
             }
+
             self.collect_garbage();
             self.shared.outstanding.fetch_sub(handled, Ordering::AcqRel);
         }
@@ -375,33 +390,88 @@ impl Worker {
         self.cabinet_slot.collect_garbage();
     }
 
-    fn handle_model(&mut self, req: ModelRequest, force: bool) {
-        if !force && self.model_requested.as_ref() == Some(&req.source) {
-            return;
+    fn handle_model_burst(&mut self, models: &[(ModelRequest, bool)]) {
+        let mut fallback_params = (0.0_f32, 0.0_f32);
+        let mut resolved = false;
+
+        for (i, (req, force)) in models.iter().enumerate().rev() {
+            if i + 1 == models.len() {
+                fallback_params = (req.param1, req.param2);
+            }
+            if !force && self.model_requested.as_ref() == Some(&req.source) {
+                resolved = true;
+                break;
+            }
+            if self.load_model(&req.source, req.param1, req.param2) {
+                resolved = true;
+                break;
+            }
         }
-        self.model_requested = Some(req.source.clone());
-        let ok = self.load_model(&req.source, req.param1, req.param2);
-        if !ok && !self.model_loaded && req.source != FileSource::Default {
-            self.shared
-                .log_info("falling back to the bundled default model");
-            self.load_model(&FileSource::Default, req.param1, req.param2);
+
+        if !resolved && !self.model_loaded {
+            let attempted_default = models
+                .iter()
+                .any(|(req, _)| req.source == FileSource::Default);
+            if !attempted_default {
+                self.shared
+                    .log_info("falling back to the bundled default model");
+                self.load_model(&FileSource::Default, fallback_params.0, fallback_params.1);
+            }
         }
     }
 
-    fn handle_cabinet(&mut self, req: CabinetRequest, force: bool) {
-        if !force && self.cabinet_requested.as_ref() == Some(&req) {
+    fn handle_cabinet_burst(&mut self, cabinets: &[(FileSource, bool)], target_sr: f64) {
+        let mut resolved = false;
+
+        for (source, force) in cabinets.iter().rev() {
+            let req = CabinetRequest {
+                source: source.clone(),
+                sample_rate: target_sr,
+            };
+            if !force && self.cabinet_requested.as_ref() == Some(&req) {
+                resolved = true;
+                break;
+            }
+            if self.load_cabinet(source, target_sr) {
+                resolved = true;
+                break;
+            }
+        }
+
+        // Keep the current IR on failure if it is already prepared for `target_sr`
+        // (or if `target_sr` itself is non-finite / non-positive).
+        if resolved
+            || self.cabinet_loaded_rate == Some(target_sr)
+            || !(target_sr.is_finite() && target_sr > 0.0)
+        {
             return;
         }
-        self.cabinet_requested = Some(req.clone());
-        let ok = self.load_cabinet(&req.source, req.sample_rate);
-        // Keep the current IR on failure only if it was prepared for this rate.
-        if !ok
-            && self.cabinet_loaded_rate != Some(req.sample_rate)
-            && req.source != FileSource::Default
-        {
-            self.shared
-                .log_info("falling back to the bundled default cabinet IR");
-            self.load_cabinet(&FileSource::Default, req.sample_rate);
+
+        let mut had_failure = !cabinets.is_empty();
+
+        // First, attempt to resample the confirmed active custom cabinet IR (if any) to
+        // `target_sr` before falling back to the bundled default.
+        if let Some(prev_source) = self.cabinet_loaded_source.clone() {
+            if prev_source != FileSource::Default {
+                let already_attempted = cabinets.iter().any(|(src, _)| *src == prev_source);
+                if !already_attempted {
+                    if self.load_cabinet(&prev_source, target_sr) {
+                        return;
+                    }
+                    had_failure = true;
+                }
+            }
+        }
+
+        let attempted_default = cabinets
+            .iter()
+            .any(|(src, _)| *src == FileSource::Default);
+        if !attempted_default {
+            if had_failure {
+                self.shared
+                    .log_info("falling back to the bundled default cabinet IR");
+            }
+            self.load_cabinet(&FileSource::Default, target_sr);
         }
     }
 
@@ -420,10 +490,14 @@ impl Worker {
                     model.input_size()
                 ));
                 publish(&self.model_slot, model);
+                self.model_requested = Some(source.clone());
                 self.model_loaded = true;
                 true
             }
             Err(e) => {
+                if self.model_requested.as_ref() == Some(source) {
+                    self.model_requested = None;
+                }
                 self.shared
                     .report(format!("unable to load model {}: {e}", source.describe()));
                 false
@@ -448,11 +522,21 @@ impl Worker {
                 self.shared
                     .log_info(&format!("loaded cabinet IR {}", source.describe()));
                 publish(&self.cabinet_slot, conv);
+                self.cabinet_requested = Some(CabinetRequest {
+                    source: source.clone(),
+                    sample_rate,
+                });
                 self.cabinet_loaded_source = Some(source.clone());
                 self.cabinet_loaded_rate = Some(sample_rate);
                 true
             }
             Err(e) => {
+                if matches!(
+                    &self.cabinet_requested,
+                    Some(r) if &r.source == source && r.sample_rate == sample_rate
+                ) {
+                    self.cabinet_requested = None;
+                }
                 self.shared.report(format!(
                     "unable to load cabinet IR {}: {e}",
                     source.describe()
@@ -645,5 +729,114 @@ mod tests {
                 .any(|(l, m)| *l == LogLevel::Info && m.contains("loaded cabinet IR")),
             "expected cabinet load info log, got {log:?}"
         );
+    }
+
+    #[test]
+    fn failed_requests_do_not_poison_unforced_retries() {
+        use std::path::Path;
+
+        use crate::pipeline::engine::CABINET_MAX_GAIN_F32;
+        use crate::pipeline::params::ModelInputSize;
+        use crate::pipeline::test_models::lstm_json;
+
+        fn write_wav(path: &Path, sample_rate: u32, s0: f32) {
+            let spec = hound::WavSpec {
+                channels: 1,
+                sample_rate,
+                bits_per_sample: 32,
+                sample_format: hound::SampleFormat::Float,
+            };
+            let mut writer = hound::WavWriter::create(path, spec).unwrap();
+            writer.write_sample(s0).unwrap();
+            for i in 1..256 {
+                writer
+                    .write_sample(0.25 * (-(i as f32) / 32.0).exp())
+                    .unwrap();
+            }
+            writer.finalize().unwrap();
+        }
+
+        let params = ParamSnapshot {
+            antialiasing: 0.0,
+            net_bypass: true,
+            eq_bypass: true,
+            dc_blocker: false,
+            ..ParamSnapshot::default()
+        };
+        let mut engine = AidaEngine::new();
+        engine.prepare(48_000.0, 256, &params);
+        let out = EngineOutputs::default();
+        let loader = FileLoader::spawn(engine.model_slot(), engine.cabinet_slot());
+
+        loader.request_model(FileSource::Default, 0.0, 0.0, false);
+        loader.request_cabinet(FileSource::Default, 48_000.0, false);
+        assert!(loader.wait_idle(WAIT));
+        engine.process(&mut [0.0; 256], &out);
+        assert_eq!(out.model_input_size(), ModelInputSize::Snapshot);
+
+        let dir = tempfile::tempdir().unwrap();
+        let delayed_model = dir.path().join("missing_then_created.json");
+        let delayed_cab = dir.path().join("missing_then_created.wav");
+
+        // 1. Forced requests for not-yet-created files fail and retain active defaults.
+        loader.request_model(FileSource::Path(delayed_model.clone()), 0.0, 0.0, true);
+        loader.request_cabinet(FileSource::Path(delayed_cab.clone()), 48_000.0, true);
+        assert!(loader.wait_idle(WAIT));
+        assert!(loader.last_error().is_some());
+        assert!(!engine.model_slot().has_pending());
+        assert!(!engine.cabinet_slot().has_pending());
+
+        // Active defaults remain deduplicated on unforced requests.
+        loader.request_model(FileSource::Default, 0.0, 0.0, false);
+        loader.request_cabinet(FileSource::Default, 48_000.0, false);
+        assert!(loader.wait_idle(WAIT));
+        assert!(!engine.model_slot().has_pending());
+        assert!(!engine.cabinet_slot().has_pending());
+
+        // 2. Create both files on disk and issue `force = false` requests (host `initialize()`).
+        std::fs::write(&delayed_model, lstm_json(3, 8, 19)).unwrap();
+        write_wav(&delayed_cab, 48_000, 0.5);
+
+        loader.request_model(FileSource::Path(delayed_model.clone()), 0.0, 0.0, false);
+        loader.request_cabinet(FileSource::Path(delayed_cab.clone()), 48_000.0, false);
+        assert!(loader.wait_idle(WAIT));
+        assert!(
+            engine.model_slot().has_pending(),
+            "unforced model retry skipped after earlier failed load"
+        );
+        assert!(
+            engine.cabinet_slot().has_pending(),
+            "unforced cabinet retry skipped after earlier failed load"
+        );
+
+        let mut impulse = [0.0_f32; 256];
+        impulse[0] = 1.0;
+        engine.process(&mut impulse, &out);
+        assert_eq!(out.model_input_size(), ModelInputSize::WithTwoParams);
+        assert!((impulse[0] - 0.5 * CABINET_MAX_GAIN_F32).abs() < 1e-5);
+
+        // 3. If a forced reload of the active path fails (e.g. truncated mid-save), a subsequent
+        // unforced retry once the file is valid again must reload the updated file.
+        std::fs::write(&delayed_model, b"{truncated").unwrap();
+        std::fs::write(&delayed_cab, b"truncated").unwrap();
+        loader.request_model(FileSource::Path(delayed_model.clone()), 0.0, 0.0, true);
+        loader.request_cabinet(FileSource::Path(delayed_cab.clone()), 48_000.0, true);
+        assert!(loader.wait_idle(WAIT));
+        assert!(!engine.model_slot().has_pending());
+        assert!(!engine.cabinet_slot().has_pending());
+
+        std::fs::write(&delayed_model, lstm_json(2, 8, 23)).unwrap();
+        write_wav(&delayed_cab, 48_000, 0.75);
+        loader.request_model(FileSource::Path(delayed_model), 0.0, 0.0, false);
+        loader.request_cabinet(FileSource::Path(delayed_cab), 48_000.0, false);
+        assert!(loader.wait_idle(WAIT));
+        assert!(engine.model_slot().has_pending());
+        assert!(engine.cabinet_slot().has_pending());
+
+        let mut impulse = [0.0_f32; 256];
+        impulse[0] = 1.0;
+        engine.process(&mut impulse, &out);
+        assert_eq!(out.model_input_size(), ModelInputSize::WithOneParam);
+        assert!((impulse[0] - 0.75 * CABINET_MAX_GAIN_F32).abs() < 1e-5);
     }
 }
