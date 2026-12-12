@@ -45,11 +45,17 @@ Additional acceptance criteria:
 - [ ] `AUParameterTree` generated from `aidadx_core::pipeline::PARAMETERS` (no duplicated tables in Swift)
 - [ ] No allocations/locks in the render block (reuse `pipeline_no_alloc` approach for the FFI path)
 
-## Design Input (impeccable) — pending
-The SwiftUI layout follows the impeccable iOS UI proposal. Once committed under `docs/design/` (see TICKET-006):
-- [ ] Screens/components mapped to SwiftUI views (pedalboard, file browser, settings)
-- [ ] Design tokens shared with the desktop egui UI (TICKET-007)
-- [ ] Portrait/landscape layouts and 44pt touch targets verified against the design
+## Design Spec (impeccable) — Adaptive SwiftUI Amp Head (`DESIGN.md`)
+Follows root `DESIGN.md` (*"The Acid-Lime Boutique Head"*), `PRODUCT.md`, and `.impeccable/design.json`, adapting structure by SwiftUI `horizontalSizeClass` and orientation rather than scaling a desktop layout:
+- [x] Design tokens & adaptive layout rules committed in `DESIGN.md`
+- [ ] **Regular / Landscape (`iPad` & `iPhone Landscape`):** Full 4-zone horizontal Amp-Head elevation (Top Telemetry Rail with `IN`/`OUT` meters & `44pt` `FINE-TUNE` button -> Recessed Grille with acid-lime `AX` plate & dual `44pt` `AMP`/`CAB` OLED bays including explicit `LOAD` buttons -> 5-group Brushed Bronze Faceplate `POWER & INPUT | NEURAL | TONE STACK | POWER AMP | MASTER`) respecting safe-area insets.
+- [ ] **Compact Portrait (`iPhone Portrait` & narrow AUv3 slots):** Single-screen vertical Amp-Head stack with top safe-area inset clearance and zero horizontal scrolling:
+  1. Top bar: `44pt` `AMP ON / BYPASSED` faceted-jewel pill + `44pt` `FINE-TUNE` button
+  2. 2-column `IN` / `OUT` tri-color peak meters (`TimelineView` / `CADisplayLink` polling `EngineOutputs::take_meters()`)
+  3. Compact acid-lime `AX · AI CRAFTED TONE · AUv3` grille + two-row `AMP` (`.json`) and `CAB` (`.wav`/`.flac`) OLED loader bays (`Row 1`: `>= 44x44 pt` `AMP`/`CAB` bypass, `LOAD` for `UIDocumentPickerViewController`, `<`, and `>` buttons; `Row 2`: full untruncated filename + single-line `SNAPSHOT`/`1-PARAM`/`2-PARAM` or `2-STAGE IR` badge)
+  4. Tier 1 (`INPUT & NEURAL / MASTER`): 4-column fluted vector knob row (`INPUT`, conditional `PARAM 1`, conditional `PARAM 2` in canonical `0.00..1.00`, `OUTPUT`, each `>= 60x76 pt` touch target, double-tap reset)
+  5. Tier 2 (`TONE STACK & POWER AMP`): `44pt` `EQ: POST/PRE` & `MID: PEAK/BP` pill toggles + 3-column `BASS / MID / TREBLE` row + 2-column `DEPTH / PRESENCE` row
+- [ ] **Fine-Tune & Audio Sheet:** Inline drawer when height permits or native SwiftUI `.sheet` (`.presentationDetents([.medium])`) exposing `EQBYPASS`, `DCBLOCKER`, `BASSFREQ`, `MIDFREQ`, `MIDQ`, `TREBLEFREQ`, `ANTIALIASING` (`"Off"` at `0.0`), plus Standalone `AVAudioSession` I/O & buffer controls, supporting Dynamic Type (`SF Pro` + `SF Mono` tabular numerals).
 
 ## Checklist
 - [ ] Code implemented

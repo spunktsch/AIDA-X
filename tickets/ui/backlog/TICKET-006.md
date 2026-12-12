@@ -7,52 +7,35 @@ created: 2026-11-01
 updated: 2026-12-12
 ---
 
-# Implement wgpu + egui rendering backend with pedalboard layout
+# Implement wgpu + egui rendering backend with boutique amp-head layout
 
 ## Description
-Set up hardware-accelerated rendering. The desktop UI uses egui with wgpu backend. The pedalboard layout matches the current C++ design: dark metallic body with green accent gradient.
+Set up hardware-accelerated desktop rendering in `aidadx_ui` (`egui` + `wgpu`) implementing the **AIDA-X Amp-Head Design System** (`DESIGN.md` — *"The Acid-Lime Boutique Head"*). Replaces the legacy C++ violet-framed pedal card with a full-bleed physical guitar amp head (obsidian tolex shell, top telemetry meter rail, recessed diamond-mesh grille with acid-lime `AX` plate and dual OLED rig bays, brushed warm-bronze faceplate with immediate primary controls, and a collapsible Fine-Tune trim drawer).
 
 ## Acceptance Criteria
-- [ ] `aidadx_ui` crate with `egui` + `eframe` + `wgpu` dependencies
-- [ ] Pedalboard background: gradient from `#1c170c` through `#2a220f` to `#131313`
-- [ ] Green accent panel (current: `#8bf700` to `#cdff05` gradient)
-- [ ] "AIDA" brand text and "AX" logo rendered via egui fonts/textures
-- [ ] "AI CRAFTED TONE" subtitle
-- [ ] Version label in top-right corner (format: "AIDA-X <format> v1.2.0")
-- [ ] DPI-aware scaling (multiplier from egui context)
-- [ ] Responsive resize handling
+- [ ] `aidadx_ui` crate with `egui` + `wgpu` rendering (depends on `aidadx_core` only; zero `nih_plug` dependency)
+- [ ] Full-bleed Amp-Head layout (`960x360` logical base, `920x340` min floor, expanding to `960x452` when `FINE-TUNE` drawer opens) with obsidian tolex shell (`#11100e`) and `#2e291e` piping — **no legacy purple outer window border**
+- [ ] Zone 1 — Top Telemetry Rail (`36px`): `IN` & `OUT` meter slots on the left, `FINE-TUNE` drawer toggle (with modified-parameter dot indicator) and `"AIDA-X <format> v<version>"` label on the right
+- [ ] Zone 2 — Recessed Head Grille Baffle (`124px`, `#13160f` mesh): anodized acid-lime brand plate (`#8bf700`..`#cdff05`, vector `ax.svg`, `"AIDA DSP · NEURAL HEAD"`, `"AI CRAFTED TONE"` in `#122607`) on the left (`4/12`), stacked `AMP` & `CAB` OLED rig bays (`#151c0e`) on the right (`8/12`)
+- [ ] Zone 3 — Brushed Warm-Bronze Faceplate (`176px`, `#1c170c` -> `#2a220f` -> `#151412`): five signal-chain groups (`POWER & INPUT`, `NEURAL`, `TONE STACK`, `POWER AMP`, `MASTER`) separated by `2px` `#3b3220` dividers
+- [ ] Zone 4 — Collapsible `FINE-TUNE` Chassis Drawer (`92px`, `#181612`): smooth unfold exposing `EQBYPASS`, `DCBLOCKER`, `BASSFREQ`, `MIDFREQ`, `MIDQ`, `TREBLEFREQ`, and `ANTIALIASING`
+- [ ] DPI-aware vector scaling (`egui::Context::pixels_per_point()`), industrial faceplate typography (`Barlow Condensed` + `JetBrains Mono` tabular readouts from `graphics/fonts/`), and responsive resize handling
+- [ ] Shared `UiModel`/view-model reading `aidadx_core::pipeline::PARAMETERS` + `EngineOutputs` + `MeterBallistics`, covered by headless unit tests (no GPU required)
 
 ## Implementation Notes
-- Current DPF UI uses NanoVG/OpenGL. Must replace with egui/wgpu.
-- Pedalboard dimensions: 900x318 base, margins 20px left/right, 40px top, 20px bottom.
-- Background texture from `graphics/png/background.png` -> load as egui texture.
-- Knob/scale images from `graphics/png/knob.png`, `graphics/png/scale.png`.
-- Logo images from `graphics/png/aida.png`, `graphics/png/ax.png`.
+- Normative visual tokens (colors, typography, radii, spacing, shadows, rules) live in root `DESIGN.md` and `.impeccable/design.json`; product scope lives in `PRODUCT.md`.
+- Render chassis surfaces, mesh grille, anodized gradients, dividers, and vector SVG brand marks (`graphics/ax.svg`, `graphics/ax-amp.svg`, `graphics/ax-cab.svg`) procedurally via `egui::Painter` / tessellated paths rather than fixed-resolution PNG bitmaps (see `TICKET-014`).
 
 ## Audit 2026-11-07
 Branch `ticket-006-wgpu-egui-backend` (commit b2c1a9c) changes the **C++/DPF** code (src/wgpu-egui/*.cpp + egui/wgpu-native submodules) instead of the Rust crates required by docs/PRD.md. Not integrated; branch kept for reference. Acceptance criteria reset — must be re-implemented in Rust.
 
-## Update 2026-12-12 — Core state after TICKET-005
-TICKET-005 is done: `aidadx_core::pipeline` is now the format-agnostic engine API (no `nih_plug`). The UI must bind to it instead of re-implementing parameter/meter logic:
-- Parameters: `PARAMETERS: [ParamDescriptor; 24]` (`crates/aidadx_core/src/pipeline/params.rs`) — names, ranges, defaults, units, enums (`EqPosition`, `MidType`, `ModelInputSize`). Build all labels/ranges from this table, never hard-code them.
-- Values: `ParamSnapshot` / `AudioGraph::set_parameter()` / `AudioGraph::parameter()`.
-- Outputs: `Arc<EngineOutputs>` from `AudioGraph::outputs()` (`outputs.rs`) — `take_meters()`, `model_input_size()`; lock-free, safe to poll from the UI thread at 60 fps.
-- Meter display: `MeterBallistics` / `MeterReading` / `MeterColor` / `normalized_level()` (`meter.rs`) are a bit-exact port of `src/Widgets.hpp` — the UI only paints them.
-- File loading: `AudioGraph::load_model()` / `load_cabinet()` with `FileSource` (`loader.rs`); state keys `STATE_KEY_MODEL` (`json`), `STATE_KEY_CABINET` (`cabinet`).
-
-Additional acceptance criteria:
-- [ ] `aidadx_ui` depends on `aidadx_core` only (no `nih_plug`); host integration (nih-plug editor, standalone window) lives in the frontend crates.
-- [ ] A `UiModel`/view-model layer reads `PARAMETERS` + `EngineOutputs` and exposes them to widgets (shared with TICKET-007).
-- [ ] Headless test: view-model reflects `ParamSnapshot` changes and meter updates without a GPU.
-
-Scope note: this ticket is the **desktop** UI (egui + wgpu, embedded via nih-plug editor / standalone). iOS uses a native SwiftUI UI on top of the same core API (TICKET-011).
-
-## Design Input (impeccable) — pending
-A redesign proposal from impeccable is being prepared. Once available, store it as `docs/design/DESIGN.md` (+ screenshots/tokens) and update this ticket:
-- [ ] Design document committed under `docs/design/`
-- [ ] Color/typography/spacing tokens replace the legacy values above (gradients `#1c170c`…, accent `#8bf700`…) where the design differs
-- [ ] Layout (900x318 pedalboard vs. new layout) confirmed or replaced
-- [ ] Decision recorded whether legacy PNG assets (`graphics/png/*`) are still used (affects TICKET-014)
+## Update 2026-12-12 — Core state & impeccable Amp-Head Design (`DESIGN.md`)
+- **Core contract (`TICKET-005` done):** Bind all labels, ranges, defaults, units, and enums to `aidadx_core::pipeline::PARAMETERS` (`params.rs`), values to `ParamSnapshot` / `AudioGraph`, 60 fps meters & `ModelInputSize` to `Arc<EngineOutputs>` (`outputs.rs`) + `MeterBallistics` (`meter.rs`), and file loading to `AudioGraph::load_model()` / `load_cabinet()` (`STATE_KEY_MODEL` = `json`, `STATE_KEY_CABINET` = `cabinet`).
+- **Design contract (`DESIGN.md` committed):**
+  - [x] Design system & tokens committed in `DESIGN.md`, `PRODUCT.md`, and `.impeccable/`
+  - [x] Color, typography, elevation, and 4-zone Amp-Head layout (`960x360` / `960x452`) specified
+  - [x] Vector-first asset decision recorded (procedural vector geometry + `graphics/*.svg`, replacing legacy PNG bitmaps — see `TICKET-014`)
+- **Platform boundary:** Desktop uses `egui` + `wgpu` (`aidadx_ui`); iOS uses native `SwiftUI` (`TICKET-011`) sharing the exact `DESIGN.md` tokens and `aidadx_core::pipeline` semantics.
 
 ## Checklist
 - [ ] Code implemented

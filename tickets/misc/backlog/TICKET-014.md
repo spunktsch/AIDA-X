@@ -4,29 +4,25 @@ status: backlog
 assignee:
 priority: medium
 created: 2026-11-01
-updated: 2026-11-07
+updated: 2026-12-12
 ---
 
-# Migrate graphics assets and default model/IR bundle
+# Migrate vector brand assets and verify embedded default model/IR bundle
 
 ## Description
-Port all graphical assets (knobs, switches, backgrounds, logos) and default model/IR files from the current project into the Rust crate structure. Assets must be embedded as compiled-in resources (Rust `include_bytes!`).
+Provide crisp, DPI-independent vector brand assets (`graphics/*.svg`) to the Rust UI crates (`aidadx_ui`, `aidadx_ios`) and verify the compiled-in default neural model and cabinet IR bundle in `aidadx_core::pipeline::loader`. Per `DESIGN.md` (*"The Acid-Lime Boutique Head"*), rotary knobs, 270° tick scales, switches, meters, tolex, grille mesh, and brushed-bronze faceplates are rendered **procedurally as vector geometry** rather than rotating legacy PNG bitmaps.
 
 ## Acceptance Criteria
-- [ ] `graphics/` directory reorganized: knobs/, switches/, meters/, logos/, png/
-- [ ] All PNG assets converted to embedded byte arrays in Rust source
-- [x] Default model JSON embedded: `tw40_california_clean_deerinkstudios.json` (`aidadx_plugin/src/loader.rs`, TICKET-019)
-- [x] Default IR WAV embedded: `V30-P2-audix-i5-deerinkstudios.wav` (`aidadx_plugin/src/loader.rs`, TICKET-019)
-- [ ] SVG originals preserved in `graphics/` for reference
-- [ ] Resource loading tested: default model loads and renders at startup
-- [ ] File sizes documented and optimized (PNG compression, model JSON minification)
+- [x] Default model JSON embedded in core: `tw40_california_clean_deerinkstudios.json` (`crates/aidadx_core/src/pipeline/loader.rs`, `TICKET-005`)
+- [x] Default IR WAV embedded in core: `V30-P2-audix-i5-deerinkstudios.wav` (`crates/aidadx_core/src/pipeline/loader.rs`, `TICKET-005`)
+- [ ] Canonical SVG vector assets (`graphics/ax.svg`, `graphics/ax-amp.svg`, `graphics/ax-cab.svg`, `graphics/gear.svg`, `graphics/knob.svg`) and faceplate fonts (`graphics/fonts/barlow-condensed-*.woff2`, `graphics/fonts/jetbrains-mono-*.woff2` or corresponding TTFs for `egui`) embedded/exposed for `aidadx_ui` and `aidadx_ios`
+- [ ] Legacy C++ PNG assets (`graphics/png/*`) kept untouched on disk solely so the legacy C++/DPF `CMakeLists.txt` build (`build.yml`) continues compiling without regression; **not** embedded into Rust plugin/iOS binaries
+- [ ] Startup resource test verifies embedded vector assets parse/tessellate cleanly alongside default model/IR loading
+- [ ] Embedded asset byte sizes documented
 
 ## Implementation Notes
-- Current C++ uses DPF's `res2c.py` build script to convert PNGs/WAVs to C arrays
-- Rust alternative: `include_bytes!` at compile time, or `embed-resource` crate
-- Model JSON: `tw40_california_clean_deerinkstudios.json` (~500KB for 80-hidden GRU)
-- IR WAV: `V30-P2-audix-i5_deerinkstudios.wav` (~2-10MB depending on length)
-- Consider splitting large IR into multiple presets for on-demand loading
+- Keeping `graphics/png/*` out of Rust `include_bytes!` avoids multi-megabyte bitmap duplication and eliminates bilinear blur when rotating knobs on 2x/3x Retina & HiDPI screens (`DESIGN.md` -> *Vector-First HiDPI Rendering*).
+- Do **not** delete or rename `graphics/png/*` while `CMakeLists.txt` (`build.yml`) still builds the C++ reference targets.
 
 ## Checklist
 - [ ] Code implemented
@@ -35,5 +31,5 @@ Port all graphical assets (knobs, switches, backgrounds, logos) and default mode
 - [ ] PR created
 - [ ] Merged
 
-## Review 2026-11-07
-Default model/IR done; graphics assets wait for the UI (TICKET-006/007). Note: actual IR file name uses `-` not `_`.
+## Review 2026-12-12
+Default model/IR embedding moved into `aidadx_core::pipeline::loader` (`TICKET-005`). `DESIGN.md` finalized vector-first rendering: Rust UIs consume only lightweight vector paths from `graphics/*.svg` (~11 KB total) plus procedural `egui::Painter` / SwiftUI `Canvas` drawing; legacy `graphics/png/*` remain in place only for C++ CI compatibility.

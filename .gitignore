@@ -10,6 +10,9 @@
 /target/
 /.kilo/worktrees/
 !/tickets/_meta.json
+!.impeccable/config.json
+!.impeccable/design.json
+/.impeccable/config.local.json
 /.claude/worktrees/
 /.claude/settings.local.json
 /.agents/
