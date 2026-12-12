@@ -4,7 +4,7 @@ status: backlog
 assignee:
 priority: high
 created: 2026-11-01
-updated: 2026-11-07
+updated: 2026-12-12
 ---
 
 # Implement interactive widgets: knobs, switches, meters, file buttons
@@ -29,6 +29,23 @@ Port all UI widgets from `src/Widgets.hpp` to egui. Each widget must support mou
 
 ## Audit 2026-11-07
 Branch `ticket-007-interactive-widgets` (commit 87877ac) changes the **C++/DPF** code (src/wgpu-egui/Widgets.hpp etc.) instead of the Rust crates required by docs/PRD.md. Not integrated; branch kept for reference. Acceptance criteria reset — must be re-implemented in Rust.
+
+## Update 2026-12-12 — Core state after TICKET-005
+Widget logic that used to live in `src/Widgets.hpp` is now available in `aidadx_core::pipeline`; widgets must use it instead of duplicating it:
+- `AidaMeter` → paint `MeterReading` from `MeterBallistics::update()` (`meter.rs`): `normalized`, `filtered_db`, `is_silent` ("-inf dB"), `MeterColor` with the 0/-3/-6 dB hysteresis already applied (`MeterColor::rgb()`/`hex()` = `#A4F44D`/`#F4F14D`/`#F44D50`). Feed it from `EngineOutputs::take_meters()`.
+- `AidaKnob` / `AidaPluginSwitch` → range, default (double-click reset), unit, step (`integer`/`is_discrete()`), and enum labels come from `PARAMETERS[i]` (`ParamDescriptor`, `params.rs`). `INLPF` shows "Off" at 0.0; `GLOBALBYPASS` labels are `PROCESSING`/`BYPASSED`.
+- `PARAM1`/`PARAM2` visibility follows `EngineOutputs::model_input_size()` (`ModelInputSize`).
+- `AidaFilenameButton` → `AudioGraph::load_model()` / `load_cabinet()` with `FileSource`; persisted under `STATE_KEY_MODEL` / `STATE_KEY_CABINET`.
+
+Additional acceptance criteria:
+- [ ] No hard-coded parameter ranges/labels/meter thresholds in `aidadx_ui`; all read from `aidadx_core::pipeline`.
+- [ ] Widget → parameter changes go through one callback/edit API (begin/set/end gesture) so nih-plug host automation works.
+- [ ] Unit tests for widget value mapping (normalized ↔ plain via `ParamDescriptor`) run headless.
+
+## Design Input (impeccable) — pending
+Widget look (knob style, switch style, meter style, typography, touch targets) will follow the impeccable redesign once it is committed under `docs/design/` (see TICKET-006). The legacy visual specs above remain the fallback until then.
+- [ ] Widget visuals updated to the committed design
+- [ ] Shared design tokens used by both egui widgets (desktop) and SwiftUI views (iOS, TICKET-011)
 
 ## Checklist
 - [ ] Code implemented
