@@ -3,7 +3,7 @@ name = "aidadx_ui"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
-description = "Comp 3 amp-head UI assets, design tokens, and rendering crate for AIDA-X"
+description = "Comp 3 amp-head UI assets, design tokens, view-model, and egui+wgpu backend for AIDA-X"
 license = "GPL-3.0-or-later"
 
 [dependencies]
@@ -11,12 +11,19 @@ aidadx_core = { path = "../aidadx_core", default-features = false }
 png = "0.17"
 ttf-parser = "0.24"
 usvg = { version = "0.43", default-features = false }
+egui = { version = "0.30", default-features = false, optional = true }
+egui-wgpu = { version = "0.30", default-features = false, optional = true }
+wgpu = { version = "23", optional = true }
+pollster = { version = "0.4", optional = true }
 
 [dev-dependencies]
 aidadx_core = { path = "../aidadx_core" }
 tempfile = "3"
 
 [features]
-default = []
+default = ["gpu"]
+# Hardware-accelerated desktop/plugin rendering backend (`egui` + `wgpu`).
+# Disabled on iOS (`aidadx_ios` uses `default-features = false` + native SwiftUI).
+gpu = ["dep:egui", "dep:egui-wgpu", "dep:wgpu", "dep:pollster"]
 # Include self-hosted WOFF2 web-font slices alongside native TTF fonts (opt-in for Web/WASM target).
 woff2 = []

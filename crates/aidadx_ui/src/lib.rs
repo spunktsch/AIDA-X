@@ -1,8 +1,21 @@
-//! AIDA-X Comp 3 Boutique Amp-Head UI crate (`aidadx_ui`).
+//! AIDA-X Comp 3 Boutique Amp-Head UI crate (`aidadx_ui`, `TICKET-006`, `TICKET-014`).
 //!
-//! Exposes the shared embedded asset catalog ([`assets`]) consumed by desktop
-//! (`egui` + `wgpu`, `TICKET-006`), iOS (`SwiftUI`, `TICKET-011` via `aidadx_ios`),
-//! and Web/WASM (`TICKET-012`), with zero dependency on `nih_plug` or legacy C++
-//! `graphics/png/*` pedal bitmaps.
+//! - **Always available** (including `--no-default-features` for `aidadx_ios` / headless tests):
+//!   - [`assets`]: 7 provenance-embedded HiDPI 3D hardware plates, 3 canonical brand SVGs,
+//!     and 5 self-hosted TrueType (`.ttf`) + opt-in Web (`.woff2`) fonts.
+//!   - [`theme`]: Normative `DESIGN.md` sRGB tokens and 4-zone `16:9` Comp 3 [`theme::StageLayout`].
+//!   - [`model`]: Host-agnostic [`model::UiModel`] & [`model::ParamEditSink`] reading
+//!     `aidadx_core::pipeline` (`PARAMETERS`, `ParamSnapshot`, `EngineOutputs`, `MeterBallistics`).
+//! - **GPU-enabled** (`feature = "gpu"`, enabled by default on desktop/plugin targets):
+//!   - [`app`]: [`app::AidaUiApp`] `egui` Comp 3 4-zone Amp-Head renderer.
+//!   - [`backend`]: [`backend::WgpuUiBackend`] `wgpu` + `egui-wgpu` hardware/offscreen renderer
+//!     with trilinear-mipmapped `Rgba8UnormSrgb` plate textures.
 
 pub mod assets;
+pub mod model;
+pub mod theme;
+
+#[cfg(feature = "gpu")]
+pub mod app;
+#[cfg(feature = "gpu")]
+pub mod backend;
