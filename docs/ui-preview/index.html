@@ -128,12 +128,14 @@
           <h2 class="faceplate-header hdr-power-input">POWER &amp; INPUT</h2>
           <div class="fp-group-controls">
             <div class="pilot-jewel-wrap" aria-hidden="true">
-              <img class="plate-jewel" src="plates/pilot-jewel-lamp.png" alt="" width="224" height="224">
+              <img class="plate-jewel" id="pilot-jewel-img" src="plates/pilot-jewel-lamp.png" alt="" width="224" height="224" draggable="false">
             </div>
 
             <button type="button" class="bat-switch sw-power-on" id="sw-power-on" role="switch" aria-checked="true" aria-label="Global Amp Power (Bypass)" data-pos="up">
               <span class="sw-pole sw-pole--active" data-pole="top">ON</span>
-              <span class="sw-hw" aria-hidden="true"></span>
+              <span class="sw-hw" aria-hidden="true">
+                <img class="sw-plate" src="plates/bat-switch-up.png" alt="" width="224" height="224" draggable="false">
+              </span>
               <span class="sw-pole" data-pole="bot">BYP</span>
             </button>
 
@@ -168,7 +170,9 @@
 
             <button type="button" class="bat-switch sw-pre-post" id="sw-pre-post" role="switch" aria-checked="false" aria-label="EQ Position Pre or Post Neural Model" data-pos="down">
               <span class="sw-pole" data-pole="top">PRE</span>
-              <span class="sw-hw" aria-hidden="true"></span>
+              <span class="sw-hw" aria-hidden="true">
+                <img class="sw-plate" src="plates/bat-switch-down.png" alt="" width="224" height="224" draggable="false">
+              </span>
               <span class="sw-pole sw-pole--active" data-pole="bot">POST</span>
             </button>
           </div>
@@ -237,7 +241,9 @@
 
             <button type="button" class="bat-switch sw-peak-bp" id="sw-peak-bp" role="switch" aria-checked="true" aria-label="Mid Filter Type Peak or Bandpass" data-pos="up">
               <span class="sw-pole sw-pole--active" data-pole="top">PEAK</span>
-              <span class="sw-hw" aria-hidden="true"></span>
+              <span class="sw-hw" aria-hidden="true">
+                <img class="sw-plate" src="plates/bat-switch-up.png" alt="" width="224" height="224" draggable="false">
+              </span>
               <span class="sw-pole" data-pole="bot">BP</span>
             </button>
           </div>

@@ -124,8 +124,7 @@ North Star: "The Acid-Lime Boutique Head"
 Rules:
 - The No-Purple-Frame Rule. Never render the legacy C++ inverted-lime violet outer window border.
 - The Original Triangle-Baffle Rule. Always render AIDA-X's geometric low-poly acid-lime triangle mosaic (`graphics/background.svg`) inside the upper amp-head baffle—never substitute a generic perforated metal grille or visible vacuum tubes.
-- The Single-Source Meter Rule. Meter bar and LED colors must use `{colors.meter-green}`, `{colors.meter-yellow}`, and `{colors.meter-red}` driven strictly by `aidadx_core::pipeline::MeterBallistics` (`0 / -3 / -6 dB` hysteresis), never ad-hoc UI thresholds.
-- (+4 more)
+- (+5 more)
 Elevation:
 - Signal-Chain Node Shadow: 0 3px 8px rgba(0, 0, 0, 0.52)
 - Active Lime Node Highlight: 0 3px 10px rgba(0, 0, 0, 0.58), inset 0 1px 0 rgba(205, 255, 5, 0.28)
@@ -133,9 +132,9 @@ Elevation:
 - Mobile Amp-Head Card Elevation: 0 14px 32px rgba(0, 0, 0, 0.65)
 Don't:
 - Don't render a perforated hex/diamond speaker mesh or glowing vacuum-tube window in place of AIDA-X's acid-lime triangle-mosaic upper baffle.
-- Don't reintroduce the legacy C++ inverted-purple outer window border or rotate fixed-resolution PNG knob bitmaps.
+- Don't reintroduce the legacy C++ inverted-purple outer window border, bundle legacy low-res `graphics/png/*` pedal bitmaps, or bake heavy one-sided shadows directly into rotating knob textures without world-space lighting separation.
 - Don't invent non-existent DSP pedals or effects (`NOISE GATE`, `OVERDRIVE`, `REVERB`) in UI labels, tickets, or documentation.
-- Don't embed `egui` inside iOS AUv3; iOS uses native `SwiftUI` (`UIHostingController` in `AUViewController`) backed by `DESIGN.md` tokens and the `aidadx_core::pipeline` C-ABI.
+- Don't embed `egui` inside iOS AUv3; iOS uses native `SwiftUI` (`UIHostingController` in `AUViewController`) backed by `DESIGN.md` tokens, the 7 HiDPI hardware plates, and the `aidadx_core::pipeline` C-ABI.
 Map: graphics/background.svg
 Map: docs/ui-preview/index.html
 Map: graphics/fonts/lexend-latin.woff2

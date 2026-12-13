@@ -25,8 +25,8 @@ Set up hardware-accelerated desktop rendering in `aidadx_ui` (`egui` + `wgpu`) i
 - [ ] Shared `UiModel`/view-model reading `aidadx_core::pipeline::PARAMETERS` + `EngineOutputs` + `MeterBallistics`, covered by headless unit tests (no GPU required)
 
 ## Implementation Notes
-- Normative visual tokens live in root `DESIGN.md` and `.impeccable/design.json`; interactive reference implementation lives in `docs/ui-preview/index.html` (`styles.css`, `app.js`, `plates/`).
-- Render the upper baffle's acid-lime triangle mosaic directly from `graphics/background.svg` + `graphics/ax.svg` (or high-DPI cached tessellation) and faceplate rotary knobs/switches procedurally for crisp Retina/HiDPI scaling (`TICKET-014`).
+- Normative visual tokens live in root `DESIGN.md` and `.impeccable/design.json`; interactive reference implementation lives in `docs/ui-preview/index.html` (`styles.css`, `app.js`, and 7 provenance-embedded HiDPI 3D hardware plates in `docs/ui-preview/plates/`).
+- Use the Neural-DSP-grade hybrid rendering model established in `docs/ui-preview/`: composite the 7 pre-rendered HiDPI hardware plates (`amp-head-chassis.png`, `lime-triangle-baffle.png`, `pilot-jewel-lamp.png`, `pilot-jewel-off.png`, `knob-cream.png`, `bat-switch-up.png`, `bat-switch-down.png`, `TICKET-014`) as mipmapped GPU textures while drawing silkscreened radial scales, typography, signal-chain pills, and 60 fps segmented stereo meters directly on the GPU (`egui`/`wgpu`). Keep stationary world-space top-left highlight / bottom-right drop shadow separated from the rotating `knob-cream.png` sprite.
 
 ## Audit 2026-11-07
 Branch `ticket-006-wgpu-egui-backend` (commit b2c1a9c) changes the **C++/DPF** code (src/wgpu-egui/*.cpp + egui/wgpu-native submodules) instead of the Rust crates required by docs/PRD.md. Not integrated; branch kept for reference. Acceptance criteria reset — must be re-implemented in Rust.
@@ -34,10 +34,10 @@ Branch `ticket-006-wgpu-egui-backend` (commit b2c1a9c) changes the **C++/DPF** c
 ## Update 2026-12-13 — Approved Comp 3 Redesign (`DESIGN.md` & `docs/ui-preview/`)
 - **Core contract (`TICKET-005` done):** Bind all labels, ranges, defaults, units, and enums to `aidadx_core::pipeline::PARAMETERS` (`params.rs`), values to `ParamSnapshot` / `AudioGraph`, 60 fps meters & `ModelInputSize` to `Arc<EngineOutputs>` (`outputs.rs`) + `MeterBallistics` (`meter.rs`), and file loading to `AudioGraph::load_model()` / `load_cabinet()` (`STATE_KEY_MODEL` = `json`, `STATE_KEY_CABINET` = `cabinet`).
 - **Comp 3 visual contract approved:**
-  - [x] Neural-DSP-style black-tolex amp head with top leather handle + original AIDA-X acid-lime triangle-mosaic upper baffle (`graphics/background.svg`) approved by user (`Comp 3`)
-  - [x] Interactive reference prototype built & verified in `docs/ui-preview/index.html`
+  - [x] Neural-DSP-style black-tolex amp head with top leather handle + original AIDA-X acid-lime triangle-mosaic upper baffle (`graphics/background.svg` / `plates/lime-triangle-baffle.png`) approved by user (`Comp 3`)
+  - [x] All 7 photorealistic HiDPI hardware plates (`amp-head-chassis`, `lime-triangle-baffle`, `pilot-jewel-lamp`, `pilot-jewel-off`, `knob-cream`, `bat-switch-up`, `bat-switch-down`) integrated & verified in `docs/ui-preview/index.html`
   - [x] Design tokens synced across `DESIGN.md`, `.impeccable/design-full.md`, and `.impeccable/design.json`
-- **Platform boundary:** Desktop uses `egui` + `wgpu` (`aidadx_ui`); iOS uses native `SwiftUI` (`TICKET-011`) sharing the exact `DESIGN.md` tokens and `aidadx_core::pipeline` semantics.
+- **Platform boundary:** Desktop uses `egui` + `wgpu` (`aidadx_ui`); iOS uses native `SwiftUI` (`TICKET-011`) sharing the exact `DESIGN.md` tokens, 7 HiDPI hardware plates, and `aidadx_core::pipeline` semantics.
 
 ## Checklist
 - [ ] Code implemented

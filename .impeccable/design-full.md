@@ -226,9 +226,9 @@ Depth is architectural and top-lit: the black-tolex cabinet shell projects from 
 ## Shapes
 
 - **Studio Utility Slots & Node Pills:** Tight `4px`–`6px` precision instrument corners (`{rounded.xs}` for header file slots and `FINE-TUNE` toggles, `{rounded.sm}` for signal-chain pills).
-- ** Amp-Head Enclosure & Baffle:** Concentric molded tolex corners (`{rounded.xl}` `14px` mobile shell containing `{rounded.md}` `8px` recessed acid-lime triangle baffle).
-- **12-Flute Cream Bakelite Knobs:** Circular dark anodized skirt collar framing a scalloped cream-ivory rotor (`{colors.knob-cream}` / `{colors.knob-cream-shadow}`) with an inlaid dark pointer notch sweeping `-135°..+135°` (`270°` arc) inside 11 radial vector tick marks.
-- **Machined Chrome Bat Switches:** Circular stepped chrome bushing and inner mounting nut framing a tapered 3D metallic lever (`{rounded.pill}`) tilting physically between upper and lower poles.
+- **Amp-Head Enclosure & Baffle:** Concentric molded tolex corners (`{rounded.xl}` `14px` mobile shell containing `{rounded.md}` `8px` recessed acid-lime triangle baffle; desktop renders `docs/ui-preview/plates/amp-head-chassis.png` and `docs/ui-preview/plates/lime-triangle-baffle.png`).
+- **Two-Tier 7-Scallop Cream Bakelite Knobs:** Smooth circular cream-ivory lower skirt collar with 12 o'clock black `▲` index mark topped by a raised 7-scallop fluted star grip cap and inlaid dark pointer slot (`docs/ui-preview/plates/knob-cream.png`, `256×256` RGBA delit for uniform 360° rotation beneath a stationary world-space top-left studio lighting overlay) sweeping `-135°..+135°` (`270°` arc) inside 11 silkscreened radial vector tick marks.
+- **6-Sided Hex-Nut Chrome Bat Switches & Faceted Pilot Jewel:** CNC-brushed 6-sided point-up hexagonal steel mounting nut and concentric turned collar framing a foreshortened chrome ball-tip bat lever (`docs/ui-preview/plates/bat-switch-up.png` and `docs/ui-preview/plates/bat-switch-down.png`, `224×224` RGBA), paired in `POWER & INPUT` with the pixel-registered faceted emerald crystal pilot jewel (`docs/ui-preview/plates/pilot-jewel-lamp.png` when active, `docs/ui-preview/plates/pilot-jewel-off.png` when bypassed).
 
 ## Components
 
@@ -238,28 +238,29 @@ Depth is architectural and top-lit: the black-tolex cabinet shell projects from 
 
 ### Cards / Containers
 - **Header File-Loader Slot (`AidaHeaderFileSlot`):** `{rounded.xs}` (`4px`), `{colors.slot-recess}` background, `1px` `{colors.slot-border}` border; combines `{typography.mono}` filename dropdown, `<`/`>` preset steppers, and folder `LOAD` icon button.
-- **Signal-Chain Peak Meter Pill (`AidaMeter`):** `{rounded.sm}` (`6px`), `{colors.pill-surface}` housing containing status LED, `IN`/`OUT` tag, tabular `{typography.mono}` dB readout, and recessed `#10100e` horizontal tri-color level bar.
+- **Signal-Chain Peak Meter Pill (`AidaMeter`):** `{rounded.sm}` (`6px`), `{colors.pill-surface}` housing containing status LED, `IN`/`OUT` tag, tabular `{typography.mono}` dB readout, and recessed `#10100e` horizontal segmented stereo L/R tri-color level bars.
 
 ### Inputs / Fields
-- **Chrome Bat Toggle Switch (`AidaBatSwitch`):** Displays both uppercase pole labels (`ON`/`BYP`, `PRE`/`POST`, `PEAK`/`BP`) permanently above and below the chrome bushing; active pole illuminates in `{colors.silkscreen-ivory}` while the 3D bat lever tilts toward the active pole.
+- **Chrome Bat Toggle Switch (`AidaBatSwitch`):** Displays both uppercase pole labels (`ON`/`BYP`, `PRE`/`POST`, `PEAK`/`BP`) permanently above and below the 3D hex-nut switch plate (`bat-switch-up.png` / `bat-switch-down.png`); active pole illuminates in `{colors.silkscreen-ivory}` while the preloaded switch plate snaps toward the active pole.
 - **Fine-Tune Precision Trim Slider:** Compact horizontal track (`4px` height, `{rounded.xs}`) with rectangular `{colors.silkscreen-brass}` fader cap and live right-aligned tabular `{typography.mono}` value readout (`305 Hz`, `0.71`, `66%`, `Off`).
 
 ### Navigation
 - **Single-Screen Signal-Flow Architecture:** Zero multi-page tabs or hidden sub-menus. Model/IR switching lives permanently in the top utility bar, stage bypasses live in the signal-chain strip, primary tone controls live on the 5-section faceplate, and the 7 secondary DSP trims live in the bottom `FINE-TUNE` bar.
 
 ### Cream Fluted Amp Knob (`AidaKnob`)
-- **Geometry & Interaction:** Scalloped cream-ivory rotor rotating `-135°..+135°` inside 11 radial ticks (ticks up to current normalized value illuminate in `{colors.meter-green}`). Supports vertical pointer drag, `Shift`-drag fine precision (`0.2x`), mouse wheel, keyboard arrows, and double-click/double-tap reset to `ParamDescriptor::default`. Displays `"LOCKED"` in `{colors.knob-locked}` when `ModelInputSize` disables `PARAM 1` or `PARAM 2`.
+- **Geometry & Interaction:** Two-tier cream-ivory Bakelite HiDPI plate (`knob-cream.png`) rotating `-135°..+135°` inside 11 fixed silkscreened radial vector ticks and stroke numerals (`0 / 5 / 10` on `INPUT` & `OUTPUT`, `0` on `TONE STACK`), topped by a stationary world-space directional studio highlight/shadow overlay so lighting never spins with the rotor. Supports vertical pointer drag, `Shift`-drag fine precision (`0.2x`), mouse wheel, keyboard arrows, and double-click/double-tap reset to `ParamDescriptor::default`. Displays `"LOCKED"` with desaturated `{colors.knob-locked}` treatment when `ModelInputSize` disables `PARAM 1` or `PARAM 2`.
 
 ## Do's and Don'ts
 
 ### Do:
-- **Do** preserve AIDA-X's original vivid acid-lime low-poly geometric triangle mosaic (`graphics/background.svg`) inside the upper amp-head baffle alongside centered `AX / AIDA DSP / AI CRAFTED TONE` branding.
+- **Do** combine the 7 provenance-embedded HiDPI 3D hardware plates (`docs/ui-preview/plates/{amp-head-chassis,lime-triangle-baffle,pilot-jewel-lamp,pilot-jewel-off,knob-cream,bat-switch-up,bat-switch-down}.png`) with crisp GPU-rendered vector scales, typography, and 60 fps segmented meters—keeping world-space lighting stationary over rotating `knob-cream.png` instances.
+- **Do** preserve AIDA-X's original vivid acid-lime low-poly geometric triangle mosaic (`graphics/background.svg` / `plates/lime-triangle-baffle.png`) inside the upper amp-head baffle alongside centered `AX / AIDA DSP / AI CRAFTED TONE` branding.
 - **Do** bind every control range, default, unit, enum label, 60 fps `MeterReading`, and `ModelInputSize` state strictly to `aidadx_core::pipeline` (`PARAMETERS`, `EngineOutputs`, `MeterBallistics`).
 - **Do** map the bottom `FINE-TUNE` bar exclusively to AIDA-X's 7 real core trim parameters (`EQBYPASS`, `DCBLOCKER`, `BFREQ`, `MFREQ`, `MIDQ`, `TFREQ`, `ANTIALIASING` showing `"Off"` at `0.0`).
 - **Do** reflow compact portrait screens (`<= 860px` / iPhone AUv3) into the stacked single-column touch layout (`>= 44×44 pt` hit targets) rather than shrinking the `16:9` desktop stage.
 
 ### Don't:
 - **Don't** render a perforated hex/diamond speaker mesh or glowing vacuum-tube window in place of AIDA-X's acid-lime triangle-mosaic upper baffle.
-- **Don't** reintroduce the legacy C++ inverted-purple outer window border or rotate fixed-resolution PNG knob bitmaps.
+- **Don't** reintroduce the legacy C++ inverted-purple outer window border, bundle legacy low-res `graphics/png/*` pedal bitmaps, or bake heavy one-sided shadows directly into rotating knob textures without world-space lighting separation.
 - **Don't** invent non-existent DSP pedals or effects (`NOISE GATE`, `OVERDRIVE`, `REVERB`) in UI labels, tickets, or documentation.
-- **Don't** embed `egui` inside iOS AUv3; iOS uses native `SwiftUI` (`UIHostingController` in `AUViewController`) backed by `DESIGN.md` tokens and the `aidadx_core::pipeline` C-ABI.
+- **Don't** embed `egui` inside iOS AUv3; iOS uses native `SwiftUI` (`UIHostingController` in `AUViewController`) backed by `DESIGN.md` tokens, the 7 HiDPI hardware plates, and the `aidadx_core::pipeline` C-ABI.

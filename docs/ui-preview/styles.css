@@ -635,8 +635,7 @@ button.chain-stage-btn[aria-pressed="false"] .node-text {
   height: 9.756%;
   border-radius: 50%;
   overflow: hidden;
-  box-shadow: 0 3px 8px rgba(0, 0, 0, 0.72);
-  transition: filter 250ms cubic-bezier(0.22, 1, 0.36, 1);
+  box-shadow: 0 3px 8px rgba(0, 0, 0, 0.76);
 }
 
 .plate-jewel {
@@ -644,13 +643,10 @@ button.chain-stage-btn[aria-pressed="false"] .node-text {
   height: 100%;
   object-fit: cover;
   display: block;
+  pointer-events: none;
 }
 
-.plugin-stage[data-bypassed="true"] .pilot-jewel-wrap {
-  filter: grayscale(0.94) brightness(0.32) contrast(1.12);
-}
-
-/* 3D Hex-Nut Chrome Bat Switches */
+/* 3D Hex-Nut Chrome Bat Switches (HiDPI Hardware Plates) */
 .bat-switch {
   position: absolute;
   top: 69.8%;
@@ -687,39 +683,29 @@ button.chain-stage-btn[aria-pressed="false"] .node-text {
 }
 
 .sw-hw {
-  width: 2.75cqw;
-  height: 3.0cqw;
+  position: relative;
+  width: 3.05cqw;
+  height: 3.05cqw;
   display: flex;
   align-items: center;
   justify-content: center;
+  filter: drop-shadow(0 3px 5px rgba(0, 0, 0, 0.84));
 }
 
-.sw-svg {
+.sw-plate {
   width: 100%;
   height: 100%;
-  overflow: visible;
+  object-fit: contain;
+  display: block;
+  pointer-events: none;
 }
 
-.sw-lever-group,
-.sw-throw-shadow {
-  transition: transform 150ms cubic-bezier(0.22, 1, 0.36, 1);
-  transform-origin: 22px 24px;
-}
-
-.bat-switch[data-pos="down"] .sw-lever-group {
-  transform: scaleY(-1);
-}
-
-.bat-switch[data-pos="down"] .sw-throw-shadow {
-  transform: translateY(10px);
-}
-
-/* 9 Scalloped Cream-Ivory Fluted Rotary Amp Knobs */
+/* 9 Two-Tier Cream-Ivory Bakelite Fluted Rotary Amp Knobs (HiDPI Plate + World-Space Light) */
 .amp-knob {
   position: absolute;
-  top: 70.1%;
+  top: 69.5%;
   width: 6.5%;
-  height: 16.8%;
+  height: 17.4%;
   transform: translateX(-50%);
   display: flex;
   flex-direction: column;
@@ -731,7 +717,7 @@ button.chain-stage-btn[aria-pressed="false"] .node-text {
 
 .amp-knob[data-locked="true"] {
   cursor: not-allowed;
-  opacity: 0.48;
+  opacity: 0.56;
 }
 
 .knob-pos-input    { left: 20.16%; }
@@ -746,8 +732,8 @@ button.chain-stage-btn[aria-pressed="false"] .node-text {
 
 .knob-dial-stage {
   position: relative;
-  width: 4.5cqw;
-  height: 4.5cqw;
+  width: 4.8cqw;
+  height: 4.8cqw;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -783,20 +769,44 @@ button.chain-stage-btn[aria-pressed="false"] .node-text {
 
 .knob-body-wrap {
   position: relative;
-  width: 82%;
-  height: 82%;
+  width: 84%;
+  height: 84%;
   border-radius: 50%;
-  filter: drop-shadow(0 5px 7px rgba(0, 0, 0, 0.78));
+  background: radial-gradient(circle, #120f0a 66%, rgba(18, 15, 10, 0) 71%);
+  filter: drop-shadow(0 5px 7px rgba(0, 0, 0, 0.85));
   display: flex;
   align-items: center;
   justify-content: center;
 }
 
-.knob-flute-svg {
+.knob-plate-img {
   width: 100%;
   height: 100%;
+  object-fit: contain;
+  display: block;
+  pointer-events: none;
   transform: rotate(var(--angle, 0deg));
-  overflow: visible;
+  will-change: transform;
+}
+
+.amp-knob[data-locked="true"] .knob-plate-img {
+  filter: grayscale(0.88) brightness(0.62) contrast(0.92);
+}
+
+.knob-light-overlay {
+  position: absolute;
+  inset: 2.2%;
+  border-radius: 50%;
+  pointer-events: none;
+  background: linear-gradient(
+    162deg,
+    rgba(255, 252, 240, 0.16) 0%,
+    rgba(255, 252, 240, 0) 44%,
+    rgba(10, 8, 4, 0.28) 100%
+  );
+  box-shadow:
+    inset 0 1.5px 2px rgba(255, 252, 240, 0.18),
+    inset 0 -2.5px 4px rgba(8, 6, 3, 0.36);
 }
 
 .knob-caption {
@@ -1207,7 +1217,9 @@ button.chain-stage-btn[aria-pressed="false"] .node-text {
   }
 
   .pilot-jewel-wrap {
-    position: static;
+    position: relative;
+    left: auto;
+    top: auto;
     width: 44px;
     height: 44px;
     flex-shrink: 0;
@@ -1218,7 +1230,7 @@ button.chain-stage-btn[aria-pressed="false"] .node-text {
     transform: none;
     width: auto;
     min-width: 48px;
-    height: 76px;
+    height: 78px;
   }
 
   .sw-pole {
@@ -1226,8 +1238,8 @@ button.chain-stage-btn[aria-pressed="false"] .node-text {
   }
 
   .sw-hw {
-    width: 36px;
-    height: 40px;
+    width: 42px;
+    height: 42px;
   }
 
   .amp-knob {

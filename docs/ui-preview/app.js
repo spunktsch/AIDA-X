@@ -143,148 +143,25 @@
     }
     stage.appendChild(scaleSvg);
 
-    // 2. Scalloped 12-flute cream-ivory Bakelite rotor SVG
+    // 2. Photorealistic 2-tier cream-ivory Bakelite HiDPI plate + stationary world-space lighting overlay
     const wrap = document.createElement("div");
     wrap.className = "knob-body-wrap";
 
-    const knobSvg = document.createElementNS(SVG_NS, "svg");
-    knobSvg.setAttribute("viewBox", "0 0 64 64");
-    knobSvg.setAttribute("class", "knob-flute-svg");
-    knobSvg.setAttribute("aria-hidden", "true");
+    const knobImg = document.createElement("img");
+    knobImg.className = "knob-plate-img";
+    knobImg.src = "plates/knob-cream.png";
+    knobImg.alt = "";
+    knobImg.width = 256;
+    knobImg.height = 256;
+    knobImg.draggable = false;
 
-    const defs = document.createElementNS(SVG_NS, "defs");
-    const gradSkirt = document.createElementNS(SVG_NS, "linearGradient");
-    gradSkirt.setAttribute("id", `kskirt-${knobId}`);
-    gradSkirt.setAttribute("x1", "18%");
-    gradSkirt.setAttribute("y1", "12%");
-    gradSkirt.setAttribute("x2", "84%");
-    gradSkirt.setAttribute("y2", "88%");
-    gradSkirt.innerHTML = `
-      <stop offset="0%" stop-color="#f5f2e9"/>
-      <stop offset="48%" stop-color="#e3decb"/>
-      <stop offset="85%" stop-color="#b9b19c"/>
-      <stop offset="100%" stop-color="#8b8370"/>
-    `;
-    const gradCap = document.createElementNS(SVG_NS, "radialGradient");
-    gradCap.setAttribute("id", `kcap-${knobId}`);
-    gradCap.setAttribute("cx", "36%");
-    gradCap.setAttribute("cy", "30%");
-    gradCap.setAttribute("r", "68%");
-    gradCap.innerHTML = `
-      <stop offset="0%" stop-color="#faf8f1"/>
-      <stop offset="58%" stop-color="#ecebe6"/>
-      <stop offset="100%" stop-color="#c5beaa"/>
-    `;
-    defs.appendChild(gradSkirt);
-    defs.appendChild(gradCap);
-    knobSvg.appendChild(defs);
+    const lightOverlay = document.createElement("span");
+    lightOverlay.className = "knob-light-overlay";
+    lightOverlay.setAttribute("aria-hidden", "true");
 
-    // Dark anodized base collar ring
-    const baseCollar = document.createElementNS(SVG_NS, "circle");
-    baseCollar.setAttribute("cx", "32");
-    baseCollar.setAttribute("cy", "32");
-    baseCollar.setAttribute("r", "30.2");
-    baseCollar.setAttribute("fill", "#17130d");
-    baseCollar.setAttribute("stroke", "#3c3425");
-    baseCollar.setAttribute("stroke-width", "0.9");
-    knobSvg.appendChild(baseCollar);
-
-    // Smooth 12-scallop fluted outer contour: r(theta) = 27.1 + 1.55 * cos(12 * theta)
-    const pts = [];
-    const steps = 144;
-    for (let s = 0; s < steps; s++) {
-      const th = (s / steps) * Math.PI * 2;
-      const r = 26.9 + 1.55 * Math.cos(12 * th);
-      const x = 32 + Math.cos(th) * r;
-      const y = 32 + Math.sin(th) * r;
-      pts.push(`${s === 0 ? "M" : "L"}${x.toFixed(2)} ${y.toFixed(2)}`);
-    }
-    pts.push("Z");
-
-    const scallopedSkirt = document.createElementNS(SVG_NS, "path");
-    scallopedSkirt.setAttribute("d", pts.join(" "));
-    scallopedSkirt.setAttribute("class", "knob-skirt-fill");
-    scallopedSkirt.setAttribute("fill", `url(#kskirt-${knobId})`);
-    scallopedSkirt.setAttribute("stroke", "#7e7765");
-    scallopedSkirt.setAttribute("stroke-width", "0.9");
-    knobSvg.appendChild(scallopedSkirt);
-
-    // 12 crisp radial flute valley lines between scallops
-    for (let f = 0; f < 12; f++) {
-      const th = ((f + 0.5) / 12) * Math.PI * 2;
-      const fl = document.createElementNS(SVG_NS, "line");
-      fl.setAttribute("x1", (32 + Math.cos(th) * 20.2).toFixed(2));
-      fl.setAttribute("y1", (32 + Math.sin(th) * 20.2).toFixed(2));
-      fl.setAttribute("x2", (32 + Math.cos(th) * 25.2).toFixed(2));
-      fl.setAttribute("y2", (32 + Math.sin(th) * 25.2).toFixed(2));
-      fl.setAttribute("stroke", "rgba(78, 70, 54, 0.52)");
-      fl.setAttribute("stroke-width", "1.15");
-      fl.setAttribute("stroke-linecap", "round");
-      knobSvg.appendChild(fl);
-    }
-
-    // Raised inner cream-ivory dome cap
-    const topCap = document.createElementNS(SVG_NS, "circle");
-    topCap.setAttribute("cx", "32");
-    topCap.setAttribute("cy", "32");
-    topCap.setAttribute("r", "19.8");
-    topCap.setAttribute("class", "knob-cap-fill");
-    topCap.setAttribute("fill", `url(#kcap-${knobId})`);
-    topCap.setAttribute("stroke", "#d5cebc");
-    topCap.setAttribute("stroke-width", "0.85");
-    knobSvg.appendChild(topCap);
-
-    // Inlaid dark pointer channel from outer ridge into dome
-    const pointer = document.createElementNS(SVG_NS, "rect");
-    pointer.setAttribute("x", "30.7");
-    pointer.setAttribute("y", "4.4");
-    pointer.setAttribute("width", "2.6");
-    pointer.setAttribute("height", "19.5");
-    pointer.setAttribute("rx", "1.2");
-    pointer.setAttribute("fill", "#1a1610");
-    knobSvg.appendChild(pointer);
-
-    wrap.appendChild(knobSvg);
+    wrap.appendChild(knobImg);
+    wrap.appendChild(lightOverlay);
     stage.appendChild(wrap);
-  }
-
-  // Build dimensional 3D hex-nut chrome bat toggle SVG inside .sw-hw
-  function mountBatSwitches() {
-    document.querySelectorAll(".bat-switch").forEach((btn, idx) => {
-      const mount = btn.querySelector(".sw-hw");
-      mount.innerHTML = `
-        <svg class="sw-svg" viewBox="0 0 44 48" aria-hidden="true">
-          <defs>
-            <linearGradient id="sw-washer-${idx}" x1="15%" y1="10%" x2="85%" y2="90%">
-              <stop offset="0%" stop-color="#e3e0d6"/>
-              <stop offset="50%" stop-color="#8c887d"/>
-              <stop offset="100%" stop-color="#3c3932"/>
-            </linearGradient>
-            <linearGradient id="sw-hex-${idx}" x1="20%" y1="12%" x2="80%" y2="88%">
-              <stop offset="0%" stop-color="#f5f3ec"/>
-              <stop offset="45%" stop-color="#a8a397"/>
-              <stop offset="100%" stop-color="#4b473f"/>
-            </linearGradient>
-            <linearGradient id="sw-bat-${idx}" x1="0%" y1="0%" x2="100%" y2="0%">
-              <stop offset="0%" stop-color="#6e6a60"/>
-              <stop offset="36%" stop-color="#ffffff"/>
-              <stop offset="68%" stop-color="#c6c1b4"/>
-              <stop offset="100%" stop-color="#48453d"/>
-            </linearGradient>
-          </defs>
-          <circle cx="22" cy="25.8" r="17.2" fill="rgba(0,0,0,0.62)"/>
-          <circle cx="22" cy="24" r="16.8" fill="url(#sw-washer-${idx})" stroke="#524e45" stroke-width="0.9"/>
-          <polygon points="22,9.2 34.8,16.6 34.8,31.4 22,38.8 9.2,31.4 9.2,16.6" fill="url(#sw-hex-${idx})" stroke="#2d2a23" stroke-width="1.0" stroke-linejoin="round"/>
-          <polygon points="22,11.2 33.0,17.6 33.0,30.4 22,36.8 11.0,30.4 11.0,17.6" fill="none" stroke="rgba(255,255,255,0.35)" stroke-width="0.7"/>
-          <circle cx="22" cy="24" r="8.2" fill="#15130f" stroke="#5b574d" stroke-width="0.9"/>
-          <ellipse class="sw-throw-shadow" cx="23.5" cy="18.5" rx="4.6" ry="7.5" fill="rgba(0,0,0,0.52)"/>
-          <g class="sw-lever-group">
-            <path d="M19.2 24.5 L17.3 9.5 C17.1 6.7 19.3 4.6 22.0 4.6 C24.7 4.6 26.9 6.7 26.7 9.5 L24.8 24.5 C24.6 26.2 23.4 27.2 22.0 27.2 C20.6 27.2 19.4 26.2 19.2 24.5 Z" fill="url(#sw-bat-${idx})" stroke="#3c3932" stroke-width="0.75"/>
-            <ellipse cx="21.2" cy="8.4" rx="2.1" ry="1.4" fill="rgba(255,255,255,0.82)"/>
-          </g>
-        </svg>
-      `;
-    });
   }
 
   // Build 12-segment dual L/R stereo meter bars
@@ -349,7 +226,7 @@
       const textVal = formatKnobValue(id, val, locked);
       el.setAttribute("aria-valuetext", textVal);
 
-      const rotor = el.querySelector(".knob-flute-svg");
+      const rotor = el.querySelector(".knob-plate-img");
       if (rotor) rotor.style.setProperty("--angle", `${angle.toFixed(1)}deg`);
 
       const readout = el.querySelector(".knob-readout");
@@ -357,28 +234,44 @@
     });
   }
 
+  const PLATE_PATHS = {
+    jewelOn: "plates/pilot-jewel-lamp.png",
+    jewelOff: "plates/pilot-jewel-off.png",
+    swUp: "plates/bat-switch-up.png",
+    swDown: "plates/bat-switch-down.png",
+    knob: "plates/knob-cream.png"
+  };
+
+  Object.values(PLATE_PATHS).forEach((src) => {
+    const preload = new Image();
+    preload.src = src;
+  });
+
+  function syncSwitchPlate(swEl, isUp) {
+    const pos = isUp ? "up" : "down";
+    swEl.dataset.pos = pos;
+    swEl.setAttribute("aria-checked", isUp ? "true" : "false");
+    swEl.querySelector('[data-pole="top"]').classList.toggle("sw-pole--active", isUp);
+    swEl.querySelector('[data-pole="bot"]').classList.toggle("sw-pole--active", !isUp);
+    const img = swEl.querySelector(".sw-plate");
+    const targetSrc = isUp ? PLATE_PATHS.swUp : PLATE_PATHS.swDown;
+    if (img && img.getAttribute("src") !== targetSrc) {
+      img.setAttribute("src", targetSrc);
+    }
+  }
+
   function renderSwitchesAndChain() {
     stageEl.dataset.bypassed = state.globalBypass ? "true" : "false";
 
-    const swPower = document.getElementById("sw-power-on");
-    swPower.dataset.pos = state.globalBypass ? "down" : "up";
-    swPower.setAttribute("aria-checked", state.globalBypass ? "false" : "true");
-    swPower.querySelector('[data-pole="top"]').classList.toggle("sw-pole--active", !state.globalBypass);
-    swPower.querySelector('[data-pole="bot"]').classList.toggle("sw-pole--active", state.globalBypass);
+    const jewelImg = document.getElementById("pilot-jewel-img");
+    const targetJewel = state.globalBypass ? PLATE_PATHS.jewelOff : PLATE_PATHS.jewelOn;
+    if (jewelImg && jewelImg.getAttribute("src") !== targetJewel) {
+      jewelImg.setAttribute("src", targetJewel);
+    }
 
-    const swEqPos = document.getElementById("sw-pre-post");
-    const isPre = state.eqPos === "PRE";
-    swEqPos.dataset.pos = isPre ? "up" : "down";
-    swEqPos.setAttribute("aria-checked", isPre ? "true" : "false");
-    swEqPos.querySelector('[data-pole="top"]').classList.toggle("sw-pole--active", isPre);
-    swEqPos.querySelector('[data-pole="bot"]').classList.toggle("sw-pole--active", !isPre);
-
-    const swMType = document.getElementById("sw-peak-bp");
-    const isPeak = state.mType === "PEAK";
-    swMType.dataset.pos = isPeak ? "up" : "down";
-    swMType.setAttribute("aria-checked", isPeak ? "true" : "false");
-    swMType.querySelector('[data-pole="top"]').classList.toggle("sw-pole--active", isPeak);
-    swMType.querySelector('[data-pole="bot"]').classList.toggle("sw-pole--active", !isPeak);
+    syncSwitchPlate(document.getElementById("sw-power-on"), !state.globalBypass);
+    syncSwitchPlate(document.getElementById("sw-pre-post"), state.eqPos === "PRE");
+    syncSwitchPlate(document.getElementById("sw-peak-bp"), state.mType === "PEAK");
 
     const btnNeural = document.getElementById("node-neural-amp");
     btnNeural.setAttribute("aria-pressed", (!state.netBypass && !state.globalBypass) ? "true" : "false");
@@ -468,7 +361,6 @@
     updateMeters(0);
   }
 
-  mountBatSwitches();
   mountDualMeters("in-meter-bars");
   mountDualMeters("out-meter-bars");
 
