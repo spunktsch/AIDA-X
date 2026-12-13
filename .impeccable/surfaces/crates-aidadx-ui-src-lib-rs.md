@@ -2,27 +2,26 @@
 version: 1
 slug: "crates-aidadx-ui-src-lib-rs"
 primary_target: "crates/aidadx_ui/src/lib.rs"
-related_targets: ["crates/aidadx_ios/src/lib.rs"]
+related_targets: ["crates/aidadx_ios/src/lib.rs","docs/ui-preview/index.html"]
 ---
 
-# Surface Brief: AIDA-X Adaptive Amp-Head Interface
+# Surface Brief: AIDA-X Boutique Amp-Head Interface (Comp 3 Approved)
 
-- **Scope:** Desktop plugin/standalone (`crates/aidadx_ui`, `egui` + `wgpu`, `960x360` base expanding to `960x452` with Fine-Tune drawer) and iOS AUv3/standalone (`crates/aidadx_ios`, native `SwiftUI` portrait & landscape).
+- **Approved Comp:** `.impeccable/mocks/comp-3.png` (`1344x756`, 16:9)
+- **Scope:** Desktop plugin/standalone (`crates/aidadx_ui`, `egui` + `wgpu`), visual reference build (`docs/ui-preview/index.html`), and adaptive native iOS AUv3/standalone (`crates/aidadx_ios`, `SwiftUI`).
 - **Mode:** Operate
-- **Audience & Scene:** Guitarists, bassists, and mix engineers adjusting amp tone with one hand while holding an instrument in dimly lit studios or rehearsal spaces.
-- **Primary Task:** Dial in neural amp gain/tone, toggle or swap `.json` neural models and `.wav`/`.flac` cabinet IRs, verify I/O headroom without clipping, and optionally trim underlying EQ frequencies, antialiasing, and DC blocking.
-- **Constraints:** Bind exclusively to `aidadx_core::pipeline` (`PARAMETERS`, `ParamSnapshot`, `EngineOutputs`, `MeterBallistics`, `FileLoader`); zero `nih_plug` dependency in `aidadx_ui`; minimum `44x44 pt` touch targets on iOS.
+- **Parts of the comp not to literalize into DSP claims:** Bottom-bar image-model placeholders (`NOISE GATE`, `OVERDRIVE`, `REVERB`) and top-bar `48 kHz / 64 spl / CPU` decorative readouts map in production strictly to AIDA-X's real 7 Fine-Tune engine parameters (`EQBYPASS`, `BASSFREQ`, `MIDFREQ`, `MIDQ`, `TREBLEFREQ`, `ANTIALIASING`, `DCBLOCKER`) and real host format metadata (`aidadx_core::pipeline`).
 
 ## Direction contract
 
-THESIS: Replace the legacy flat, violet-framed pedal card with an unmistakable physical boutique guitar amp head whose primary tone controls, conditional neural `PARAM1`/`PARAM2` knobs, dual Amp/Cab rig slots, and 60 fps tri-color I/O peak meters are all immediately operable on one faceplate, while keeping the 7 advanced DSP trim parameters one click away in a recessed Fine-Tune chassis drawer.
+THESIS: Frame AIDA-X as a photorealistic Neural-DSP-grade studio guitar amplifier head centered on a dark studio stage, combining a top signal-chain & file-loader utility bar with a physical black-tolex head cabinet whose upper baffle showcases AIDA-X's iconic vivid acid-lime low-poly triangle mosaic and `AX` emblem above a 5-section warm-bronze control faceplate.
 
-OWN-WORLD: Deep warm obsidian tolex cabinet shell (`#11100E`) with warm piping (`#2E291E`), recessed dark diamond-mesh head grille (`#151811`) housing an anodized high-voltage acid-lime brand plate (`#8BF700` to `#CDFF05`, `AX` cast mark, `AIDA DSP`, `"AI CRAFTED TONE"`) beside dual dark-olive backlit OLED rig bays (`#1A2112`), over a brushed warm-bronze anodized aluminum control faceplate (`#1C170C` -> `#2A220F` -> `#141311`) populated by fluted cream-ivory skirted rotary knobs (`#ECEBE6`), jewel pilot lamp (`#A4F44D`), and machined section dividers.
+OWN-WORLD: Deep studio charcoal-obsidian surround (`#0E0D0B`), slim dark top/bottom studio utility bars (`#161513`), sculpted black textured tolex amp-head cabinet with top leather carry handle and corner protectors (`#141311`), recessed vivid acid-lime triangle-mosaic head baffle (`#8BF700` to `#CDFF05` with dark edge vignette and `#122607` `AX · AIDA DSP · AI CRAFTED TONE` centerpiece), and a brushed warm-bronze faceplate (`#1C170C` -> `#2A220F`) with emerald jewel pilot lamp (`#A4F44D`), 3D chrome bat toggles, and 9 cream-ivory fluted knobs (`#ECEBE6`).
 
-STORY: The player immediately recognizes AIDA-X's acid-lime signature inside the familiar ergonomics of a real hardware amp head, grabs any primary knob or swaps an amp capture / cabinet IR in one gesture, sees `PARAM1`/`PARAM2` light up automatically when loading a conditioned neural capture, and pops open the Fine-Tune drawer only when surgical EQ-frequency or antialiasing trim is needed.
+STORY: A guitarist opens AIDA-X and immediately sees both the complete signal flow (`IN -> NEURAL AMP -> TONE EQ -> CAB IR -> OUT` plus active `.json` model and `.wav` IR selectors at the top) and a tactile physical amp head whose primary knobs (`INPUT`, `PARAM 1`, `PARAM 2`, `BASS`, `MID`, `TREBLE`, `DEPTH`, `PRESENCE`, `OUTPUT`) and voicing switches respond in one gesture, with fine-tune controls tucked into the bottom studio bar.
 
-FIRST VIEWPORT: Full amp-head front elevation filling the window with zero purple outer frame: (1) 36px top chassis telemetry rail with `INPUT` and `OUTPUT` peak LED bars + dB readouts on the left, `FINE-TUNE` drawer toggle in the center-right, and format/version stamp on the right; (2) 136px recessed head grille baffle split between the acid-lime `AX` / `AIDA DSP` anodized nameplate on the left and stacked `AMP MODEL` + `CABINET IR` OLED loader bays with dedicated bypass buttons and `SNAPSHOT`/`1P`/`2P` badge on the right; (3) 188px brushed bronze control faceplate grouped left-to-right into `POWER & INPUT` (jewel pilot + `ON/BYP` switch, `INPUT`), `NEURAL` (`PARAM 1`, `PARAM 2`), `TONE STACK` (`PRE/POST`, `PEAK/BP`, `BASS`, `MID`, `TREBLE`), `POWER AMP` (`DEPTH`, `PRESENCE`), and `MASTER` (`OUTPUT`); on iPhone portrait, restructured into a sticky head crown plus two stacked 44pt+ knob tiers.
+FIRST VIEWPORT: Full `16:9` plugin stage: (1) top header bar with `AIDA-X NEURAL GUITAR AMP` wordmark on left, `.json` model selector (`tw40_california_clean.json`) and `.wav` IR selector (`V30-P2-audix-i5.wav`) with `<`/`>` steppers, and utility status on right; (2) centered interactive signal-chain node strip (`IN -12.4 dB -> NEURAL AMP -> TONE EQ -> CAB IR -> OUT -11.2 dB`); (3) centerpiece black-tolex amp head with top handle, upper acid-lime triangle-mosaic `AX / AIDA DSP / AI CRAFTED TONE` baffle, lower 5-section brushed-bronze faceplate (`POWER & INPUT`, `NEURAL`, `TONE STACK`, `POWER AMP`, `MASTER`) holding jewel pilot + 3 chrome bat switches + 9 cream fluted knobs, and bottom-right cast `AIDA-X` badge; (4) slim bottom `FINE-TUNE` trim bar.
 
-FORM: seed: none (pinned) — "ja,am orginal design orientieren. Aber viele näher an einen echten amp head vom look. trotzdem hauptfunktion sofort erreichbrar sein." + confirmed adaptive Desktop (`egui`/`wgpu`) + iOS (`SwiftUI`) frontplate + collapsible Fine-Tune drawer.
+FORM: seed: none (pinned) — "redesign the main ui amp head. comp first. nutze die original farben und orientiere dich an echten amp head wie bei neuraldsp." + "1. comp3 2. mir gefällt alles. Bis auf den gitter look. Den möchte ich durch das pattern aus dem original ersetzen. größen und alles andere bleibt genau so."
 
 FINISH: unreviewed and undocumented is unfinished; this build ends with the finish review, the verdict, DESIGN.md, and every shipping raster carrying its provenance

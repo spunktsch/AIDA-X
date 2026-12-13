@@ -4,33 +4,33 @@ status: backlog
 assignee:
 priority: high
 created: 2026-11-01
-updated: 2026-12-12
+updated: 2026-12-13
 ---
 
-# Implement interactive amp-head widgets: fluted knobs, jewel/bat switches, meters, OLED rig bays
+# Implement interactive Comp 3 amp-head widgets: cream fluted knobs, chrome bat switches, signal-chain strip, file slots, fine-tune bar
 
 ## Description
-Implement all interactive widgets in `aidadx_ui` according to `DESIGN.md` (*"The Acid-Lime Boutique Head"*) and bind every control to `aidadx_core::pipeline`. Widgets render procedurally via vector geometry (`egui::Painter`) for crisp HiDPI scaling and connect through a host-agnostic edit gesture trait (`begin_edit`, `set_value`, `end_edit`).
+Implement all interactive widgets in `aidadx_ui` according to the approved **Comp 3 AIDA-X Amp-Head Design System** (`DESIGN.md`, interactive reference `docs/ui-preview/index.html`) and bind every control 1:1 to `aidadx_core::pipeline`. Widgets render crisply at any HiDPI scale and connect through a host-agnostic edit gesture trait (`begin_edit`, `set_value`, `end_edit`).
 
 ## Acceptance Criteria
-- [ ] `AidaKnob` (`62px` primary faceplate / `48px` Fine-Tune trim): vector 9-flute silhouette (`graphics/knob.svg` geometry, `#ecebe6` cap over `#181510` skirt collar), `-135°..+135°` pointer, 11 radial ticks illuminating in `#a4f44d`, persistent single-line uppercase `#f3efe4` label + tabular monospace readout (`0.00..1.00` canonical range for `PARAM 1`/`PARAM 2`; `Off` at `ANTIALIASING == 0.0`). Supports vertical drag, scroll wheel, `Shift`-drag fine precision (`0.2x`), and double-click reset to `ParamDescriptor::default`.
-- [ ] Conditional Neural `PARAM 1` / `PARAM 2` state: driven by `EngineOutputs::model_input_size()` (`ModelInputSize`); stays anchored in the `NEURAL` section in a dimmed non-interactive `LOCKED` state (`#8f8d86`) when inactive so faceplate layout never jumps.
-- [ ] `AidaPowerJewelSwitch` & `AidaPluginSwitch`: `GLOBALBYPASS` renders a `24px` octagonal-bezel faceted `#a4f44d` pilot jewel lamp above an `ON`/`BYP` hex-nut metallic bat-handle toggle; `EQPOS` (`PRE`/`POST`) and `MTYPE` (`BP`/`PEAK`) render two-pole hex-nut metallic bat-handle toggles (no flat web pill toggles on faceplate); Fine-Tune drawer provides illuminated pill toggles for `EQ SECTION` (`EQBYPASS`) and `DC BLOCKER (35 HZ)` (`DCBLOCKER`).
-- [ ] `AidaMeter`: recessed `#181612` housing (`IN` / `OUT`) with `#0b0a08` track, `#a4f44d` / `#f4f14d` / `#f44d50` fill bar, and `58px` tabular monospace dB readout (`"-inf dB"` `<= -60 dB`), painting `MeterReading` from `aidadx_core::pipeline::MeterBallistics` (`EngineOutputs::take_meters()` at 60 fps).
-- [ ] `AidaOledRigBay` (replaces legacy `AidaFilenameButton`): `44px` backlit `#151c0e` module with independent `#9ef902` `AMP`/`CAB` bypass pill (`ax-amp.svg` / `ax-cab.svg`), clickable monospace filename (dimmed + strikethrough when bypassed), live single-line `SNAPSHOT`/`1-PARAM`/`2-PARAM` or `2-STAGE IR` badge, explicit `LOAD` folder button, and `<` `>` sibling preset steppers.
-- [ ] `AidaSectionGroup` & `2px` `#3b3220` machined dividers framing the 5 faceplate sections (`POWER & INPUT`, `NEURAL`, `TONE STACK`, `POWER AMP`, `MASTER`) with `#b8ae96` silkscreen headers.
-- [ ] Zero hard-coded parameter ranges/defaults/meter thresholds in `aidadx_ui`; headless unit tests verify normalized <-> plain `ParamDescriptor` mapping, `"Off"` formatting, and `ModelInputSize` locking.
+- [ ] `AidaKnob` (9 faceplate rotary dials: `INPUT`, `PARAM 1`, `PARAM 2`, `BASS`, `MID`, `TREBLE`, `DEPTH`, `PRESENCE`, `OUTPUT`): sculpted cream-ivory fluted Bakelite cap (`#e5dfd0` -> `#beb7a3`) over dark anodized skirt (`#15120d`), `-135°..+135°` dark pointer notch, 11 radial vector tick marks illuminating in `#a4f44d`, persistent single-line uppercase `#e5dfd0` label (`>= 11px`) + tabular monospace readout (`+0.0 dB`, `0.00..1.00` for `PARAM 1`/`PARAM 2`, `"LOCKED"` when disabled). Supports vertical drag, scroll wheel, `Shift`-drag fine precision (`0.2x`), keyboard arrows, and double-click reset to `ParamDescriptor::default`.
+- [ ] Conditional Neural `PARAM 1` / `PARAM 2` state: driven by `EngineOutputs::model_input_size()` (`ModelInputSize`); stays anchored in the `NEURAL` faceplate section in a dimmed non-interactive `LOCKED` state (`#7e7a70`) on snapshot/1-param models so faceplate layout never jumps.
+- [ ] `AidaPowerJewel` & `AidaBatSwitch`: `GLOBALBYPASS` pairs the left faceted green crystal pilot jewel (`#a4f44d`, dimming smoothly when bypassed) with an `ON`/`BYP` 3D machined chrome hex-nut bat toggle switch in `POWER & INPUT`; `EQPOS` (`PRE`/`POST` at the right edge of `NEURAL`) and `MTYPE` (`PEAK`/`BP` at the right edge of `MASTER`) render matching 3D chrome hex-nut bat switches.
+- [ ] `AidaSignalChainStrip` & `AidaMeter`: centered horizontal acid-lime signal wire connecting `IN` meter pill -> `NEURAL AMP` (`NETBYPASS`) -> `TONE EQ` (`EQBYPASS`, reflecting `POST`/`PRE`) -> `CAB IR` (`CABSIMBYPASS`) -> `OUT` meter pill. `IN` and `OUT` pills paint 60 fps `MeterReading` (`#a4f44d` / `#f4f14d` / `#f44d50` with `0 / -3 / -6 dB` hysteresis from `aidadx_core::pipeline::MeterBallistics` via `EngineOutputs::take_meters()`) plus tabular monospace dB readout (`"-inf dB"` `<= -60 dB`).
+- [ ] `AidaHeaderFileSlot`: top-bar recessed `#181816` file-selector modules for Neural Model (`.json`) and Cabinet IR (`.wav`/`.flac`) with monospace filename dropdown, `<` / `>` sibling preset steppers, and explicit folder `LOAD` button triggering native file dialog.
+- [ ] `AidaFineTuneBar`: bottom `#171716` studio trim bar housing illuminated LED pill toggles for `EQ STAGE` (`EQBYPASS`, bidirectionally synced with the `TONE EQ` signal-chain node) and `DC 35 HZ` (`DCBLOCKER`) alongside precision horizontal trim sliders + tabular readouts for `BFREQ` (`75..600 Hz`), `MFREQ` (`150..5000 Hz`), `MID Q` (`0.20..5.00`), `TFREQ` (`1000..4000 Hz`), and `ALIAS` (`ANTIALIASING`, `0..100%`, formatted `"Off"` at `0.0`).
+- [ ] Zero hard-coded parameter ranges/defaults/meter thresholds in `aidadx_ui`; headless unit tests verify normalized <-> plain `ParamDescriptor` mapping, `"Off"` formatting, bidirectional `EQBYPASS` sync, and `ModelInputSize` locking.
 
 ## Implementation Notes
-- Follow component tokens and rules in `DESIGN.md` (`The Tabular Telemetry Rule`, `The Single-Line Silkscreen Rule`, `The Jewel-Only Glow Rule`) and `.impeccable/design.json`.
-- Expose a clean callback/trait interface (`ParamEditSink`) so `aidadx_plugin` can forward `begin_edit`/`set_parameter`/`end_edit` to `nih_plug` automation and standalone hosts can apply changes directly to `AudioGraph`.
+- Follow component tokens and rules in `DESIGN.md` (`The Tabular Telemetry Rule`, `The Single-Line Silkscreen Rule`, `The Single-Source Meter Rule`) and `.impeccable/design.json`.
+- Expose a clean callback/trait interface (`ParamEditSink`) so `aidadx_plugin` forwards `begin_edit`/`set_parameter`/`end_edit` to `nih_plug` automation and standalone hosts apply changes directly to `AudioGraph`.
 
 ## Audit 2026-11-07
 Branch `ticket-007-interactive-widgets` (commit 87877ac) changes the **C++/DPF** code (src/wgpu-egui/Widgets.hpp etc.) instead of the Rust crates required by docs/PRD.md. Not integrated; branch kept for reference. Acceptance criteria reset — must be re-implemented in Rust.
 
-## Update 2026-12-12 — Core state & impeccable Widget Spec (`DESIGN.md`)
-- [x] Widget behavior bound 1:1 to `aidadx_core::pipeline` (`PARAMETERS`, `EngineOutputs`, `MeterBallistics`, `FileLoader`)
-- [x] Widget visuals and states updated to `DESIGN.md` & `.impeccable/design.json` (shared token vocabulary with native SwiftUI views in `TICKET-011`)
+## Update 2026-12-13 — Comp 3 Widget Spec (`DESIGN.md` & `docs/ui-preview/`)
+- [x] Widget layout and interactions aligned to approved **Comp 3** (`docs/ui-preview/index.html`, `docs/ui-preview/app.js`)
+- [x] Bottom Fine-Tune bar strictly mapped to the 7 canonical `aidadx_core::pipeline` trim parameters (`EQBYPASS`, `DCBLOCKER`, `BFREQ`, `MFREQ`, `MIDQ`, `TFREQ`, `ANTIALIASING`)
 
 ## Checklist
 - [ ] Code implemented

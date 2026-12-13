@@ -4,7 +4,7 @@ status: backlog
 assignee:
 priority: high
 created: 2026-11-01
-updated: 2026-12-12
+updated: 2026-12-13
 ---
 
 # Implement iOS AUv3 plugin wrapper and standalone app
@@ -18,13 +18,13 @@ Create the iOS deployment targets: an AUv3 plugin for use in hosts like Cubasis/
 - [ ] Audio session management (input enable, category: PlayAndRecord)
 - [ ] Low-latency audio processing (< 10ms round-trip on iPhone)
 - [ ] Model and IR loading via `UIDocumentPickerViewController`
-- [ ] Touch-optimized UI: larger knobs (44pt minimum hit target)
+- [ ] Touch-optimized UI: larger knobs (`>= 44pt` minimum hit target)
 - [ ] Portrait and landscape layout support
 - [ ] Built with `cargo-lipo` for universal binary (device + simulator)
 
 ## Implementation Notes
 - `aidadx_ios` crate wraps `aidadx_core` for iOS audio
-- SwiftUI for standalone app: settings view, file picker, main pedalboard view as **native SwiftUI** (no embedded egui — see update below)
+- SwiftUI for standalone app and AUv3 view controller: settings view, file picker, main amp-head view as **native SwiftUI** (no embedded egui — see update below)
 - AUv3 requires `AudioComponent` registration in Info.plist
 - Metal acceleration via `candle/metal` feature flag for GPU inference
 - Current `Info.plist` from C++ project must be ported to Xcode project
@@ -45,17 +45,19 @@ Additional acceptance criteria:
 - [ ] `AUParameterTree` generated from `aidadx_core::pipeline::PARAMETERS` (no duplicated tables in Swift)
 - [ ] No allocations/locks in the render block (reuse `pipeline_no_alloc` approach for the FFI path)
 
-## Design Spec (impeccable) — Adaptive SwiftUI Amp Head (`DESIGN.md`)
-Follows root `DESIGN.md` (*"The Acid-Lime Boutique Head"*), `PRODUCT.md`, and `.impeccable/design.json`, adapting structure by SwiftUI `horizontalSizeClass` and orientation rather than scaling a desktop layout:
-- [x] Design tokens & adaptive layout rules committed in `DESIGN.md`
-- [ ] **Regular / Landscape (`iPad` & `iPhone Landscape`):** Full 4-zone horizontal Amp-Head elevation (Top Telemetry Rail with `IN`/`OUT` meters & `44pt` `FINE-TUNE` button -> Recessed Grille with acid-lime `AX` plate & dual `44pt` `AMP`/`CAB` OLED bays including explicit `LOAD` buttons -> 5-group Brushed Bronze Faceplate `POWER & INPUT | NEURAL | TONE STACK | POWER AMP | MASTER`) respecting safe-area insets.
-- [ ] **Compact Portrait (`iPhone Portrait` & narrow AUv3 slots):** Single-screen vertical Amp-Head stack with top safe-area inset clearance and zero horizontal scrolling:
-  1. Top bar: `44pt` `AMP ON / BYPASSED` faceted-jewel pill + `44pt` `FINE-TUNE` button
-  2. 2-column `IN` / `OUT` tri-color peak meters (`TimelineView` / `CADisplayLink` polling `EngineOutputs::take_meters()`)
-  3. Compact acid-lime `AX · AI CRAFTED TONE · AUv3` grille + two-row `AMP` (`.json`) and `CAB` (`.wav`/`.flac`) OLED loader bays (`Row 1`: `>= 44x44 pt` `AMP`/`CAB` bypass, `LOAD` for `UIDocumentPickerViewController`, `<`, and `>` buttons; `Row 2`: full untruncated filename + single-line `SNAPSHOT`/`1-PARAM`/`2-PARAM` or `2-STAGE IR` badge)
-  4. Tier 1 (`INPUT & NEURAL / MASTER`): 4-column fluted vector knob row (`INPUT`, conditional `PARAM 1`, conditional `PARAM 2` in canonical `0.00..1.00`, `OUTPUT`, each `>= 60x76 pt` touch target, double-tap reset)
-  5. Tier 2 (`TONE STACK & POWER AMP`): `44pt` `EQ: POST/PRE` & `MID: PEAK/BP` pill toggles + 3-column `BASS / MID / TREBLE` row + 2-column `DEPTH / PRESENCE` row
-- [ ] **Fine-Tune & Audio Sheet:** Inline drawer when height permits or native SwiftUI `.sheet` (`.presentationDetents([.medium])`) exposing `EQBYPASS`, `DCBLOCKER`, `BASSFREQ`, `MIDFREQ`, `MIDQ`, `TREBLEFREQ`, `ANTIALIASING` (`"Off"` at `0.0`), plus Standalone `AVAudioSession` I/O & buffer controls, supporting Dynamic Type (`SF Pro` + `SF Mono` tabular numerals).
+## Design Spec (impeccable, updated 2026-12-13) — Adaptive SwiftUI Comp 3 Amp Head (`DESIGN.md`)
+Follows root `DESIGN.md` (*"The Acid-Lime Boutique Head"*), `PRODUCT.md`, `.impeccable/design.json`, and the responsive reference build `docs/ui-preview/index.html`, adapting topology by SwiftUI `horizontalSizeClass` and viewport aspect ratio rather than shrinking a desktop layout:
+- [x] Design tokens, Comp 3 desktop (`1440x900`) & mobile portrait (`390x844`) layouts verified in `docs/ui-preview/` and committed in `DESIGN.md`
+- [ ] **Regular / Landscape (`iPad` & `iPhone Landscape`):** Full Comp 3 4-zone horizontal Amp-Head elevation respecting safe-area insets:
+  1. Top utility bar with `AIDA-X` lockup, `.json` model & `.wav`/`.flac` IR loader slots (`>= 44pt` `<`/`>` steppers & `UIDocumentPickerViewController` folder load buttons), and sample-rate / audio session status
+  2. Centered interactive Signal-Chain Node Strip (`IN <dB>` -> `NEURAL AMP` -> `TONE EQ` -> `CAB IR` -> `OUT <dB>`)
+  3. Black-tolex amp-head cabinet with original AIDA-X acid-lime low-poly triangle-mosaic upper baffle (`graphics/background.svg` + `ax.svg` + `AIDA DSP · AI CRAFTED TONE`) above the 5-section warm-bronze faceplate (`POWER & INPUT | NEURAL | TONE STACK | POWER AMP | MASTER`)
+  4. Bottom `FINE-TUNE` trim bar (`EQ STAGE`, `DC 35 HZ`, `BFREQ`, `MFREQ`, `MID Q`, `TFREQ`, `ALIAS`)
+- [ ] **Compact Portrait (`iPhone Portrait` & narrow AUv3 slots, reference `390x844` in `docs/ui-preview/`):** Single-column vertical amp-head stack with top safe-area clearance and zero horizontal scrolling:
+  1. Stacked full-width `.json` Neural Model & `.wav`/`.flac` Cabinet IR touch loader slots (`44pt` height, `44x44pt` `<`, `>`, and folder `LOAD` buttons, untruncated readable filenames)
+  2. Responsive Signal-Chain Node & `IN`/`OUT` Peak Meter grid (`TimelineView` / `CADisplayLink` polling `EngineOutputs::take_meters()`)
+  3. Compact acid-lime triangle-mosaic `AX / AIDA DSP / AI CRAFTED TONE` head baffle card above a 3-column touch faceplate grid (`62pt` cream fluted rotary knobs with `>= 60x92pt` touch targets, faceted green pilot jewel, and `ON/BYP`, `PRE/POST`, `PEAK/BP` chrome toggle switches; double-tap resets to `ParamDescriptor::default`)
+  4. Full-width `FINE-TUNE` panel (inline or `.presentationDetents([.medium])` native SwiftUI `.sheet` in height-constrained AUv3 hosts) exposing `EQBYPASS`, `DCBLOCKER`, `BFREQ`, `MFREQ`, `MIDQ`, `TFREQ`, `ANTIALIASING` (`"Off"` at `0.0`), plus Standalone `AVAudioSession` I/O settings (`SF Pro` + `SF Mono` tabular numerals).
 
 ## Checklist
 - [ ] Code implemented

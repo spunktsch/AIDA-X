@@ -13,6 +13,10 @@
 !.impeccable/config.json
 !.impeccable/design.json
 /.impeccable/config.local.json
+/.impeccable/mocks/
+/.impeccable/build/
+/.impeccable/review/
+/.impeccable/questions/
 /.claude/worktrees/
 /.claude/settings.local.json
 /.agents/
