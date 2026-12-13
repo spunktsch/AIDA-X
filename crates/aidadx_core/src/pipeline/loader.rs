@@ -33,12 +33,7 @@ use crate::model::DynamicModel;
 use super::engine::{CabinetSlot, ModelSlot};
 use super::params::STATE_DEFAULT_FILE;
 
-/// Bundled default model (`files/tw40_california_clean_deerinkstudios.json`).
-pub static DEFAULT_MODEL_JSON: &[u8] =
-    include_bytes!("../../../../files/tw40_california_clean_deerinkstudios.json");
-/// Bundled default cabinet IR (`files/V30-P2-audix-i5-deerinkstudios.wav`).
-pub static DEFAULT_CABINET_WAV: &[u8] =
-    include_bytes!("../../../../files/V30-P2-audix-i5-deerinkstudios.wav");
+pub use super::{DEFAULT_CABINET_WAV, DEFAULT_MODEL_JSON};
 
 /// How often the loader thread frees objects retired by the audio thread when idle.
 pub const GC_INTERVAL: Duration = Duration::from_millis(100);
@@ -463,9 +458,7 @@ impl Worker {
             }
         }
 
-        let attempted_default = cabinets
-            .iter()
-            .any(|(src, _)| *src == FileSource::Default);
+        let attempted_default = cabinets.iter().any(|(src, _)| *src == FileSource::Default);
         if !attempted_default {
             if had_failure {
                 self.shared
@@ -703,11 +696,8 @@ mod tests {
         let logger: LogFn = Arc::new(move |lvl, msg| {
             events_sink.lock().unwrap().push((lvl, msg.to_owned()));
         });
-        let loader = FileLoader::spawn_with_logger(
-            engine.model_slot(),
-            engine.cabinet_slot(),
-            Some(logger),
-        );
+        let loader =
+            FileLoader::spawn_with_logger(engine.model_slot(), engine.cabinet_slot(), Some(logger));
 
         loader.request_model(missing(), 0.0, 0.0, false);
         loader.request_cabinet(FileSource::Default, 48_000.0, false);

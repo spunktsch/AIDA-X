@@ -32,10 +32,18 @@ pub use meter::{
 };
 pub use outputs::{AtomicF32, EngineOutputs};
 pub use params::{
-    EqPosition, MidType, ModelInputSize, ParamDescriptor, ParamKind, ParamSmoothing,
-    ParamSnapshot, ParameterIndex, INPUT_PARAMETER_COUNT, PARAMETERS, PARAMETER_COUNT,
-    STATE_DEFAULT_FILE, STATE_KEY_CABINET, STATE_KEY_MODEL,
+    EqPosition, MidType, ModelInputSize, ParamDescriptor, ParamKind, ParamSmoothing, ParamSnapshot,
+    ParameterIndex, INPUT_PARAMETER_COUNT, PARAMETERS, PARAMETER_COUNT, STATE_DEFAULT_FILE,
+    STATE_KEY_CABINET, STATE_KEY_MODEL,
 };
+
+/// Bundled default neural model (`files/tw40_california_clean_deerinkstudios.json`).
+pub static DEFAULT_MODEL_JSON: &[u8] =
+    include_bytes!("../../../../files/tw40_california_clean_deerinkstudios.json");
+
+/// Bundled default cabinet IR (`files/V30-P2-audix-i5-deerinkstudios.wav`).
+pub static DEFAULT_CABINET_WAV: &[u8] =
+    include_bytes!("../../../../files/V30-P2-audix-i5-deerinkstudios.wav");
 
 #[cfg(any(feature = "rtneural", feature = "candle"))]
 pub use engine::{

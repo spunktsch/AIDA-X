@@ -3,3 +3,20 @@ name = "aidadx_ui"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
+description = "Comp 3 amp-head UI assets, design tokens, and rendering crate for AIDA-X"
+license = "GPL-3.0-or-later"
+
+[dependencies]
+aidadx_core = { path = "../aidadx_core", default-features = false }
+png = "0.17"
+ttf-parser = "0.24"
+usvg = { version = "0.43", default-features = false }
+
+[dev-dependencies]
+aidadx_core = { path = "../aidadx_core" }
+tempfile = "3"
+
+[features]
+default = []
+# Include self-hosted WOFF2 web-font slices alongside native TTF fonts (opt-in for Web/WASM target).
+woff2 = []

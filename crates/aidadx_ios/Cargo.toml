@@ -3,3 +3,13 @@ name = "aidadx_ios"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
+description = "iOS AUv3 / Standalone FFI and SwiftUI asset catalog bridge for AIDA-X"
+license = "GPL-3.0-or-later"
+
+[dependencies]
+aidadx_core = { path = "../aidadx_core", default-features = false }
+# Omit web-only WOFF2 font slices on iOS; SwiftUI/CoreText uses the 5 native TTF fonts + 7 HiDPI PNG plates.
+aidadx_ui = { path = "../aidadx_ui", default-features = false }
+
+[dev-dependencies]
+tempfile = "3"
