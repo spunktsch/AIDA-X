@@ -16,6 +16,7 @@ pub mod parameters;
 pub mod plugin_info;
 #[doc(hidden)]
 pub mod test_models;
+pub mod ui_bridge;
 
 use std::marker::PhantomData;
 use std::num::NonZeroU32;

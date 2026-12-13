@@ -571,3 +571,65 @@ pub fn normalized_to_plain(desc: &ParamDescriptor, normalized: f32) -> f32 {
         raw.clamp(desc.min, desc.max)
     }
 }
+
+/// Vertical drag distance in logical points required for a full `0.0 -> 1.0` sweep (`1.0x` normal mode).
+pub const KNOB_FULL_SWEEP_POINTS: f32 = 140.0;
+
+/// Exact fine-precision multiplier (`0.2x`) applied when `Shift` is held during drag, scroll, or keyboard steps.
+pub const FINE_PRECISION_MULTIPLIER: f32 = 0.2;
+
+/// Normalized increment per keyboard arrow press (`2.0%` normal, `0.4%` with `Shift`).
+pub const KEYBOARD_STEP_NORM: f32 = 0.02;
+
+/// Normalized increment per scroll-wheel unit (`0.25%` normal, `0.05%` with `Shift`).
+pub const SCROLL_STEP_NORM: f32 = 0.0025;
+
+/// Computes the next normalized `[0.0..1.0]` knob value from a vertical upward drag delta (`dy_up_points`),
+/// applying [`FINE_PRECISION_MULTIPLIER`] (`0.2x`) when `shift_fine` is `true`.
+pub fn apply_knob_drag_delta(current_norm: f32, dy_up_points: f32, shift_fine: bool) -> f32 {
+    let mult = if shift_fine {
+        FINE_PRECISION_MULTIPLIER
+    } else {
+        1.0
+    };
+    let delta = (dy_up_points / KNOB_FULL_SWEEP_POINTS) * mult;
+    (current_norm + delta).clamp(0.0, 1.0)
+}
+
+/// Computes the next normalized `[0.0..1.0]` value from a directional keyboard step (`direction = +1.0` or `-1.0`),
+/// applying [`FINE_PRECISION_MULTIPLIER`] (`0.2x`) when `shift_fine` is `true`.
+pub fn apply_keyboard_step(current_norm: f32, direction: f32, shift_fine: bool) -> f32 {
+    let mult = if shift_fine {
+        FINE_PRECISION_MULTIPLIER
+    } else {
+        1.0
+    };
+    (current_norm + direction * KEYBOARD_STEP_NORM * mult).clamp(0.0, 1.0)
+}
+
+/// Computes the next normalized `[0.0..1.0]` value from a vertical scroll delta,
+/// applying [`FINE_PRECISION_MULTIPLIER`] (`0.2x`) when `shift_fine` is `true`.
+pub fn apply_scroll_delta(current_norm: f32, scroll_y: f32, shift_fine: bool) -> f32 {
+    let mult = if shift_fine {
+        FINE_PRECISION_MULTIPLIER
+    } else {
+        1.0
+    };
+    (current_norm + scroll_y * SCROLL_STEP_NORM * mult).clamp(0.0, 1.0)
+}
+
+/// Returns `true` when radial tick `tick_index` (`0..=10`) should illuminate in `#a4f44d`
+/// (`METER_GREEN`): ticks up to `normalized_value` light when the knob is unlocked and the
+/// amp is not globally bypassed.
+pub fn is_dial_tick_lit(
+    tick_index: usize,
+    normalized_value: f32,
+    locked: bool,
+    global_bypass: bool,
+) -> bool {
+    if locked || global_bypass || tick_index > 10 {
+        return false;
+    }
+    let tick_norm = (tick_index as f32) / 10.0;
+    tick_norm <= normalized_value.clamp(0.0, 1.0) + 1e-4
+}

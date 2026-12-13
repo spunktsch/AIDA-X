@@ -85,6 +85,7 @@ name = "aidadx_plugin"
 version = "0.1.0"
 dependencies = [
  "aidadx_core",
+ "aidadx_ui",
  "clap-sys",
  "nih_plug",
 ]
