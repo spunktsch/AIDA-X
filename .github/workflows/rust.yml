@@ -206,9 +206,38 @@ jobs:
           powershell -NoProfile -ExecutionPolicy Bypass -File scripts\validate-plugin.ps1 -SkipBundle
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
+  ios:
+    name: ios (AUv3 + Standalone)
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fetch RTNeural submodule
+        run: git submodule update --init --depth 1 modules/rtneural
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios,aarch64-apple-ios-sim,x86_64-apple-ios
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ios-universal
+      - name: Install XcodeGen & cargo-lipo
+        run: |
+          if ! command -v xcodegen >/dev/null 2>&1; then
+            brew install xcodegen
+          fi
+          cargo install cargo-lipo --locked || true
+      - name: Build universal Rust FFI, AUv3 (.appex) & Standalone (.ipa)
+        run: bash scripts/build-ios.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: AIDA-X-ios-arm64
+          path: |
+            dist/AIDA-X-ios-arm64.ipa
+            dist/AIDA-X-ios-arm64.ipa.sha256
+          if-no-files-found: error
+
   release:
     name: release
-    needs: build
+    needs: [build, ios]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-24.04
     permissions:
@@ -234,5 +263,6 @@ jobs:
           name: ${{ github.ref_name }}
           files: |
             dist/*.zip
+            dist/*.ipa
             dist/SHA256SUMS
           fail_on_unmatched_files: true

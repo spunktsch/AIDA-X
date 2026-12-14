@@ -21,3 +21,7 @@
 /.claude/settings.local.json
 /.agents/
 /PROJECT.md
+/dist/
+/ios/AidaX/Build/
+/ios/AidaX/Shared/GeneratedAssets/
+/ios/AidaX/AidaX.xcodeproj/

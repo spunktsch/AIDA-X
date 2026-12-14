@@ -3,13 +3,28 @@ name = "aidadx_ios"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
-description = "iOS AUv3 / Standalone FFI and SwiftUI asset catalog bridge for AIDA-X"
+description = "iOS AUv3 / Standalone C-ABI DSP bridge and SwiftUI asset catalog exporter for AIDA-X"
 license = "GPL-3.0-or-later"
 
+[lib]
+crate-type = ["staticlib", "rlib"]
+
+[[bin]]
+name = "export_ios_assets"
+path = "src/bin/export_ios_assets.rs"
+
 [dependencies]
-aidadx_core = { path = "../aidadx_core", default-features = false }
-# Omit web-only WOFF2 font slices on iOS; SwiftUI/CoreText uses the 5 native TTF fonts + 7 HiDPI PNG plates.
+aidadx_core = { path = "../aidadx_core" }
+# Omit web-only WOFF2 font slices and desktop egui/wgpu on iOS; SwiftUI uses the 5 native TTF fonts + 7 HiDPI PNG plates.
 aidadx_ui = { path = "../aidadx_ui", default-features = false }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
 
 [dev-dependencies]
+hound = "3.5"
 tempfile = "3"
+
+[features]
+default = []
+# Optional Candle inference backend pass-through (`aidadx_core/candle`).
+candle = ["aidadx_core/candle"]

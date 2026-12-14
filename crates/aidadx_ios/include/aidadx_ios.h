@@ -1,0 +1,112 @@
+/*
+ * AIDA-X iOS AUv3 & Standalone C-ABI Header (`crates/aidadx_ios/include/aidadx_ios.h`)
+ *
+ * Exposes:
+ *  - Comp 3 HiDPI PNG plate & TrueType TTF font byte-slice accessors (`TICKET-014`)
+ *  - Dynamic `AUParameterTree` introspection directly from `aidadx_core::pipeline::PARAMETERS`
+ *  - Lock-free real-time stereo `AudioGraph` DSP (`create`, `destroy`, `prepare`, `reset`,
+ *    `process_stereo`), atomic parameter access, 60 fps `MeterBallistics` polling, background
+ *    `.json` / `.wav` / `.flac` file loading, and JSON `fullState` serialization (`TICKET-011`).
+ */
+
+#ifndef AIDADX_IOS_H
+#define AIDADX_IOS_H
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* Opaque handle owning the real-time AudioGraph, lock-free parameter bridge, and FileLoader. */
+typedef struct AidaIosGraph AidaIosGraph;
+
+/* Static metadata for one canonical AIDA-X parameter (`0..=23`), generated from Rust `PARAMETERS`. */
+typedef struct AidaIosParamDescriptor {
+    uint32_t address;
+    char symbol[32];
+    char name[32];
+    char unit[16];
+    float min_value;
+    float max_value;
+    float default_value;
+    uint32_t enum_count;
+    bool is_output;
+    bool is_boolean;
+    bool is_integer;
+    bool is_bypass;
+    bool is_automatable;
+} AidaIosParamDescriptor;
+
+/* 60 fps UI meter ballistics & ModelInputSize lock snapshot. */
+typedef struct AidaIosMeterSnapshot {
+    float in_db;
+    float in_normalized;
+    uint8_t in_color;   /* 0 = Green (#A4F44D), 1 = Yellow (#F4F14D), 2 = Red (#F44D50) */
+    float out_db;
+    float out_normalized;
+    uint8_t out_color;  /* 0 = Green (#A4F44D), 1 = Yellow (#F4F14D), 2 = Red (#F44D50) */
+    uint8_t model_input_size; /* 0 = Error, 1 = Snapshot, 2 = WithOneParam, 3 = WithTwoParams */
+    bool param1_locked;
+    bool param2_locked;
+    char in_db_text[16];
+    char out_db_text[16];
+} AidaIosMeterSnapshot;
+
+/* --- Embedded Comp 3 Asset Slice Accessors (TICKET-014) --- */
+bool aidadx_ios_plate_png(uint8_t plate_index, const uint8_t **out_ptr, size_t *out_len);
+bool aidadx_ios_font_ttf(uint8_t font_index, const uint8_t **out_ptr, size_t *out_len);
+
+/* --- Single-Source AUParameterTree Introspection & Formatting --- */
+uint32_t aidadx_ios_param_count(void);
+bool aidadx_ios_param_descriptor(uint32_t index, AidaIosParamDescriptor *out_desc);
+size_t aidadx_ios_param_enum_label(uint32_t index,
+                                   uint32_t enum_index,
+                                   char *out_buf,
+                                   size_t buf_cap);
+size_t aidadx_ios_format_param_value(uint32_t index,
+                                     float plain_value,
+                                     char *out_buf,
+                                     size_t buf_cap);
+float aidadx_ios_plain_to_normalized(uint32_t index, float plain_value);
+float aidadx_ios_normalized_to_plain(uint32_t index, float normalized);
+
+/* --- Graph Lifecycle & Real-Time Audio Render Block --- */
+AidaIosGraph *aidadx_ios_graph_create(double sample_rate, uint32_t max_block_size);
+void aidadx_ios_graph_destroy(AidaIosGraph *handle);
+void aidadx_ios_graph_prepare(AidaIosGraph *handle, double sample_rate, uint32_t max_block_size);
+void aidadx_ios_graph_reset(AidaIosGraph *handle);
+void aidadx_ios_graph_process_stereo(AidaIosGraph *handle,
+                                     const float *in_left,
+                                     float *out_left,
+                                     float *out_right,
+                                     uint32_t frames);
+
+/* --- Wait-Free Parameter & 60 fps Meter Polling --- */
+bool aidadx_ios_graph_set_param(const AidaIosGraph *handle, uint32_t address, float plain_value);
+float aidadx_ios_graph_get_param(const AidaIosGraph *handle, uint32_t address);
+uint8_t aidadx_ios_graph_model_input_size(const AidaIosGraph *handle);
+bool aidadx_ios_graph_poll_meters(const AidaIosGraph *handle, AidaIosMeterSnapshot *out_snapshot);
+
+/* --- Background Model / Cabinet IR Loading & JSON fullState Persistence --- */
+bool aidadx_ios_graph_load_model(const AidaIosGraph *handle, const char *utf8_path);
+bool aidadx_ios_graph_load_cabinet(const AidaIosGraph *handle, const char *utf8_path);
+size_t aidadx_ios_graph_active_file_path(const AidaIosGraph *handle,
+                                         uint8_t slot,
+                                         char *out_buf,
+                                         size_t buf_cap);
+size_t aidadx_ios_graph_last_load_error(const AidaIosGraph *handle,
+                                        char *out_buf,
+                                        size_t buf_cap);
+size_t aidadx_ios_graph_save_state_json(const AidaIosGraph *handle,
+                                        char *out_buf,
+                                        size_t buf_cap);
+bool aidadx_ios_graph_load_state_json(const AidaIosGraph *handle, const char *json_utf8);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* AIDADX_IOS_H */

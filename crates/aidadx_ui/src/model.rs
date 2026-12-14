@@ -608,41 +608,20 @@ impl UiModel {
 
     /// Formats a faceplate knob's tabular monospace readout (`0.0 dB`, `+1.2 dB`, `0.46`, `"LOCKED"`).
     pub fn format_knob_readout(&self, index: ParameterIndex) -> String {
-        if self.is_knob_locked(index) {
-            return "LOCKED".to_owned();
-        }
-        let desc = index.descriptor();
-        let val = self.params.get(index).unwrap_or(desc.default);
-        if desc.unit == "dB" {
-            if val > 0.04 {
-                format!("+{val:.1} dB")
-            } else if val.abs() <= 0.04 {
-                "0.0 dB".to_owned()
-            } else {
-                format!("{val:.1} dB")
-            }
-        } else {
-            format!("{val:.2}")
-        }
+        let val = self
+            .params
+            .get(index)
+            .unwrap_or_else(|| index.descriptor().default);
+        format_param_value(index, val, self.is_knob_locked(index))
     }
 
     /// Formats a Zone 4 `FINE-TUNE` continuous parameter readout (`305 Hz`, `0.71`, `66%`, `"Off"`).
     pub fn format_trim_readout(&self, index: ParameterIndex) -> String {
-        let desc = index.descriptor();
-        let val = self.params.get(index).unwrap_or(desc.default);
-        match index {
-            // `aidadsp-plugin.cpp:436`: `INLPF` (`ANTIALIASING`) displays `"Off"` at `0.0%`.
-            ParameterIndex::INLPF => {
-                if val <= 0.05 {
-                    "Off".to_owned()
-                } else {
-                    format!("{:.0}%", val)
-                }
-            }
-            ParameterIndex::MIDQ => format!("{val:.2}"),
-            _ if desc.unit == "Hz" => format!("{:.0} Hz", val),
-            _ => format!("{val:.1}"),
-        }
+        let val = self
+            .params
+            .get(index)
+            .unwrap_or_else(|| index.descriptor().default);
+        format_param_value(index, val, false)
     }
 
     /// Formats the `TONE EQ` signal-chain pill label (`"TONE EQ"` in `POST`, `"TONE EQ · PRE"` in `PRE`).
@@ -668,6 +647,44 @@ impl UiModel {
                 self.block_size
             )
         }
+    }
+}
+
+/// Formats any controllable AIDA-X parameter value in canonical Comp 3 units
+/// (`"0.0 dB"`, `"+1.2 dB"`, `"305 Hz"`, `"0.71"`, `"Off"` at `0.0%` for `INLPF`, `"66%"`,
+/// `"0.46"`, or `"LOCKED"` when `locked` is `true`).
+pub fn format_param_value(index: ParameterIndex, val: f32, locked: bool) -> String {
+    if locked {
+        return "LOCKED".to_owned();
+    }
+    let desc = index.descriptor();
+    if !desc.enum_labels.is_empty() {
+        let idx = (val.round() as isize).clamp(0, (desc.enum_labels.len() as isize) - 1) as usize;
+        return desc.enum_labels[idx].to_owned();
+    }
+    if desc.boolean {
+        return if val > 0.5 { "ON" } else { "OFF" }.to_owned();
+    }
+    match index {
+        ParameterIndex::INLPF => {
+            if val <= 0.05 {
+                "Off".to_owned()
+            } else {
+                format!("{val:.0}%")
+            }
+        }
+        ParameterIndex::MIDQ => format!("{val:.2}"),
+        _ if desc.unit == "Hz" => format!("{val:.0} Hz"),
+        _ if desc.unit == "dB" => {
+            if val > 0.04 {
+                format!("+{val:.1} dB")
+            } else if val.abs() <= 0.04 {
+                "0.0 dB".to_owned()
+            } else {
+                format!("{val:.1} dB")
+            }
+        }
+        _ => format!("{val:.2}"),
     }
 }
 

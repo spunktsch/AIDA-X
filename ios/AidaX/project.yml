@@ -1,0 +1,86 @@
+name: AidaX
+options:
+  bundleIdPrefix: cc.aidadsp
+  deploymentTarget:
+    iOS: "17.0"
+  xcodeVersion: "16.0"
+  generateEmptyDirectories: true
+
+settings:
+  base:
+    SWIFT_VERSION: "5.10"
+    IPHONEOS_DEPLOYMENT_TARGET: "17.0"
+    CLANG_CXX_LANGUAGE_STANDARD: "c++17"
+    CLANG_CXX_LIBRARY: "libc++"
+    SWIFT_OBJC_BRIDGING_HEADER: "$(PROJECT_DIR)/Shared/Bridging/AidaX-Bridging-Header.h"
+    HEADER_SEARCH_PATHS:
+      - "$(inherited)"
+      - "$(PROJECT_DIR)/../../crates/aidadx_ios/include"
+      - "$(PROJECT_DIR)/Shared/Bridging"
+    OTHER_LDFLAGS:
+      - "$(inherited)"
+      - "-lc++"
+    ENABLE_USER_SCRIPT_SANDBOXING: NO
+
+targets:
+  AidaXApp:
+    type: application
+    platform: iOS
+    productName: AIDA-X
+    sources:
+      - path: AidaXApp/AidaXStandaloneApp.swift
+      - path: Shared/Bridging
+      - path: Shared/Audio
+      - path: Shared/UI
+      - path: Shared/GeneratedAssets/Assets.xcassets
+    info:
+      path: AidaXApp/Info.plist
+    entitlements:
+      path: AidaXApp/AidaXApp.entitlements
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: cc.aidadsp.rt-neural-loader
+        TARGETED_DEVICE_FAMILY: "1,2"
+        SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD: NO
+    dependencies:
+      - target: AidaXAUv3
+        embed: true
+      - framework: Build/AidaXFFI.xcframework
+        embed: false
+      - sdk: AudioToolbox.framework
+      - sdk: AVFoundation.framework
+      - sdk: CoreAudioKit.framework
+      - sdk: CoreGraphics.framework
+      - sdk: CoreText.framework
+      - sdk: UniformTypeIdentifiers.framework
+      - sdk: libc++.tbd
+
+  AidaXAUv3:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: AidaXAUv3/AidaAudioUnitViewController.swift
+      - path: Shared/Bridging
+      - path: Shared/Audio
+      - path: Shared/UI
+      - path: Shared/GeneratedAssets/Assets.xcassets
+    info:
+      path: AidaXAUv3/Info.plist
+    entitlements:
+      path: AidaXAUv3/AidaXAUv3.entitlements
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: cc.aidadsp.rt-neural-loader.AUv3
+        TARGETED_DEVICE_FAMILY: "1,2"
+        SKIP_INSTALL: YES
+        APPLICATION_EXTENSION_API_ONLY: YES
+    dependencies:
+      - framework: Build/AidaXFFI.xcframework
+        embed: false
+      - sdk: AudioToolbox.framework
+      - sdk: AVFoundation.framework
+      - sdk: CoreAudioKit.framework
+      - sdk: CoreGraphics.framework
+      - sdk: CoreText.framework
+      - sdk: UniformTypeIdentifiers.framework
+      - sdk: libc++.tbd
