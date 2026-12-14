@@ -65,6 +65,12 @@ fn main() {
         // 54 template instantiations of Eigen + nlohmann::json exceed the default
         // section limit; /EHsc is needed for the try/catch in the shim.
         build.flag("/bigobj").flag("/EHsc").flag("/Zc:__cplusplus");
+    } else if target.contains("windows-gnu") {
+        // MinGW COFF object files also exceed 32k sections across 54 Eigen template
+        // instantiations without -mbig-obj. Link libstdc++ and winpthread statically
+        // so Linux -> Windows cross-compiled binaries require zero MinGW runtime DLLs.
+        build.flag("-Wa,-mbig-obj");
+        build.cpp_set_stdlib(None);
     }
     if target_arch == "wasm32" {
         // Mirrors CMakeLists.txt (EMSCRIPTEN): no Eigen vectorisation.
@@ -72,6 +78,25 @@ fn main() {
     }
 
     build.compile("aidadx_rtneural_shim");
+
+    if target.contains("windows-gnu") {
+        let compiler = build.get_compiler();
+        for archive in ["libstdc++.a", "libwinpthread.a"] {
+            if let Ok(output) = std::process::Command::new(compiler.path())
+                .arg(format!("-print-file-name={archive}"))
+                .output()
+            {
+                let resolved = String::from_utf8_lossy(&output.stdout);
+                if let Some(parent) = Path::new(resolved.trim()).parent() {
+                    if parent.is_dir() {
+                        println!("cargo:rustc-link-search=native={}", parent.display());
+                    }
+                }
+            }
+        }
+        println!("cargo:rustc-link-lib=static=stdc++");
+        println!("cargo:rustc-link-lib=static=winpthread");
+    }
 }
 
 fn rerun(p: &Path) {

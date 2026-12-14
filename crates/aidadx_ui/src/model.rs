@@ -21,6 +21,84 @@ pub enum FileSlotKind {
     CabinetIr,
 }
 
+/// Canonical window title for the desktop standalone target (`TICKET-010`).
+pub const STANDALONE_WINDOW_TITLE: &str = "AIDA-X Standalone v1.2.0";
+
+/// Canonical selectable audio buffer sizes (in frames/samples) for the standalone target (`TICKET-010`).
+pub const STANDALONE_BUFFER_SIZES: [u32; 5] = [64, 128, 256, 512, 1024];
+
+/// OS-level audio input / microphone authorization state (`TICKET-010`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum MicrophonePermissionState {
+    /// OS permission is not required on this platform or already granted unconditionally.
+    NotRequired,
+    /// User has not yet been prompted (`AVAuthorizationStatusNotDetermined` on macOS).
+    Undetermined,
+    /// User explicitly granted microphone / audio-input access.
+    Granted,
+    /// OS denied or restricted microphone access (must be re-enabled in System Settings).
+    Denied,
+}
+
+impl MicrophonePermissionState {
+    /// Human-readable status caption for the standalone Audio Settings panel.
+    pub const fn status_label(self) -> &'static str {
+        match self {
+            Self::NotRequired => "Ready",
+            Self::Undetermined => "Prompt on Enable",
+            Self::Granted => "Permission Granted",
+            Self::Denied => "Permission Denied (check OS Settings)",
+        }
+    }
+
+    /// Returns `true` when audio input capture is permitted or can prompt on activation.
+    pub const fn can_request_or_capture(self) -> bool {
+        !matches!(self, Self::Denied)
+    }
+}
+
+/// Standalone-only audio device, buffer-size, and input-arm view state (`TICKET-010`).
+///
+/// Stored as `Option<StandaloneAudioUiState>` on [`UiModel`]: `None` in DAW plugin builds,
+/// `Some(...)` in the desktop standalone application.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StandaloneAudioUiState {
+    /// Enumerated input device names from the active host audio backend.
+    pub input_devices: Vec<String>,
+    /// Selected index into `input_devices`.
+    pub selected_input_device: usize,
+    /// Enumerated output device names from the active host audio backend.
+    pub output_devices: Vec<String>,
+    /// Selected index into `output_devices`.
+    pub selected_output_device: usize,
+    /// Active configured buffer size (`64`, `128`, `256`, `512`, or `1024` samples).
+    pub buffer_size_samples: u32,
+    /// Whether live audio input capture into the neural amp chain is enabled.
+    pub input_enabled: bool,
+    /// Current OS microphone / audio-input authorization state.
+    pub mic_permission: MicrophonePermissionState,
+    /// Whether the standalone Audio & I/O Settings modal overlay is currently open.
+    pub settings_open: bool,
+    /// Active stream status or driver diagnostic message.
+    pub status_message: String,
+}
+
+impl Default for StandaloneAudioUiState {
+    fn default() -> Self {
+        Self {
+            input_devices: Vec::new(),
+            selected_input_device: 0,
+            output_devices: Vec::new(),
+            selected_output_device: 0,
+            buffer_size_samples: 128,
+            input_enabled: false,
+            mic_permission: MicrophonePermissionState::NotRequired,
+            settings_open: false,
+            status_message: "Audio input muted — click Enable Audio Input to arm".to_owned(),
+        }
+    }
+}
+
 /// Host-agnostic edit gesture & file-loader sink (`nih-plug` automation on VST3/CLAP,
 /// direct `AudioGraph` updates in standalone/iOS, or recording mock in headless tests).
 pub trait ParamEditSink {
@@ -36,6 +114,16 @@ pub trait ParamEditSink {
     fn select_cabinet(&mut self, _source: &str) {}
     /// Requests opening a native host file picker for `slot`.
     fn open_file_dialog(&mut self, _slot: FileSlotKind) {}
+    /// Standalone only: arms or disarms live audio input (requesting OS mic permission if needed).
+    fn set_audio_input_enabled(&mut self, _enabled: bool) {}
+    /// Standalone only: selects a new audio input device by name.
+    fn select_input_device(&mut self, _device_name: &str) {}
+    /// Standalone only: selects a new audio output device by name.
+    fn select_output_device(&mut self, _device_name: &str) {}
+    /// Standalone only: selects a new buffer size (`64`, `128`, `256`, `512`, or `1024` samples).
+    fn select_buffer_size(&mut self, _buffer_size: u32) {}
+    /// Standalone only: re-enumerates host audio input/output devices.
+    fn refresh_audio_devices(&mut self) {}
 }
 
 /// No-op [`ParamEditSink`] useful for read-only rendering passes and headless layout snapshots.
@@ -249,6 +337,9 @@ pub struct UiModel {
     pub block_size: u32,
     /// Normalized DSP CPU load `[0.0..1.0]` for the top-right `CPU` pill.
     pub cpu_load_norm: f32,
+    /// Optional standalone desktop audio device, buffer-size, and input-arm state (`TICKET-010`).
+    /// `None` in plugin builds; `Some(...)` in the standalone desktop app.
+    pub standalone_audio: Option<StandaloneAudioUiState>,
 }
 
 impl Default for UiModel {
@@ -286,7 +377,58 @@ impl UiModel {
             sample_rate_hz: 48_000,
             block_size: 64,
             cpu_load_norm: 0.24,
+            standalone_audio: None,
         }
+    }
+
+    /// Toggles the standalone `"Enable Audio Input"` state and forwards the request to `sink`.
+    pub fn toggle_standalone_audio_input(&mut self, sink: &mut dyn ParamEditSink) {
+        if let Some(audio) = &self.standalone_audio {
+            let next = !audio.input_enabled;
+            sink.set_audio_input_enabled(next);
+        }
+    }
+
+    /// Selects a standalone buffer size from [`STANDALONE_BUFFER_SIZES`] and forwards to `sink`.
+    pub fn select_standalone_buffer_size(&mut self, size: u32, sink: &mut dyn ParamEditSink) {
+        if !STANDALONE_BUFFER_SIZES.contains(&size) {
+            return;
+        }
+        if let Some(audio) = &mut self.standalone_audio {
+            audio.buffer_size_samples = size;
+        }
+        self.block_size = size;
+        sink.select_buffer_size(size);
+    }
+
+    /// Selects a standalone input device by index and forwards to `sink`.
+    pub fn select_standalone_input_device(&mut self, index: usize, sink: &mut dyn ParamEditSink) {
+        let Some(name) = self
+            .standalone_audio
+            .as_ref()
+            .and_then(|a| a.input_devices.get(index).cloned())
+        else {
+            return;
+        };
+        if let Some(audio) = &mut self.standalone_audio {
+            audio.selected_input_device = index;
+        }
+        sink.select_input_device(&name);
+    }
+
+    /// Selects a standalone output device by index and forwards to `sink`.
+    pub fn select_standalone_output_device(&mut self, index: usize, sink: &mut dyn ParamEditSink) {
+        let Some(name) = self
+            .standalone_audio
+            .as_ref()
+            .and_then(|a| a.output_devices.get(index).cloned())
+        else {
+            return;
+        };
+        if let Some(audio) = &mut self.standalone_audio {
+            audio.selected_output_device = index;
+        }
+        sink.select_output_device(&name);
     }
 
     /// Consumes the latest 60 fps peak amplitudes from [`EngineOutputs::take_meters`]

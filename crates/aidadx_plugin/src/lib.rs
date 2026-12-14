@@ -14,6 +14,8 @@ pub mod audio;
 pub mod loader;
 pub mod parameters;
 pub mod plugin_info;
+#[cfg(feature = "standalone")]
+pub mod standalone;
 #[doc(hidden)]
 pub mod test_models;
 pub mod ui_bridge;

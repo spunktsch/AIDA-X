@@ -30,13 +30,15 @@ use crate::assets::PlateAssetId;
 use crate::model::{
     apply_keyboard_step, apply_knob_drag_delta, apply_scroll_delta, format_meter_db,
     is_dial_tick_lit, segmented_meter_bar_color, DialScaleStyle, FaceplateKnobSpec,
-    FaceplateSwitchSpec, FileSlotKind, ParamEditSink, UiModel, FINETUNE_TRIMS,
+    FaceplateSwitchSpec, FileSlotKind, MicrophonePermissionState, ParamEditSink, UiModel,
+    FINETUNE_TRIMS, STANDALONE_BUFFER_SIZES,
 };
 use crate::theme::{
     self, meter_color_rgba, StageLayout, ACID_LIME, ACID_LIME_BRIGHT, BAR_BORDER,
-    DIAL_NUMERAL_STROKE, DIAL_TICK_MINOR, FOOTER_CHARCOAL, METER_GREEN, METER_UNLIT, METER_WELL,
-    PILL_ACTIVE_OLIVE, PILL_BORDER, PILL_SURFACE, SIGNAL_WIRE_OLIVE, SILKSCREEN_BRASS,
-    SILKSCREEN_IVORY, SILKSCREEN_MUTED, SLOT_BORDER, SLOT_BORDER_HOVER, SLOT_RECESS,
+    DIAL_NUMERAL_STROKE, DIAL_TICK_MINOR, FOOTER_CHARCOAL, HEADER_CHARCOAL, METER_GREEN, METER_RED,
+    METER_UNLIT, METER_WELL, PILL_ACTIVE_OLIVE, PILL_BORDER, PILL_SURFACE, SIGNAL_WIRE_OLIVE,
+    SILKSCREEN_BRASS, SILKSCREEN_IVORY, SILKSCREEN_MUTED, SLOT_BORDER, SLOT_BORDER_HOVER,
+    SLOT_RECESS, STAGE_OBSIDIAN,
 };
 
 // ==================== 1. AIDA KNOB ====================
@@ -598,6 +600,88 @@ impl<'a> AidaSignalChainStrip<'a> {
             model,
             sink,
         );
+
+        if let Some((input_enabled, mic_perm)) = model
+            .standalone_audio
+            .as_ref()
+            .map(|a| (a.input_enabled, a.mic_permission))
+        {
+            let arm_w = self.layout.stage.w * 0.142;
+            let arm_x = (in_rect.left() - self.layout.stage.w * 0.014 - arm_w)
+                .max(self.layout.stage.x + self.layout.stage.w * 0.015);
+            let arm_rect = Rect::from_min_size(Pos2::new(arm_x, pill_y), Vec2::new(arm_w, pill_h));
+
+            let trace_color = if input_enabled && mic_perm.can_request_or_capture() {
+                ACID_LIME.to_color32()
+            } else {
+                BAR_BORDER.to_color32()
+            };
+            ui.painter().line_segment(
+                [
+                    Pos2::new(arm_rect.right(), wire_y),
+                    Pos2::new(in_rect.left(), wire_y),
+                ],
+                Stroke::new(2.0_f32, trace_color),
+            );
+
+            let resp = ui.interact(
+                arm_rect,
+                Id::new("standalone_enable_input_pill"),
+                Sense::click(),
+            );
+            let fill = if input_enabled && mic_perm.can_request_or_capture() {
+                PILL_ACTIVE_OLIVE.to_color32()
+            } else {
+                PILL_SURFACE.to_color32()
+            };
+            let border = if mic_perm == MicrophonePermissionState::Denied {
+                METER_RED.to_color32()
+            } else if input_enabled {
+                ACID_LIME.to_color32()
+            } else if resp.hovered() {
+                SLOT_BORDER_HOVER.to_color32()
+            } else {
+                PILL_BORDER.to_color32()
+            };
+            ui.painter()
+                .rect_filled(arm_rect, Rounding::same(6.0), fill);
+            ui.painter()
+                .rect_stroke(arm_rect, Rounding::same(6.0), Stroke::new(1.2_f32, border));
+
+            let led_col = if mic_perm == MicrophonePermissionState::Denied {
+                METER_RED.to_color32()
+            } else if input_enabled {
+                ACID_LIME_BRIGHT.to_color32()
+            } else {
+                Color32::from_rgb(0x46, 0x45, 0x3e)
+            };
+            let led_pos = Pos2::new(arm_rect.left() + 11.0, arm_rect.center().y);
+            ui.painter().circle_filled(led_pos, 3.3, led_col);
+
+            let label = if mic_perm == MicrophonePermissionState::Denied {
+                "MIC DENIED"
+            } else if input_enabled {
+                "AUDIO INPUT ON"
+            } else {
+                "ENABLE AUDIO INPUT"
+            };
+            let text_col = if input_enabled {
+                SILKSCREEN_IVORY.to_color32()
+            } else {
+                SILKSCREEN_MUTED.to_color32()
+            };
+            ui.painter().text(
+                Pos2::new(arm_rect.center().x + 5.0, arm_rect.center().y),
+                Align2::CENTER_CENTER,
+                label,
+                font_ui(self.layout.ui_font_px(0.0074)),
+                text_col,
+            );
+
+            if resp.clicked() {
+                model.toggle_standalone_audio_input(sink);
+            }
+        }
     }
 }
 
@@ -893,6 +977,321 @@ impl<'a> AidaFineTuneBar<'a> {
             font_ui(self.layout.ui_font_px(0.0078)),
             SILKSCREEN_MUTED.to_color32(),
         );
+    }
+}
+
+// ==================== 8. STANDALONE AUDIO & I/O SETTINGS MODAL ====================
+
+/// Standalone-only Comp 3 Audio & I/O Settings modal (`AidaStandaloneSettingsModal`, `TICKET-010`).
+///
+/// Surfaces:
+/// - `"Enable Audio Input"` button + OS microphone permission status (`NotRequired` / `Undetermined` / `Granted` / `Denied`)
+/// - Input & Output audio device dropdowns + `<` / `>` steppers + `"Refresh Devices"`
+/// - Canonical buffer size selector (`64`, `128`, `256`, `512`, `1024` samples)
+/// - `"Reset All Amp Controls"` & `"Close"` actions
+pub struct AidaStandaloneSettingsModal<'a> {
+    pub layout: &'a StageLayout,
+}
+
+impl<'a> AidaStandaloneSettingsModal<'a> {
+    pub const fn new(layout: &'a StageLayout) -> Self {
+        Self { layout }
+    }
+
+    pub fn show(self, ctx: &egui::Context, model: &mut UiModel, sink: &mut dyn ParamEditSink) {
+        let is_open = model
+            .standalone_audio
+            .as_ref()
+            .is_some_and(|a| a.settings_open);
+        if !is_open {
+            return;
+        }
+
+        // Dimmed studio backdrop over the amp-head cabinet stage (leaves Top Bar & Signal Chain clear).
+        let backdrop_rect = Rect::from_min_max(
+            Pos2::new(
+                self.layout.stage.x,
+                self.layout.stage.y + self.layout.top_bar.h,
+            ),
+            Pos2::new(
+                self.layout.stage.x + self.layout.stage.w,
+                self.layout.stage.y + self.layout.stage.h,
+            ),
+        );
+        egui::Area::new(Id::new("standalone_audio_backdrop"))
+            .order(egui::Order::Middle)
+            .fade_in(false)
+            .fixed_pos(backdrop_rect.min)
+            .show(ctx, |ui| {
+                let (rect, resp) = ui.allocate_exact_size(backdrop_rect.size(), Sense::click());
+                ui.painter().rect_filled(
+                    rect,
+                    Rounding::ZERO,
+                    Color32::from_rgba_unmultiplied(8, 8, 7, 186),
+                );
+                if resp.clicked() {
+                    if let Some(audio) = &mut model.standalone_audio {
+                        audio.settings_open = false;
+                    }
+                }
+            });
+
+        let stage_rect = self.layout.stage.to_egui();
+        let modal_w = (self.layout.stage.w * 0.46).clamp(440.0, 620.0);
+        let modal_pos = Pos2::new(
+            stage_rect.center().x - modal_w * 0.5,
+            self.layout.amp_head_unit.y + 18.0,
+        );
+
+        egui::Area::new(Id::new("standalone_audio_settings_modal"))
+            .order(egui::Order::Foreground)
+            .fade_in(false)
+            .fixed_pos(modal_pos)
+            .show(ctx, |ui| {
+                let frame = egui::Frame::none()
+                    .fill(HEADER_CHARCOAL.to_color32())
+                    .stroke(Stroke::new(1.2_f32, BAR_BORDER.to_color32()))
+                    .rounding(Rounding::same(8.0))
+                    .inner_margin(egui::Margin::same(18.0));
+
+                frame.show(ui, |ui| {
+                    ui.set_width(modal_w - 36.0);
+
+                    let Some(snapshot) = model.standalone_audio.clone() else {
+                        return;
+                    };
+
+                    // Header row
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            egui::RichText::new("AUDIO & I/O SETTINGS")
+                                .font(font_condensed(self.layout.ui_font_px(0.0110)))
+                                .color(SILKSCREEN_IVORY.to_color32()),
+                        );
+                        ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                            if ui
+                                .add(
+                                    egui::Button::new(
+                                        egui::RichText::new("CLOSE")
+                                            .font(font_ui(11.5))
+                                            .color(SILKSCREEN_IVORY.to_color32()),
+                                    )
+                                    .fill(SLOT_RECESS.to_color32())
+                                    .stroke(Stroke::new(1.0_f32, SLOT_BORDER.to_color32())),
+                                )
+                                .clicked()
+                            {
+                                if let Some(audio) = &mut model.standalone_audio {
+                                    audio.settings_open = false;
+                                }
+                            }
+                            if ui
+                                .add(
+                                    egui::Button::new(
+                                        egui::RichText::new("REFRESH DEVICES")
+                                            .font(font_ui(11.5))
+                                            .color(SILKSCREEN_MUTED.to_color32()),
+                                    )
+                                    .fill(SLOT_RECESS.to_color32())
+                                    .stroke(Stroke::new(1.0_f32, SLOT_BORDER.to_color32())),
+                                )
+                                .clicked()
+                            {
+                                sink.refresh_audio_devices();
+                            }
+                        });
+                    });
+
+                    ui.add_space(10.0);
+
+                    // 1. "Enable Audio Input" button + OS Microphone Permission status
+                    ui.horizontal(|ui| {
+                        let btn_label = if snapshot.input_enabled {
+                            "AUDIO INPUT: ENABLED"
+                        } else {
+                            "Enable Audio Input"
+                        };
+                        let btn_fill = if snapshot.input_enabled {
+                            PILL_ACTIVE_OLIVE.to_color32()
+                        } else {
+                            SLOT_RECESS.to_color32()
+                        };
+                        let btn_border =
+                            if snapshot.mic_permission == MicrophonePermissionState::Denied {
+                                METER_RED.to_color32()
+                            } else if snapshot.input_enabled {
+                                ACID_LIME.to_color32()
+                            } else {
+                                SLOT_BORDER_HOVER.to_color32()
+                            };
+
+                        if ui
+                            .add(
+                                egui::Button::new(
+                                    egui::RichText::new(btn_label)
+                                        .font(font_ui(12.5))
+                                        .color(SILKSCREEN_IVORY.to_color32()),
+                                )
+                                .fill(btn_fill)
+                                .stroke(Stroke::new(1.2_f32, btn_border))
+                                .min_size(Vec2::new(178.0, 30.0)),
+                            )
+                            .clicked()
+                        {
+                            model.toggle_standalone_audio_input(sink);
+                        }
+
+                        ui.add_space(8.0);
+                        let perm_col = match snapshot.mic_permission {
+                            MicrophonePermissionState::Granted
+                            | MicrophonePermissionState::NotRequired => METER_GREEN.to_color32(),
+                            MicrophonePermissionState::Undetermined => {
+                                SILKSCREEN_BRASS.to_color32()
+                            }
+                            MicrophonePermissionState::Denied => METER_RED.to_color32(),
+                        };
+                        ui.label(
+                            egui::RichText::new(snapshot.mic_permission.status_label())
+                                .font(font_mono(11.5))
+                                .color(perm_col),
+                        );
+                    });
+
+                    ui.add_space(12.0);
+
+                    // 2. Input Device selector
+                    ui.label(
+                        egui::RichText::new("INPUT DEVICE")
+                            .font(font_ui(11.0))
+                            .color(SILKSCREEN_MUTED.to_color32()),
+                    );
+                    let current_in = snapshot
+                        .input_devices
+                        .get(snapshot.selected_input_device)
+                        .map(String::as_str)
+                        .unwrap_or("No Audio Input Device Found");
+                    egui::ComboBox::from_id_salt("standalone_input_device_combo")
+                        .width(modal_w - 44.0)
+                        .selected_text(
+                            egui::RichText::new(current_in)
+                                .font(font_mono(12.0))
+                                .color(SILKSCREEN_IVORY.to_color32()),
+                        )
+                        .show_ui(ui, |ui| {
+                            for (idx, name) in snapshot.input_devices.iter().enumerate() {
+                                if ui
+                                    .selectable_label(
+                                        idx == snapshot.selected_input_device,
+                                        egui::RichText::new(name).font(font_mono(11.5)),
+                                    )
+                                    .clicked()
+                                {
+                                    model.select_standalone_input_device(idx, sink);
+                                }
+                            }
+                        });
+
+                    ui.add_space(10.0);
+
+                    // 3. Output Device selector
+                    ui.label(
+                        egui::RichText::new("OUTPUT DEVICE")
+                            .font(font_ui(11.0))
+                            .color(SILKSCREEN_MUTED.to_color32()),
+                    );
+                    let current_out = snapshot
+                        .output_devices
+                        .get(snapshot.selected_output_device)
+                        .map(String::as_str)
+                        .unwrap_or("No Audio Output Device Found");
+                    egui::ComboBox::from_id_salt("standalone_output_device_combo")
+                        .width(modal_w - 44.0)
+                        .selected_text(
+                            egui::RichText::new(current_out)
+                                .font(font_mono(12.0))
+                                .color(SILKSCREEN_IVORY.to_color32()),
+                        )
+                        .show_ui(ui, |ui| {
+                            for (idx, name) in snapshot.output_devices.iter().enumerate() {
+                                if ui
+                                    .selectable_label(
+                                        idx == snapshot.selected_output_device,
+                                        egui::RichText::new(name).font(font_mono(11.5)),
+                                    )
+                                    .clicked()
+                                {
+                                    model.select_standalone_output_device(idx, sink);
+                                }
+                            }
+                        });
+
+                    ui.add_space(12.0);
+
+                    // 4. Canonical Buffer Size buttons: 64, 128, 256, 512, 1024 samples
+                    ui.label(
+                        egui::RichText::new("BUFFER SIZE (SAMPLES)")
+                            .font(font_ui(11.0))
+                            .color(SILKSCREEN_MUTED.to_color32()),
+                    );
+                    ui.horizontal(|ui| {
+                        for size in STANDALONE_BUFFER_SIZES {
+                            let active = snapshot.buffer_size_samples == size;
+                            let fill = if active {
+                                PILL_ACTIVE_OLIVE.to_color32()
+                            } else {
+                                STAGE_OBSIDIAN.to_color32()
+                            };
+                            let border = if active {
+                                ACID_LIME.to_color32()
+                            } else {
+                                SLOT_BORDER.to_color32()
+                            };
+                            if ui
+                                .add(
+                                    egui::Button::new(
+                                        egui::RichText::new(format!("{size}"))
+                                            .font(font_mono(12.0))
+                                            .color(SILKSCREEN_IVORY.to_color32()),
+                                    )
+                                    .fill(fill)
+                                    .stroke(Stroke::new(1.1_f32, border))
+                                    .min_size(Vec2::new(66.0, 28.0)),
+                                )
+                                .clicked()
+                            {
+                                model.select_standalone_buffer_size(size, sink);
+                            }
+                        }
+                    });
+
+                    ui.add_space(12.0);
+
+                    // 5. Stream telemetry status & Reset All Controls
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            egui::RichText::new(&snapshot.status_message)
+                                .font(font_mono(11.0))
+                                .color(SILKSCREEN_MUTED.to_color32()),
+                        );
+                        ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                            if ui
+                                .add(
+                                    egui::Button::new(
+                                        egui::RichText::new("RESET AMP CONTROLS")
+                                            .font(font_ui(11.0))
+                                            .color(SILKSCREEN_MUTED.to_color32()),
+                                    )
+                                    .fill(FOOTER_CHARCOAL.to_color32())
+                                    .stroke(Stroke::new(1.0_f32, SLOT_BORDER.to_color32())),
+                                )
+                                .clicked()
+                            {
+                                model.reset_all_parameters(sink);
+                            }
+                        });
+                    });
+                });
+            });
     }
 }
 

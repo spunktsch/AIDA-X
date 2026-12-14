@@ -19,7 +19,7 @@ use crate::theme::{
 };
 use crate::widgets::{
     draw_gear_icon, paint_textured_rect, AidaBatSwitch, AidaFineTuneBar, AidaHeaderFileSlot,
-    AidaKnob, AidaPowerJewel, AidaSignalChainStrip,
+    AidaKnob, AidaPowerJewel, AidaSignalChainStrip, AidaStandaloneSettingsModal,
 };
 
 /// Named `egui::FontFamily` key for `Lexend` display lettering.
@@ -239,6 +239,8 @@ impl AidaUiApp {
                 draw_amp_head_cabinet(ui, &layout, &plates, model, sink);
                 AidaFineTuneBar::new(&layout).show(ui, model, sink);
             });
+
+        AidaStandaloneSettingsModal::new(&layout).show(ctx, model, sink);
     }
 }
 
@@ -317,8 +319,12 @@ fn draw_top_header_bar(
         Pos2::new(right_edge - btn_w, rect.center().y - slot_h * 0.42),
         Vec2::new(btn_w, slot_h * 0.84),
     );
+    let settings_open = model
+        .standalone_audio
+        .as_ref()
+        .is_some_and(|a| a.settings_open);
     let reset_resp = ui.interact(reset_rect, Id::new("top_reset_all"), Sense::click());
-    if reset_resp.hovered() {
+    if reset_resp.hovered() || settings_open {
         ui.painter().rect_filled(
             reset_rect,
             Rounding::same(4.0),
@@ -329,14 +335,20 @@ fn draw_top_header_bar(
         ui.painter(),
         reset_rect.center(),
         (slot_h * 0.26).max(6.0),
-        if reset_resp.hovered() {
+        if settings_open {
+            METER_GREEN.to_color32()
+        } else if reset_resp.hovered() {
             SILKSCREEN_IVORY.to_color32()
         } else {
             SILKSCREEN_MUTED.to_color32()
         },
     );
     if reset_resp.clicked() {
-        model.reset_all_parameters(sink);
+        if let Some(audio) = &mut model.standalone_audio {
+            audio.settings_open = !audio.settings_open;
+        } else {
+            model.reset_all_parameters(sink);
+        }
     }
 
     let cpu_bar_w = (rect.width() * 0.024).max(26.0);

@@ -9,6 +9,11 @@ license = "GPL-3.0-or-later"
 [lib]
 crate-type = ["cdylib", "rlib"]
 
+[[bin]]
+name = "aidadx_plugin"
+path = "src/main.rs"
+required-features = ["standalone"]
+
 [dependencies]
 # Deliberately WITHOUT the `candle` feature by default; enable this crate's
 # `candle` feature to pass it through once neural inference compiles.
@@ -18,18 +23,43 @@ aidadx_ui = { path = "../aidadx_ui", default-features = false }
 # Its VST3 bindings (vst3-sys) are GPLv3, compatible with AIDA-X (GPL-3.0-or-later).
 nih_plug = { git = "https://github.com/robbert-vdh/nih-plug", rev = "de421011f41a6d10fc8c7a6084e4f4dee0143683", default-features = false }
 
+# Cross-platform standalone desktop application (`TICKET-010`):
+cpal = { version = "0.15", optional = true }
+egui = { version = "0.30", default-features = false, optional = true }
+egui-wgpu = { version = "0.30", default-features = false, optional = true }
+egui-winit = { version = "0.30", default-features = false, features = ["x11", "wayland", "wayland-cursor"], optional = true }
+pollster = { version = "0.4", optional = true }
+rfd = { version = "0.15", optional = true }
+wgpu = { version = "23", optional = true }
+winit = { version = "0.30", optional = true }
+
 [dev-dependencies]
 # The exact clap-sys nih-plug uses at the pinned revision; tests/host_behaviour.rs drives
 # the exported `clap_entry` like a host / clap-validator would.
 clap-sys = { git = "https://github.com/micahrj/clap-sys.git", rev = "25d7f53fdb6363ad63fbd80049cb7a42a97ac156" }
+hound = "3.5"
+png = "0.17"
+tempfile = "3"
 
 [features]
-default = ["clap", "vst3"]
+default = ["clap", "vst3", "standalone"]
 # Export the CLAP entry point (`clap_entry`).
 clap = []
 # Export the VST3 entry point (`GetPluginFactory`).
 vst3 = ["nih_plug/vst3"]
 # Enable GPU-accelerated Comp 3 `egui` + `wgpu` rendering crate (`aidadx_ui/gpu`).
 ui = ["aidadx_ui/gpu"]
+# Cross-platform standalone desktop target (`AIDA-X` / `AIDA-X.exe` / `AIDA-X.app`, `TICKET-010`).
+standalone = [
+    "ui",
+    "dep:cpal",
+    "dep:egui",
+    "dep:egui-wgpu",
+    "dep:egui-winit",
+    "dep:pollster",
+    "dep:rfd",
+    "dep:wgpu",
+    "dep:winit",
+]
 # Pass-through: enable neural inference in aidadx_core.
 candle = ["aidadx_core/candle"]

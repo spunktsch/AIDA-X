@@ -137,6 +137,11 @@ impl WgpuUiBackend {
         })
     }
 
+    /// Returns a reference to the underlying `wgpu::Device`.
+    pub const fn device(&self) -> &wgpu::Device {
+        &self.device
+    }
+
     /// Returns a reference to the underlying `egui::Context`.
     pub const fn egui_context(&self) -> &Context {
         &self.ctx
@@ -152,7 +157,8 @@ impl WgpuUiBackend {
         self.target_format
     }
 
-    /// Runs one `egui` frame and records + submits the `wgpu` render pass into `target_view`.
+    /// Runs one `egui` frame, records + submits the `wgpu` render pass into `target_view`, and
+    /// returns `egui::PlatformOutput` for native window cursor / IME handling.
     pub fn render_to_view(
         &mut self,
         target_view: &wgpu::TextureView,
@@ -160,7 +166,7 @@ impl WgpuUiBackend {
         mut raw_input: RawInput,
         model: &mut UiModel,
         sink: &mut dyn ParamEditSink,
-    ) {
+    ) -> egui::PlatformOutput {
         let ppp = screen.pixels_per_point.max(0.5);
         let logical_w = (screen.size_in_pixels[0] as f32) / ppp;
         let logical_h = (screen.size_in_pixels[1] as f32) / ppp;
@@ -224,6 +230,8 @@ impl WgpuUiBackend {
         for id in &full_output.textures_delta.free {
             self.renderer.free_texture(id);
         }
+
+        full_output.platform_output
     }
 
     /// Renders a complete frame at `(width_px, height_px)` with `pixels_per_point` (`1.0`, `2.0`, ...)
@@ -268,12 +276,12 @@ impl WgpuUiBackend {
         };
 
         // Pass 1 populates glyph atlas; Pass 2 renders final crisp frame.
-        self.render_to_view(&target_view, screen, RawInput::default(), model, sink);
+        let _ = self.render_to_view(&target_view, screen, RawInput::default(), model, sink);
         let screen = ScreenDescriptor {
             size_in_pixels: [width_px, height_px],
             pixels_per_point,
         };
-        self.render_to_view(&target_view, screen, RawInput::default(), model, sink);
+        let _ = self.render_to_view(&target_view, screen, RawInput::default(), model, sink);
 
         let unpadded_bytes_per_row = width_px * 4;
         let align = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
