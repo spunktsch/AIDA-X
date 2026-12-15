@@ -12,7 +12,13 @@ fn ios_bundle_omits_web_woff2_slices_and_exports_valid_xcassets_catalog() {
         stats.fonts_woff2_bytes, 0,
         "iOS build must omit Web-only WOFF2 font slices"
     );
-    assert_eq!(stats.total_ui_bytes(), 2_820_966 + 13_932 + 265_068);
+    assert_eq!(stats.plates_bytes, 2_820_966);
+    assert_eq!(stats.fonts_ttf_bytes, 265_068);
+    assert!(
+        (13_932..=14_500).contains(&stats.svgs_bytes),
+        "unexpected vector SVG byte count: {}",
+        stats.svgs_bytes
+    );
 
     let tmp = tempfile::tempdir().expect("tempdir");
     let report = export_swiftui_bundle(tmp.path()).expect("export SwiftUI asset catalog");

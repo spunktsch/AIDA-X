@@ -109,8 +109,11 @@ dependencies = [
  "pollster",
  "rfd",
  "tempfile",
+ "wayland-sys",
  "wgpu",
+ "windows-sys 0.59.0",
  "winit",
+ "x11-dl",
 ]
 
 [[package]]

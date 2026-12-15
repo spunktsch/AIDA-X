@@ -1,0 +1,6 @@
+# Keep embedded text assets and shell scripts LF-terminated on Windows checkouts
+*.svg text eol=lf
+*.json text eol=lf
+*.sh text eol=lf
+*.plist text eol=lf
+*.yml text eol=lf

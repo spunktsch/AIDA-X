@@ -91,7 +91,8 @@ jobs:
             sudo apt-get install -y --no-install-recommends \
               gcc-mingw-w64-x86-64-posix g++-mingw-w64-x86-64-posix zip
           else
-            sudo apt-get install -y --no-install-recommends libasound2-dev zip
+            sudo apt-get install -y --no-install-recommends \
+              libasound2-dev libvulkan1 mesa-vulkan-drivers zip
           fi
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -121,7 +122,7 @@ jobs:
           set -euo pipefail
           if [[ "$RUNNER_OS" == "Windows" ]]; then
             ./target/bundled/AIDA-X.exe --version
-          elif [[ "$RUNNER_OS" == "Darwin" ]]; then
+          elif [[ "$RUNNER_OS" == "macOS" ]]; then
             ./target/bundled/AIDA-X.app/Contents/MacOS/AIDA-X --version
           else
             ./target/bundled/AIDA-X --version
@@ -136,7 +137,7 @@ jobs:
           cd target/bundled
           if [[ "${{ matrix.target }}" == *windows* || "$RUNNER_OS" == "Windows" ]]; then
             standalone_item="AIDA-X.exe"
-          elif [[ "$RUNNER_OS" == "Darwin" ]]; then
+          elif [[ "$RUNNER_OS" == "macOS" ]]; then
             standalone_item="AIDA-X.app"
           else
             standalone_item="AIDA-X"
@@ -191,9 +192,9 @@ jobs:
           (cd dist && sha256sum -c "AIDA-X-${{ matrix.name }}.zip.sha256")
           mkdir -p target/bundled
           unzip -q -o "dist/AIDA-X-${{ matrix.name }}.zip" -d target/bundled
-          # pluginval needs an X display even when only validating.
+          # pluginval needs an X display + Vulkan (Lavapipe) to open the wgpu VST3 editor.
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends xvfb
+          sudo apt-get install -y --no-install-recommends libvulkan1 mesa-vulkan-drivers xvfb
           xvfb-run -a bash scripts/validate-plugin.sh --skip-bundle
 
       - name: Validate (Windows)

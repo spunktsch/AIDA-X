@@ -12,7 +12,7 @@
 
 pub mod audio_io;
 pub mod controller;
-pub mod files;
+pub use crate::files;
 pub mod permission;
 pub mod window;
 

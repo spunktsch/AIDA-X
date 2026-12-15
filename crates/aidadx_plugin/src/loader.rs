@@ -5,11 +5,11 @@ use std::sync::Arc;
 
 use nih_plug::{nih_error, nih_log};
 
-use aidadx_core::pipeline::AidaEngine;
 pub use aidadx_core::pipeline::loader::{
     load_cabinet, load_model, FileLoader, FileSource, LogFn, LogLevel, DEFAULT_CABINET_WAV,
     DEFAULT_MODEL_JSON, GC_INTERVAL,
 };
+use aidadx_core::pipeline::AidaEngine;
 
 /// Returns a [`LogFn`] forwarding loader messages to `nih_log!` and `nih_error!`.
 pub fn nih_logger() -> LogFn {

@@ -8,9 +8,13 @@
 //!   through lock-free [`handoff`] slots.
 //! - This module: nih-plug glue and the `clap_entry` / `GetPluginFactory` exports.
 //!
-//! No editor is provided yet; hosts show their generic parameter UI.
+//! - [`editor`] (`ui` feature, enabled by default): embedded Comp 3 `wgpu` + `egui` GUI editor.
 
 pub mod audio;
+#[cfg(feature = "ui")]
+pub mod editor;
+#[cfg(feature = "ui")]
+pub mod files;
 pub mod loader;
 pub mod parameters;
 pub mod plugin_info;
@@ -22,7 +26,9 @@ pub mod ui_bridge;
 
 use std::marker::PhantomData;
 use std::num::NonZeroU32;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
+use std::time::Instant;
 
 use nih_plug::prelude::*;
 
@@ -32,6 +38,28 @@ pub use aidadx_core::handoff;
 pub use audio::{AidaEngine, PluginOutputs};
 pub use loader::{FileLoader, FileSource};
 pub use parameters::{AidaParams, ParamIdScheme, ParamSnapshot};
+
+/// Lock-free host sample-rate, block-size, and DSP CPU load telemetry shared with the embedded
+/// Comp 3 plugin editor (`TICKET-008`).
+#[derive(Debug)]
+pub struct PluginHostTelemetry {
+    /// Active host sample rate in Hz (`48_000` default before `initialize()`).
+    pub sample_rate_hz: AtomicU32,
+    /// Active host maximum block size in samples (`64` default before `initialize()`).
+    pub block_size: AtomicU32,
+    /// Smoothed DSP CPU load in permille (`0..=1000` corresponding to `0.0..=1.0`).
+    pub cpu_load_milli: AtomicU32,
+}
+
+impl Default for PluginHostTelemetry {
+    fn default() -> Self {
+        Self {
+            sample_rate_hz: AtomicU32::new(48_000),
+            block_size: AtomicU32::new(64),
+            cpu_load_milli: AtomicU32::new(0),
+        }
+    }
+}
 
 /// Selects the DPF host-ID layout an exported plugin type reproduces.
 ///
@@ -58,8 +86,9 @@ impl HostFormat for Vst3Format {
 pub struct AidaX<F: HostFormat> {
     params: Arc<AidaParams>,
     outputs: Arc<PluginOutputs>,
+    telemetry: Arc<PluginHostTelemetry>,
     engine: AidaEngine,
-    loader: FileLoader,
+    loader: Arc<FileLoader>,
     _format: PhantomData<fn() -> F>,
 }
 
@@ -71,10 +100,11 @@ pub type AidaXVst3 = AidaX<Vst3Format>;
 impl<F: HostFormat> Default for AidaX<F> {
     fn default() -> Self {
         let engine = AidaEngine::new();
-        let loader = loader::spawn_loader(&engine);
+        let loader = Arc::new(loader::spawn_loader(&engine));
         Self {
             params: Arc::new(AidaParams::new(F::PARAM_ID_SCHEME)),
             outputs: Arc::new(PluginOutputs::default()),
+            telemetry: Arc::new(PluginHostTelemetry::default()),
             engine,
             loader,
             _format: PhantomData,
@@ -86,6 +116,11 @@ impl<F: HostFormat> AidaX<F> {
     /// Values DPF exposed as output parameters (model input size, meters).
     pub fn outputs(&self) -> Arc<PluginOutputs> {
         self.outputs.clone()
+    }
+
+    /// Lock-free host sample-rate, block-size, and CPU load telemetry.
+    pub fn telemetry(&self) -> Arc<PluginHostTelemetry> {
+        self.telemetry.clone()
     }
 
     /// The background loader (e.g. for [`FileLoader::last_error`]).
@@ -174,6 +209,16 @@ impl<F: HostFormat> Plugin for AidaX<F> {
         self.params.clone()
     }
 
+    #[cfg(feature = "ui")]
+    fn editor(&mut self, _async_executor: AsyncExecutor<Self>) -> Option<Box<dyn Editor>> {
+        Some(Box::new(editor::AidaPluginEditor::new(
+            Arc::clone(&self.params),
+            Arc::clone(&self.outputs),
+            Arc::clone(&self.loader),
+            Arc::clone(&self.telemetry),
+        )))
+    }
+
     /// Accept nih-plug states from earlier Rust builds, which keyed parameters by the bare
     /// DPF symbol. (DPF's own state blob is not JSON and never reaches this point, see
     /// TICKET-020 findings.)
@@ -189,6 +234,13 @@ impl<F: HostFormat> Plugin for AidaX<F> {
         buffer_config: &BufferConfig,
         _context: &mut impl InitContext<Self>,
     ) -> bool {
+        self.telemetry.sample_rate_hz.store(
+            buffer_config.sample_rate.round().max(1.0) as u32,
+            Ordering::Relaxed,
+        );
+        self.telemetry
+            .block_size
+            .store(buffer_config.max_buffer_size.max(1), Ordering::Relaxed);
         let snapshot = self.params.snapshot();
         self.engine.prepare(
             buffer_config.sample_rate as f64,
@@ -202,9 +254,7 @@ impl<F: HostFormat> Plugin for AidaX<F> {
     /// `activate()`
     fn reset(&mut self) {
         self.engine.reset();
-        self.outputs
-            .reset_meters
-            .store(true, std::sync::atomic::Ordering::Relaxed);
+        self.outputs.reset_meters.store(true, Ordering::Relaxed);
     }
 
     fn process(
@@ -213,10 +263,28 @@ impl<F: HostFormat> Plugin for AidaX<F> {
         _aux: &mut AuxiliaryBuffers,
         _context: &mut impl ProcessContext<Self>,
     ) -> ProcessStatus {
+        let samples = buffer.samples();
+        let t0 = Instant::now();
         self.engine.set_params(&self.params.snapshot());
 
         // Mono processing on channel 0 mirrored into any extra output channels (stereo AU / 2x2).
-        self.engine.process_channels(buffer.as_slice(), &self.outputs);
+        self.engine
+            .process_channels(buffer.as_slice(), &self.outputs);
+
+        if samples > 0 {
+            let sr = self.telemetry.sample_rate_hz.load(Ordering::Relaxed).max(1) as f64;
+            let budget_secs = (samples as f64) / sr;
+            if budget_secs > 0.0 {
+                let inst_milli = ((t0.elapsed().as_secs_f64() / budget_secs) * 1000.0)
+                    .round()
+                    .clamp(0.0, 1000.0) as u32;
+                let prev = self.telemetry.cpu_load_milli.load(Ordering::Relaxed);
+                let smoothed = (prev * 7 + inst_milli) / 8;
+                self.telemetry
+                    .cpu_load_milli
+                    .store(smoothed, Ordering::Relaxed);
+            }
+        }
 
         ProcessStatus::Normal
     }
@@ -301,7 +369,12 @@ mod tests {
         assert_eq!(plugin.loader.last_error(), None);
 
         let mut plugin = AidaXClap::default();
-        restore(&mut plugin, "/nonexistent/x.json", "/nonexistent/x.wav", 48_000.0);
+        restore(
+            &mut plugin,
+            "/nonexistent/x.json",
+            "/nonexistent/x.wav",
+            48_000.0,
+        );
         assert!(plugin.loader.last_error().is_some(), "error reported");
         assert!(plugin.engine.model().is_some() && plugin.engine.cabinet().is_some());
     }
@@ -313,7 +386,10 @@ mod tests {
         plugin.set_cabinet_file("/nonexistent/x.wav");
         plugin.set_model_file("default");
         assert!(plugin.loader.wait_idle(WAIT));
-        assert_eq!(*plugin.params.cabinet_file.read().unwrap(), "/nonexistent/x.wav");
+        assert_eq!(
+            *plugin.params.cabinet_file.read().unwrap(),
+            "/nonexistent/x.wav"
+        );
         assert!(plugin.loader.last_error().unwrap().contains("x.wav"));
         assert!(plugin.engine.model_slot().has_pending(), "forced reload");
     }

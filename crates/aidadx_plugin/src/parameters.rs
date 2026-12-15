@@ -735,12 +735,18 @@ mod tests {
         }
         assert_eq!(EqPosition::from(EqPositionParam::Post), EqPosition::Post);
         assert_eq!(EqPosition::from(EqPositionParam::Pre), EqPosition::Pre);
-        assert_eq!(EqPositionParam::from(EqPosition::Post), EqPositionParam::Post);
+        assert_eq!(
+            EqPositionParam::from(EqPosition::Post),
+            EqPositionParam::Post
+        );
         assert_eq!(EqPositionParam::from(EqPosition::Pre), EqPositionParam::Pre);
         assert_eq!(MidType::from(MidTypeParam::Peak), MidType::Peak);
         assert_eq!(MidType::from(MidTypeParam::Bandpass), MidType::Bandpass);
         assert_eq!(MidTypeParam::from(MidType::Peak), MidTypeParam::Peak);
-        assert_eq!(MidTypeParam::from(MidType::Bandpass), MidTypeParam::Bandpass);
+        assert_eq!(
+            MidTypeParam::from(MidType::Bandpass),
+            MidTypeParam::Bandpass
+        );
     }
 
     #[test]

@@ -70,7 +70,7 @@ fn patch_macos_standalone_app_bundle(app_bundle: &Path) -> Result<()> {
     fs::write(&info_plist_path, macos_standalone_info_plist())
         .with_context(|| format!("Could not write '{}'", info_plist_path.display()))?;
 
-    let entitlements_path = contents.join("Entitlements.plist");
+    let entitlements_path = app_bundle.with_extension("entitlements.plist");
     fs::write(&entitlements_path, macos_standalone_entitlements_plist())
         .with_context(|| format!("Could not write '{}'", entitlements_path.display()))?;
 
