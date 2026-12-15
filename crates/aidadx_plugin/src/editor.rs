@@ -273,6 +273,7 @@ pub(crate) struct GpuSurfaceState {
 }
 
 impl GpuSurfaceState {
+    #[cfg_attr(target_os = "macos", allow(dead_code))]
     pub(crate) fn resize(&mut self, width_px: u32, height_px: u32) {
         let w = width_px.max(1);
         let h = height_px.max(1);
@@ -1445,6 +1446,10 @@ mod macos_host {
     };
 
     #[link(name = "AppKit", kind = "framework")]
+    extern "C" {}
+
+    // `au.rs` declares the same Objective-C runtime symbols with typed `Class`/`Sel` aliases.
+    #[allow(clashing_extern_declarations)]
     #[link(name = "Foundation", kind = "framework")]
     extern "C" {
         static NSRunLoopCommonModes: *mut c_void;

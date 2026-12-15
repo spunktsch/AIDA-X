@@ -2784,12 +2784,12 @@ mod macos_cf {
             let params_arr =
                 CFArrayCreateMutable(ptr::null(), 21, &kCFTypeArrayCallBacks as *const c_void);
             if !params_arr.is_null() {
-                for i in 0..21usize {
+                for (i, desc) in PARAMETERS.iter().enumerate().take(21) {
                     let Some(pi) = ParameterIndex::from_index(i as u32) else {
                         continue;
                     };
-                    let val: f32 = snap.params.get(pi).unwrap_or(PARAMETERS[i].default);
-                    let k_ref = cf_string_from_str(PARAMETERS[i].symbol);
+                    let val: f32 = snap.params.get(pi).unwrap_or(desc.default);
+                    let k_ref = cf_string_from_str(desc.symbol);
                     let v_ref = CFNumberCreate(
                         ptr::null(),
                         K_CF_NUMBER_FLOAT32_TYPE,
@@ -2941,13 +2941,10 @@ mod macos_cf {
                     let Some(sym) = string_from_cf_string(k_ref) else {
                         continue;
                     };
-                    for p_idx in 0..21usize {
-                        if PARAMETERS[p_idx].symbol == sym {
+                    for (p_idx, desc) in PARAMETERS.iter().enumerate().take(21) {
+                        if desc.symbol == sym {
                             if let Some(pi) = ParameterIndex::from_index(p_idx as u32) {
-                                out_snap.params.set(
-                                    pi,
-                                    fval.clamp(PARAMETERS[p_idx].min, PARAMETERS[p_idx].max),
-                                );
+                                out_snap.params.set(pi, fval.clamp(desc.min, desc.max));
                             }
                             break;
                         }
@@ -3101,7 +3098,15 @@ mod macos_cocoa_ui {
     }
 
     static IVAR_EDITOR_OFFSET: OnceLock<isize> = OnceLock::new();
-    static REGISTERED_CLASSES: OnceLock<(Class, Class)> = OnceLock::new();
+    static REGISTERED_CLASSES: OnceLock<RegisteredClasses> = OnceLock::new();
+
+    /// `(factory class, container view class)` registered once with the Objective-C runtime.
+    struct RegisteredClasses(#[allow(dead_code)] Class, Class);
+
+    // SAFETY: Objective-C `Class` pointers are immutable, process-global runtime objects once
+    // `objc_registerClassPair` has run, so sharing them across threads is sound.
+    unsafe impl Send for RegisteredClasses {}
+    unsafe impl Sync for RegisteredClasses {}
 
     struct MacAuDirectHost {
         au: usize,
@@ -3283,7 +3288,7 @@ mod macos_cocoa_ui {
         in_au: AudioUnit,
         _preferred_size: NSSize,
     ) -> Id {
-        let &(_, container_cls) = ensure_cocoa_classes();
+        let &RegisteredClasses(_, container_cls) = ensure_cocoa_classes();
         if container_cls.is_null() {
             return ptr::null_mut();
         }
@@ -3369,7 +3374,7 @@ mod macos_cocoa_ui {
         autorelease_fn(container_view, sel_registerName(c"autorelease".as_ptr()))
     }
 
-    fn ensure_cocoa_classes() -> &'static (Class, Class) {
+    fn ensure_cocoa_classes() -> &'static RegisteredClasses {
         REGISTERED_CLASSES.get_or_init(|| unsafe {
             let ns_object = objc_getClass(c"NSObject".as_ptr());
             let ns_view = objc_getClass(c"NSView".as_ptr());
@@ -3436,7 +3441,7 @@ mod macos_cocoa_ui {
                 }
             }
 
-            (factory_cls, container_cls)
+            RegisteredClasses(factory_cls, container_cls)
         })
     }
 
