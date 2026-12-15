@@ -46,6 +46,7 @@ $BundleDir  = Join-Path $RepoRoot 'target\bundled'
 $ToolsDir   = Join-Path $RepoRoot 'target\tools'
 $ClapBundle = Join-Path $BundleDir 'AIDA-X.clap'
 $Vst3Bundle = Join-Path $BundleDir 'AIDA-X.vst3'
+$Lv2Bundle  = Join-Path $BundleDir 'AIDA-X.lv2'
 
 function Invoke-Checked {
     param([string]$What, [string]$Exe, [string[]]$Arguments)
@@ -98,6 +99,8 @@ try {
     }
     if (-not (Test-Path $ClapBundle)) { throw "Missing $ClapBundle" }
     if (-not (Test-Path $Vst3Bundle)) { throw "Missing $Vst3Bundle" }
+    if (-not (Test-Path (Join-Path $Lv2Bundle 'manifest.ttl'))) { throw "Missing $Lv2Bundle\manifest.ttl" }
+    if (-not (Test-Path (Join-Path $Lv2Bundle 'AIDA-X_dsp.dll'))) { throw "Missing $Lv2Bundle\AIDA-X_dsp.dll" }
 
     $clapValidator = Get-Tool -Name 'clap-validator' -Version $ClapValidatorVersion `
         -Url $ClapValidatorUrl -Sha256 $ClapValidatorSha256 -ExeName 'clap-validator.exe'

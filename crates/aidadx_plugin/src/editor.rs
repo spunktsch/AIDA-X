@@ -13,7 +13,7 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::Arc;
 use std::time::Instant;
 
-use aidadx_core::pipeline::STATE_DEFAULT_FILE;
+use aidadx_core::pipeline::{ParamSnapshot, ParameterIndex, STATE_DEFAULT_FILE};
 use aidadx_ui::assets::DecodedRgbaImage;
 use aidadx_ui::backend::{BackendError, WgpuUiBackend};
 use aidadx_ui::model::{FilePresetEntry, FileSlotKind, NoopEditSink, ParamEditSink, UiModel};
@@ -115,6 +115,77 @@ impl AidaPluginEditor {
     }
 }
 
+/// Host-agnostic callback bridge allowing non-`nih-plug` backends (`LV2` `lv2ui_descriptor` and
+/// macOS `AudioUnit` v2 `CocoaUI`, `TICKET-009`) to embed the exact same hardware-accelerated
+/// Comp 3 `wgpu` + `egui` UI.
+pub trait DirectEditorHost: Send + Sync + 'static {
+    /// Copies the latest plain parameter values and persisted model/cabinet paths from the host.
+    fn sync_state(
+        &self,
+        out_params: &mut ParamSnapshot,
+        out_model: &mut String,
+        out_cabinet: &mut String,
+    );
+    /// Signals the start of an interactive automation gesture on `index`.
+    fn begin_edit(&self, _index: ParameterIndex) {}
+    /// Updates `index` to `plain_value` (in `ParamDescriptor` plain units).
+    fn set_parameter(&self, index: ParameterIndex, plain_value: f32);
+    /// Signals the end of an interactive automation gesture on `index`.
+    fn end_edit(&self, _index: ParameterIndex) {}
+    /// Requests loading a neural `.json` model (`"default"` or filesystem path).
+    fn select_model(&self, source: &str);
+    /// Requests loading a `.wav` / `.flac` cabinet IR (`"default"` or filesystem path).
+    fn select_cabinet(&self, source: &str);
+}
+
+/// Embeds the Comp 3 `wgpu` + `egui` editor inside `parent` (`X11Window`, `Win32Hwnd`, or
+/// `AppKitNsView`) driven by a [`DirectEditorHost`] (`LV2` or macOS `AUv2`).
+pub fn spawn_direct_editor(
+    parent: ParentWindowHandle,
+    logical_w: u32,
+    logical_h: u32,
+    scale: f32,
+    outputs: Arc<PluginOutputs>,
+    telemetry: Arc<PluginHostTelemetry>,
+    host: Arc<dyn DirectEditorHost>,
+) -> Box<dyn Any + Send> {
+    let session = EditorSession::new_direct(outputs, telemetry, host);
+    match spawn_session_into_parent(parent, logical_w, logical_h, scale.clamp(0.5, 4.0), session) {
+        Ok(handle) => handle,
+        Err(err) => {
+            nih_plug::nih_warn!("AIDA-X direct editor fallback (inert handle): {err}");
+            Box::new(InertEditorHandle)
+        }
+    }
+}
+
+fn spawn_session_into_parent(
+    parent: ParentWindowHandle,
+    logical_w: u32,
+    logical_h: u32,
+    scale: f32,
+    session: EditorSession,
+) -> Result<Box<dyn Any + Send>, String> {
+    match parent {
+        #[cfg(all(unix, not(target_os = "macos")))]
+        ParentWindowHandle::X11Window(parent_xid) => {
+            x11_host::spawn_x11_editor(parent_xid, logical_w, logical_h, scale, session)
+        }
+        #[cfg(target_os = "windows")]
+        ParentWindowHandle::Win32Hwnd(parent_hwnd) => {
+            win32_host::spawn_win32_editor(parent_hwnd, logical_w, logical_h, scale, session)
+        }
+        #[cfg(target_os = "macos")]
+        ParentWindowHandle::AppKitNsView(parent_ns_view) => {
+            macos_host::spawn_macos_editor(parent_ns_view, logical_w, logical_h, scale, session)
+        }
+        #[allow(unreachable_patterns)]
+        other => Err(format!(
+            "Unsupported ParentWindowHandle variant on this target: {other:?}"
+        )),
+    }
+}
+
 impl Editor for AidaPluginEditor {
     fn spawn(
         &self,
@@ -123,7 +194,7 @@ impl Editor for AidaPluginEditor {
     ) -> Box<dyn Any + Send> {
         let (logical_w, logical_h) = self.size();
         let scale = self.scale_factor();
-        let session = EditorSession::new(
+        let session = EditorSession::new_nih(
             Arc::clone(&self.params),
             Arc::clone(&self.outputs),
             Arc::clone(&self.loader),
@@ -131,26 +202,7 @@ impl Editor for AidaPluginEditor {
             context,
         );
 
-        let platform_result: Result<Box<dyn Any + Send>, String> = match parent {
-            #[cfg(all(unix, not(target_os = "macos")))]
-            ParentWindowHandle::X11Window(parent_xid) => {
-                x11_host::spawn_x11_editor(parent_xid, logical_w, logical_h, scale, session)
-            }
-            #[cfg(target_os = "windows")]
-            ParentWindowHandle::Win32Hwnd(parent_hwnd) => {
-                win32_host::spawn_win32_editor(parent_hwnd, logical_w, logical_h, scale, session)
-            }
-            #[cfg(target_os = "macos")]
-            ParentWindowHandle::AppKitNsView(parent_ns_view) => {
-                macos_host::spawn_macos_editor(parent_ns_view, logical_w, logical_h, scale, session)
-            }
-            #[allow(unreachable_patterns)]
-            other => Err(format!(
-                "Unsupported ParentWindowHandle variant on this target: {other:?}"
-            )),
-        };
-
-        match platform_result {
+        match spawn_session_into_parent(parent, logical_w, logical_h, scale, session) {
             Ok(inner) => {
                 self.is_open.store(true, Ordering::Release);
                 Box::new(OpenEditorGuard {
@@ -345,13 +397,55 @@ pub(crate) fn init_surface_backend(
     })
 }
 
-/// Platform-independent per-open-window editor session driving [`UiModel`], [`NihPlugEditSink`],
-/// and non-blocking native file dialogs (`rfd`).
+enum EditorBackend {
+    NihPlug {
+        params: Arc<AidaParams>,
+        loader: Arc<FileLoader>,
+        context: Arc<dyn GuiContext>,
+    },
+    Direct {
+        host: Arc<dyn DirectEditorHost>,
+    },
+}
+
+struct DirectEditSink<'a> {
+    host: &'a dyn DirectEditorHost,
+    on_open_dialog: &'a mut dyn FnMut(FileSlotKind),
+}
+
+impl ParamEditSink for DirectEditSink<'_> {
+    fn begin_edit(&mut self, index: ParameterIndex) {
+        self.host.begin_edit(index);
+    }
+
+    fn set_parameter(&mut self, index: ParameterIndex, plain_value: f32) {
+        let desc = index.descriptor();
+        self.host
+            .set_parameter(index, plain_value.clamp(desc.min, desc.max));
+    }
+
+    fn end_edit(&mut self, index: ParameterIndex) {
+        self.host.end_edit(index);
+    }
+
+    fn select_model(&mut self, source: &str) {
+        self.host.select_model(source);
+    }
+
+    fn select_cabinet(&mut self, source: &str) {
+        self.host.select_cabinet(source);
+    }
+
+    fn open_file_dialog(&mut self, slot: FileSlotKind) {
+        (self.on_open_dialog)(slot);
+    }
+}
+
+/// Platform-independent per-open-window editor session driving [`UiModel`], host automation
+/// (`nih-plug`, `LV2`, or macOS `AUv2`), and non-blocking native file dialogs (`rfd`).
 pub(crate) struct EditorSession {
-    params: Arc<AidaParams>,
-    loader: Arc<FileLoader>,
+    backend: EditorBackend,
     telemetry: Arc<PluginHostTelemetry>,
-    context: Arc<dyn GuiContext>,
     ui_model: UiModel,
     last_model_state: String,
     last_cabinet_state: String,
@@ -362,7 +456,7 @@ pub(crate) struct EditorSession {
 }
 
 impl EditorSession {
-    pub(crate) fn new(
+    pub(crate) fn new_nih(
         params: Arc<AidaParams>,
         outputs: Arc<PluginOutputs>,
         loader: Arc<FileLoader>,
@@ -381,10 +475,41 @@ impl EditorSession {
             &mut last_cabinet_state,
         );
         Self {
-            params,
-            loader,
+            backend: EditorBackend::NihPlug {
+                params,
+                loader,
+                context,
+            },
             telemetry,
-            context,
+            ui_model,
+            last_model_state,
+            last_cabinet_state,
+            dialog_rx,
+            dialog_tx,
+            dialog_open: Arc::new(AtomicBool::new(false)),
+            start_time: Instant::now(),
+        }
+    }
+
+    pub(crate) fn new_direct(
+        outputs: Arc<PluginOutputs>,
+        telemetry: Arc<PluginHostTelemetry>,
+        host: Arc<dyn DirectEditorHost>,
+    ) -> Self {
+        let (dialog_tx, dialog_rx) = mpsc::channel();
+        let mut ui_model = UiModel::new(outputs);
+        let mut last_model_state = String::new();
+        let mut last_cabinet_state = String::new();
+        sync_direct_ui_model(
+            &mut ui_model,
+            host.as_ref(),
+            &telemetry,
+            &mut last_model_state,
+            &mut last_cabinet_state,
+        );
+        Self {
+            backend: EditorBackend::Direct { host },
+            telemetry,
             ui_model,
             last_model_state,
             last_cabinet_state,
@@ -398,11 +523,23 @@ impl EditorSession {
     fn poll_completed_file_dialogs(&mut self) {
         while let Ok((slot, path)) = self.dialog_rx.try_recv() {
             let path_str = path.to_string_lossy().into_owned();
-            let setter = ParamSetter::new(self.context.as_ref());
-            let mut sink = NihPlugEditSink::new(&setter, &self.params, &self.loader);
-            match slot {
-                FileSlotKind::NeuralModel => sink.select_model(&path_str),
-                FileSlotKind::CabinetIr => sink.select_cabinet(&path_str),
+            match &self.backend {
+                EditorBackend::NihPlug {
+                    params,
+                    loader,
+                    context,
+                } => {
+                    let setter = ParamSetter::new(context.as_ref());
+                    let mut sink = NihPlugEditSink::new(&setter, params, loader);
+                    match slot {
+                        FileSlotKind::NeuralModel => sink.select_model(&path_str),
+                        FileSlotKind::CabinetIr => sink.select_cabinet(&path_str),
+                    }
+                }
+                EditorBackend::Direct { host } => match slot {
+                    FileSlotKind::NeuralModel => host.select_model(&path_str),
+                    FileSlotKind::CabinetIr => host.select_cabinet(&path_str),
+                },
             }
         }
     }
@@ -412,18 +549,8 @@ impl EditorSession {
             return;
         }
         let current_state = match slot {
-            FileSlotKind::NeuralModel => self
-                .params
-                .model_file
-                .read()
-                .map(|s| s.clone())
-                .unwrap_or_default(),
-            FileSlotKind::CabinetIr => self
-                .params
-                .cabinet_file
-                .read()
-                .map(|s| s.clone())
-                .unwrap_or_default(),
+            FileSlotKind::NeuralModel => self.last_model_state.clone(),
+            FileSlotKind::CabinetIr => self.last_cabinet_state.clone(),
         };
         let initial_dir = if current_state.is_empty() || current_state == STATE_DEFAULT_FILE {
             None
@@ -455,13 +582,22 @@ impl EditorSession {
         }
 
         self.poll_completed_file_dialogs();
-        sync_full_ui_model(
-            &mut self.ui_model,
-            &self.params,
-            &self.telemetry,
-            &mut self.last_model_state,
-            &mut self.last_cabinet_state,
-        );
+        match &self.backend {
+            EditorBackend::NihPlug { params, .. } => sync_full_ui_model(
+                &mut self.ui_model,
+                params,
+                &self.telemetry,
+                &mut self.last_model_state,
+                &mut self.last_cabinet_state,
+            ),
+            EditorBackend::Direct { host } => sync_direct_ui_model(
+                &mut self.ui_model,
+                host.as_ref(),
+                &self.telemetry,
+                &mut self.last_model_state,
+                &mut self.last_cabinet_state,
+            ),
+        }
 
         let frame = match gpu.surface.get_current_texture() {
             Ok(tex) => tex,
@@ -482,21 +618,42 @@ impl EditorSession {
             pixels_per_point: pixels_per_point.max(0.5),
         };
 
-        let setter = ParamSetter::new(self.context.as_ref());
         let mut pending_dialog: Option<FileSlotKind> = None;
         {
             let mut trigger = |slot: FileSlotKind| {
                 pending_dialog = Some(slot);
             };
-            let mut sink = NihPlugEditSink::new(&setter, &self.params, &self.loader)
-                .with_file_dialog(&mut trigger);
-            let _ = gpu.ui_backend.render_to_view(
-                &view,
-                screen,
-                raw_input,
-                &mut self.ui_model,
-                &mut sink,
-            );
+            match &self.backend {
+                EditorBackend::NihPlug {
+                    params,
+                    loader,
+                    context,
+                } => {
+                    let setter = ParamSetter::new(context.as_ref());
+                    let mut sink = NihPlugEditSink::new(&setter, params, loader)
+                        .with_file_dialog(&mut trigger);
+                    let _ = gpu.ui_backend.render_to_view(
+                        &view,
+                        screen,
+                        raw_input,
+                        &mut self.ui_model,
+                        &mut sink,
+                    );
+                }
+                EditorBackend::Direct { host } => {
+                    let mut sink = DirectEditSink {
+                        host: host.as_ref(),
+                        on_open_dialog: &mut trigger,
+                    };
+                    let _ = gpu.ui_backend.render_to_view(
+                        &view,
+                        screen,
+                        raw_input,
+                        &mut self.ui_model,
+                        &mut sink,
+                    );
+                }
+            }
         }
         frame.present();
 
@@ -504,6 +661,26 @@ impl EditorSession {
             self.spawn_file_dialog(slot);
         }
     }
+}
+
+fn sync_direct_ui_model(
+    ui_model: &mut UiModel,
+    host: &dyn DirectEditorHost,
+    telemetry: &PluginHostTelemetry,
+    last_model_state: &mut String,
+    last_cabinet_state: &mut String,
+) {
+    let mut cur_model = String::new();
+    let mut cur_cab = String::new();
+    host.sync_state(&mut ui_model.params, &mut cur_model, &mut cur_cab);
+    apply_telemetry_and_file_presets(
+        ui_model,
+        telemetry,
+        &cur_model,
+        &cur_cab,
+        last_model_state,
+        last_cabinet_state,
+    );
 }
 
 fn sync_full_ui_model(
@@ -514,6 +691,34 @@ fn sync_full_ui_model(
     last_cabinet_state: &mut String,
 ) {
     sync_ui_model_from_plugin(ui_model, params);
+    let cur_model = params
+        .model_file
+        .read()
+        .map(|s| s.clone())
+        .unwrap_or_default();
+    let cur_cab = params
+        .cabinet_file
+        .read()
+        .map(|s| s.clone())
+        .unwrap_or_default();
+    apply_telemetry_and_file_presets(
+        ui_model,
+        telemetry,
+        &cur_model,
+        &cur_cab,
+        last_model_state,
+        last_cabinet_state,
+    );
+}
+
+fn apply_telemetry_and_file_presets(
+    ui_model: &mut UiModel,
+    telemetry: &PluginHostTelemetry,
+    cur_model: &str,
+    cur_cab: &str,
+    last_model_state: &mut String,
+    last_cabinet_state: &mut String,
+) {
     ui_model.poll_engine_outputs();
 
     let sr = telemetry.sample_rate_hz.load(Ordering::Relaxed);
@@ -527,26 +732,16 @@ fn sync_full_ui_model(
     ui_model.cpu_load_norm =
         (telemetry.cpu_load_milli.load(Ordering::Relaxed) as f32 / 1000.0).clamp(0.0, 1.0);
 
-    let cur_model = params
-        .model_file
-        .read()
-        .map(|s| s.clone())
-        .unwrap_or_default();
-    if cur_model != *last_model_state || ui_model.models.is_empty() {
-        *last_model_state = cur_model.clone();
-        let (entries, idx) = preset_entries_for_state(&cur_model, FileSlotKind::NeuralModel);
+    if cur_model != last_model_state || ui_model.models.is_empty() {
+        *last_model_state = cur_model.to_owned();
+        let (entries, idx) = preset_entries_for_state(cur_model, FileSlotKind::NeuralModel);
         ui_model.models = entries;
         ui_model.selected_model = idx;
     }
 
-    let cur_cab = params
-        .cabinet_file
-        .read()
-        .map(|s| s.clone())
-        .unwrap_or_default();
-    if cur_cab != *last_cabinet_state || ui_model.cabinets.is_empty() {
-        *last_cabinet_state = cur_cab.clone();
-        let (entries, idx) = preset_entries_for_state(&cur_cab, FileSlotKind::CabinetIr);
+    if cur_cab != last_cabinet_state || ui_model.cabinets.is_empty() {
+        *last_cabinet_state = cur_cab.to_owned();
+        let (entries, idx) = preset_entries_for_state(cur_cab, FileSlotKind::CabinetIr);
         ui_model.cabinets = entries;
         ui_model.selected_cabinet = idx;
     }

@@ -8,6 +8,7 @@ license = "GPL-3.0-or-later"
 publish = false
 
 [dependencies]
+aidadx_core = { path = "../crates/aidadx_core", default-features = false }
 anyhow = "1.0"
 cargo_metadata = "0.18.1"
 # Same nih-plug revision as crates/aidadx_plugin, so the bundler matches the exported wrappers.

@@ -1,4 +1,5 @@
-//! AIDA-X as a CLAP and VST3 plugin, built on [nih-plug](https://github.com/robbert-vdh/nih-plug).
+//! AIDA-X multi-format plugin crate: CLAP & VST3 ([nih-plug](https://github.com/robbert-vdh/nih-plug)),
+//! Apple Audio Unit v2 ([`au`]), LV2 ([`lv2`]), and cross-platform standalone app ([`standalone`]).
 //!
 //! - [`parameters`]: host parameters (ported 1:1 from DPF `kParameters[]`) and persisted
 //!   model/IR file paths.
@@ -6,16 +7,18 @@
 //!   two-stage convolver).
 //! - [`loader`]: background thread that loads models/IRs and hands them to the engine
 //!   through lock-free [`handoff`] slots.
-//! - This module: nih-plug glue and the `clap_entry` / `GetPluginFactory` exports.
-//!
+//! - [`au`] (`au` feature, enabled by default): macOS Audio Unit v2 (`PluginAUFactory`, `.component`).
+//! - [`lv2`] (`lv2` feature, enabled by default): LV2 DSP & UI (`lv2_descriptor`, `lv2ui_descriptor`, `.lv2`).
 //! - [`editor`] (`ui` feature, enabled by default): embedded Comp 3 `wgpu` + `egui` GUI editor.
 
+pub mod au;
 pub mod audio;
 #[cfg(feature = "ui")]
 pub mod editor;
 #[cfg(feature = "ui")]
 pub mod files;
 pub mod loader;
+pub mod lv2;
 pub mod parameters;
 pub mod plugin_info;
 #[cfg(feature = "standalone")]

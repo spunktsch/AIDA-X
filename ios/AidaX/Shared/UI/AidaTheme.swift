@@ -101,23 +101,25 @@ public enum AidaTheme {
             var len: Int = 0
             guard aidadx_ios_font_ttf(idx, &ptr, &len), let ptr, len > 0 else { continue }
             let cfData = CFDataCreate(kCFAllocatorDefault, ptr, len)
-            if let cfData,
-               let descriptors = CTFontManagerCreateFontDescriptorsFromData(cfData) {
-                CTFontManagerRegisterFontDescriptors(descriptors, .process, true, nil)
+            if let cfData {
+                let maybeDescriptors: CFArray? = CTFontManagerCreateFontDescriptorsFromData(cfData)
+                if let descriptors = maybeDescriptors {
+                    CTFontManagerRegisterFontDescriptors(descriptors, .process, true, nil)
+                }
             }
         }
     }
 
     // MARK: - Typography (`>= 11pt` floor + SF Pro / SF Mono tabular fallback)
-    public static func displayFont(size: CGFloat) -> Font {
+    public static func displayFont(_ size: CGFloat) -> Font {
         Font.system(size: max(size, 11.0), weight: .bold, design: .default)
     }
 
-    public static func silkscreenFont(size: CGFloat, weight: Font.Weight = .semibold) -> Font {
+    public static func silkscreenFont(_ size: CGFloat, weight: Font.Weight = .semibold) -> Font {
         Font.system(size: max(size, 11.0), weight: weight, design: .default)
     }
 
-    public static func monoReadoutFont(size: CGFloat, weight: Font.Weight = .medium) -> Font {
+    public static func monoReadoutFont(_ size: CGFloat, weight: Font.Weight = .medium) -> Font {
         Font.system(size: max(size, 11.0), weight: weight, design: .monospaced)
             .monospacedDigit()
     }

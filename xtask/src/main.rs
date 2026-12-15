@@ -1,6 +1,10 @@
 //! `cargo xtask bundle aidadx_plugin --release` builds the plugin cdylib + standalone binary
 //! and lays them out under `target/bundled/`:
 //! - `AIDA-X.clap` and `AIDA-X.vst3`
+//! - `AIDA-X.lv2` (`AIDA-X_dsp.{so,dylib,dll}`, `AIDA-X_ui.{so,dylib,dll}`, `manifest.ttl`,
+//!   `AIDA-X_dsp.ttl`, `AIDA-X_ui.ttl`, `TICKET-009`)
+//! - `AIDA-X.component` (macOS Audio Unit v2 bundle with `Info.plist`, `PkgInfo`, and
+//!   `Contents/MacOS/AIDA-X`, `TICKET-009`)
 //! - `AIDA-X` (Linux), `AIDA-X.exe` (Windows), or `AIDA-X.app` (macOS, complete with
 //!   `NSMicrophoneUsageDescription` in `Info.plist` and `com.apple.security.device.audio-input`
 //!   in `Entitlements.plist`, `TICKET-010`).
@@ -11,10 +15,12 @@
 //! worktrees under `.claude/worktrees/` of the main checkout), where it would silently build
 //! and bundle the outer project instead. Here the workspace root is this crate's parent.
 
+use std::fmt::Write as _;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use aidadx_core::pipeline::{ParameterIndex, PARAMETERS};
 use anyhow::{bail, Context, Result};
 
 const USAGE: &str = "Usage:
@@ -22,6 +28,168 @@ const USAGE: &str = "Usage:
   cargo xtask bundle -p <package1> -p <package2> ... [cargo build args]
 
 Example: cargo xtask bundle aidadx_plugin --release";
+
+const PLUGIN_NAME: &str = "AIDA-X";
+const PLUGIN_BRAND: &str = "AIDA DSP";
+const PLUGIN_CLAP_ID: &str = "cc.aidadsp.rt-neural-loader";
+const PLUGIN_URI: &str = "http://aidadsp.cc/plugins/aidadsp-bundle/rt-neural-loader";
+const PLUGIN_UI_URI: &str = "http://aidadsp.cc/plugins/aidadsp-bundle/rt-neural-loader#DPF_UI";
+const PLUGIN_STATE_JSON_URI: &str =
+    "http://aidadsp.cc/plugins/aidadsp-bundle/rt-neural-loader#json";
+const PLUGIN_STATE_CABINET_URI: &str =
+    "http://aidadsp.cc/plugins/aidadsp-bundle/rt-neural-loader#cabinet";
+const PLUGIN_MONO_GROUP_URI: &str =
+    "http://aidadsp.cc/plugins/aidadsp-bundle/rt-neural-loader#portGroup_dpf_mono";
+const PLUGIN_DESCRIPTION: &str = "Simple loader for neural models using RTNeural inference engine.";
+const PLUGIN_HOMEPAGE: &str = "https://aidadsp.github.io/";
+const PLUGIN_RELEASE_VERSION: &str = "1.2.0";
+const PLUGIN_AU_VERSION_INT: u32 = 0x0001_0200; // 66048 (d_version(1, 2, 0))
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BundleTargetOs {
+    LinuxOrUnix,
+    MacOs,
+    Windows,
+}
+
+impl BundleTargetOs {
+    fn from_target_triple(triple: Option<&str>) -> Self {
+        match triple {
+            Some(t) if t.contains("windows") => Self::Windows,
+            Some(t) if t.contains("apple-darwin") => Self::MacOs,
+            Some(_) => Self::LinuxOrUnix,
+            None => {
+                if cfg!(target_os = "windows") {
+                    Self::Windows
+                } else if cfg!(target_os = "macos") {
+                    Self::MacOs
+                } else {
+                    Self::LinuxOrUnix
+                }
+            }
+        }
+    }
+
+    fn cdylib_filename(self, crate_name: &str) -> String {
+        match self {
+            Self::LinuxOrUnix => format!("lib{crate_name}.so"),
+            Self::MacOs => format!("lib{crate_name}.dylib"),
+            Self::Windows => format!("{crate_name}.dll"),
+        }
+    }
+
+    fn lv2_shared_ext(self) -> &'static str {
+        match self {
+            Self::LinuxOrUnix => "so",
+            Self::MacOs => "dylib",
+            Self::Windows => "dll",
+        }
+    }
+
+    fn lv2_ui_class(self) -> &'static str {
+        match self {
+            Self::LinuxOrUnix => "ui:X11UI",
+            Self::MacOs => "ui:CocoaUI",
+            Self::Windows => "ui:WindowsUI",
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+struct ParsedCargoBuildOpts {
+    target_triple: Option<String>,
+    profile_dir: String,
+    lv2_enabled: bool,
+    au_enabled: bool,
+    ui_enabled: bool,
+}
+
+impl ParsedCargoBuildOpts {
+    fn parse(args: &[String]) -> Self {
+        let mut target_triple = None;
+        let mut profile_dir = "debug".to_owned();
+        let mut no_default_features = false;
+        let mut features: Vec<String> = Vec::new();
+
+        let mut i = 0;
+        while i < args.len() {
+            let arg = args[i].as_str();
+            if arg == "--release" || arg == "-r" {
+                profile_dir = "release".to_owned();
+            } else if arg == "--profile" {
+                if let Some(p) = args.get(i + 1) {
+                    profile_dir = if p == "dev" {
+                        "debug".to_owned()
+                    } else {
+                        p.clone()
+                    };
+                    i += 1;
+                }
+            } else if let Some(p) = arg.strip_prefix("--profile=") {
+                profile_dir = if p == "dev" {
+                    "debug".to_owned()
+                } else {
+                    p.to_owned()
+                };
+            } else if arg == "--target" {
+                if let Some(t) = args.get(i + 1) {
+                    target_triple = Some(t.clone());
+                    i += 1;
+                }
+            } else if let Some(t) = arg.strip_prefix("--target=") {
+                target_triple = Some(t.to_owned());
+            } else if arg == "--no-default-features" {
+                no_default_features = true;
+            } else if arg == "--features" || arg == "-F" {
+                if let Some(f) = args.get(i + 1) {
+                    features.extend(
+                        f.split([',', ' '])
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_owned),
+                    );
+                    i += 1;
+                }
+            } else if let Some(f) = arg.strip_prefix("--features=") {
+                features.extend(
+                    f.split([',', ' '])
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_owned),
+                );
+            }
+            i += 1;
+        }
+
+        let has_feat = |name: &str| features.iter().any(|f| f == name);
+        let (lv2_enabled, au_enabled, ui_enabled) = if no_default_features {
+            (
+                has_feat("lv2"),
+                has_feat("au"),
+                has_feat("ui") || has_feat("standalone"),
+            )
+        } else {
+            (true, true, true)
+        };
+
+        Self {
+            target_triple,
+            profile_dir,
+            lv2_enabled,
+            au_enabled,
+            ui_enabled,
+        }
+    }
+
+    fn cdylib_path(&self, target_dir: &Path, crate_name: &str) -> PathBuf {
+        let os = BundleTargetOs::from_target_triple(self.target_triple.as_deref());
+        let mut dir = target_dir.to_path_buf();
+        if let Some(triple) = &self.target_triple {
+            dir.push(triple);
+        }
+        dir.push(&self.profile_dir);
+        dir.push(os.cdylib_filename(crate_name));
+        dir
+    }
+}
 
 fn main() -> Result<()> {
     let workspace_root = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -41,11 +209,32 @@ fn main() -> Result<()> {
     match args.next().as_deref() {
         Some("bundle") => {
             let (packages, other_args) = split_bundle_args(args)?;
+            let build_opts = ParsedCargoBuildOpts::parse(&other_args);
+            let target_os = BundleTargetOs::from_target_triple(build_opts.target_triple.as_deref());
+
             nih_plug_xtask::build(&packages, &other_args)?;
             for package in &packages {
                 nih_plug_xtask::bundle(target_dir, package, &other_args, false)?;
                 if package == "aidadx_plugin" {
-                    let app_bundle = target_dir.join("bundled").join("AIDA-X.app");
+                    let bundled_dir = target_dir.join("bundled");
+                    let cdylib = build_opts.cdylib_path(target_dir, "aidadx_plugin");
+
+                    if build_opts.lv2_enabled && cdylib.is_file() {
+                        let lv2_bundle = bundled_dir.join("AIDA-X.lv2");
+                        bundle_lv2_plugin(&cdylib, &lv2_bundle, target_os, build_opts.ui_enabled)?;
+                        println!("Created a LV2 bundle at '{}'", lv2_bundle.display());
+                    }
+
+                    if target_os == BundleTargetOs::MacOs
+                        && build_opts.au_enabled
+                        && cdylib.is_file()
+                    {
+                        let au_bundle = bundled_dir.join("AIDA-X.component");
+                        bundle_macos_au_component(&cdylib, &au_bundle)?;
+                        println!("Created an AUv2 bundle at '{}'", au_bundle.display());
+                    }
+
+                    let app_bundle = bundled_dir.join("AIDA-X.app");
                     if app_bundle.is_dir() {
                         patch_macos_standalone_app_bundle(&app_bundle)?;
                     }
@@ -56,6 +245,467 @@ fn main() -> Result<()> {
         Some(command) => bail!("Unknown command '{command}'\n\n{USAGE}"),
         None => bail!("Missing command name\n\n{USAGE}"),
     }
+}
+
+/// Bundles `target/bundled/AIDA-X.lv2/` with DSP + UI binaries and DPF-compatible `.ttl` files.
+fn bundle_lv2_plugin(
+    cdylib_path: &Path,
+    lv2_dir: &Path,
+    target_os: BundleTargetOs,
+    include_ui: bool,
+) -> Result<()> {
+    if lv2_dir.exists() {
+        fs::remove_dir_all(lv2_dir)
+            .with_context(|| format!("Could not clean '{}'", lv2_dir.display()))?;
+    }
+    fs::create_dir_all(lv2_dir)
+        .with_context(|| format!("Could not create '{}'", lv2_dir.display()))?;
+
+    let ext = target_os.lv2_shared_ext();
+    let dsp_bin_name = format!("AIDA-X_dsp.{ext}");
+    let ui_bin_name = format!("AIDA-X_ui.{ext}");
+
+    let dsp_dst = lv2_dir.join(&dsp_bin_name);
+    fs::copy(cdylib_path, &dsp_dst).with_context(|| {
+        format!(
+            "Could not copy '{}' to '{}'",
+            cdylib_path.display(),
+            dsp_dst.display()
+        )
+    })?;
+
+    let ui_opt = if include_ui {
+        let ui_dst = lv2_dir.join(&ui_bin_name);
+        fs::copy(cdylib_path, &ui_dst).with_context(|| {
+            format!(
+                "Could not copy '{}' to '{}'",
+                cdylib_path.display(),
+                ui_dst.display()
+            )
+        })?;
+        Some((ui_bin_name.as_str(), target_os.lv2_ui_class()))
+    } else {
+        None
+    };
+
+    let (manifest_ttl, dsp_ttl, ui_ttl) = generate_lv2_ttls(&dsp_bin_name, ui_opt);
+    fs::write(lv2_dir.join("manifest.ttl"), manifest_ttl)?;
+    fs::write(lv2_dir.join("AIDA-X_dsp.ttl"), dsp_ttl)?;
+    if let Some(ui_ttl_content) = ui_ttl {
+        fs::write(lv2_dir.join("AIDA-X_ui.ttl"), ui_ttl_content)?;
+    }
+
+    if cfg!(target_os = "macos") && target_os == BundleTargetOs::MacOs {
+        let _ = Command::new("codesign")
+            .args(["--force", "--sign", "-"])
+            .arg(&dsp_dst)
+            .status();
+        if include_ui {
+            let _ = Command::new("codesign")
+                .args(["--force", "--sign", "-"])
+                .arg(lv2_dir.join(&ui_bin_name))
+                .status();
+        }
+    }
+
+    Ok(())
+}
+
+/// Bundles `target/bundled/AIDA-X.component/` (`aufx` / `aida` / `Aida`, `PluginAUFactory`).
+fn bundle_macos_au_component(cdylib_path: &Path, component_dir: &Path) -> Result<()> {
+    if component_dir.exists() {
+        fs::remove_dir_all(component_dir)
+            .with_context(|| format!("Could not clean '{}'", component_dir.display()))?;
+    }
+    let contents_dir = component_dir.join("Contents");
+    let macos_dir = contents_dir.join("MacOS");
+    fs::create_dir_all(&macos_dir)
+        .with_context(|| format!("Could not create '{}'", macos_dir.display()))?;
+
+    fs::write(
+        contents_dir.join("Info.plist"),
+        macos_au_component_info_plist(),
+    )?;
+    fs::write(contents_dir.join("PkgInfo"), b"BNDL????")?;
+
+    let bin_dst = macos_dir.join(PLUGIN_NAME);
+    fs::copy(cdylib_path, &bin_dst).with_context(|| {
+        format!(
+            "Could not copy '{}' to '{}'",
+            cdylib_path.display(),
+            bin_dst.display()
+        )
+    })?;
+
+    if cfg!(target_os = "macos") {
+        let status = Command::new("codesign")
+            .args(["--force", "--sign", "-"])
+            .arg(component_dir)
+            .status();
+        if !matches!(status, Ok(s) if s.success()) {
+            eprintln!(
+                "WARNING: Could not ad-hoc sign '{}'",
+                component_dir.display()
+            );
+        }
+    }
+
+    Ok(())
+}
+
+fn generate_lv2_ttls(
+    dsp_binary_filename: &str,
+    ui_binary_and_type: Option<(&str, &str)>,
+) -> (String, String, Option<String>) {
+    let include_ui = ui_binary_and_type.is_some();
+
+    let mut manifest = String::with_capacity(512);
+    let _ = writeln!(manifest, "@prefix lv2:  <http://lv2plug.in/ns/lv2core#> .");
+    let _ = writeln!(
+        manifest,
+        "@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> ."
+    );
+    if include_ui {
+        let _ = writeln!(
+            manifest,
+            "@prefix ui:   <http://lv2plug.in/ns/extensions/ui#> ."
+        );
+    }
+    let _ = writeln!(manifest);
+    let _ = writeln!(manifest, "<{PLUGIN_URI}>");
+    let _ = writeln!(manifest, "    a lv2:Plugin ;");
+    let _ = writeln!(manifest, "    lv2:binary <{dsp_binary_filename}> ;");
+    let _ = writeln!(manifest, "    rdfs:seeAlso <AIDA-X_dsp.ttl> .");
+
+    if let Some((ui_bin, ui_class)) = ui_binary_and_type {
+        let _ = writeln!(manifest);
+        let _ = writeln!(manifest, "<{PLUGIN_UI_URI}>");
+        let _ = writeln!(manifest, "    a {ui_class} ;");
+        let _ = writeln!(manifest, "    ui:binary <{ui_bin}> ;");
+        let _ = writeln!(manifest, "    rdfs:seeAlso <AIDA-X_ui.ttl> .");
+    }
+
+    let mut dsp = String::with_capacity(8192);
+    let _ = writeln!(dsp, "@prefix atom:  <http://lv2plug.in/ns/ext/atom#> .");
+    let _ = writeln!(dsp, "@prefix bufsz: <http://lv2plug.in/ns/ext/buf-size#> .");
+    let _ = writeln!(dsp, "@prefix doap:  <http://usefulinc.com/ns/doap#> .");
+    let _ = writeln!(dsp, "@prefix foaf:  <http://xmlns.com/foaf/0.1/> .");
+    let _ = writeln!(dsp, "@prefix lv2:   <http://lv2plug.in/ns/lv2core#> .");
+    let _ = writeln!(dsp, "@prefix opts:  <http://lv2plug.in/ns/ext/options#> .");
+    let _ = writeln!(
+        dsp,
+        "@prefix param: <http://lv2plug.in/ns/ext/parameters#> ."
+    );
+    let _ = writeln!(dsp, "@prefix patch: <http://lv2plug.in/ns/ext/patch#> .");
+    let _ = writeln!(
+        dsp,
+        "@prefix pg:    <http://lv2plug.in/ns/ext/port-groups#> ."
+    );
+    let _ = writeln!(
+        dsp,
+        "@prefix rdf:   <http://www.w3.org/1999/02/22-rdf-syntax-ns#> ."
+    );
+    let _ = writeln!(
+        dsp,
+        "@prefix rdfs:  <http://www.w3.org/2000/01/rdf-schema#> ."
+    );
+    let _ = writeln!(
+        dsp,
+        "@prefix rsz:   <http://lv2plug.in/ns/ext/resize-port#> ."
+    );
+    let _ = writeln!(dsp, "@prefix state: <http://lv2plug.in/ns/ext/state#> .");
+    if include_ui {
+        let _ = writeln!(
+            dsp,
+            "@prefix ui:    <http://lv2plug.in/ns/extensions/ui#> ."
+        );
+    }
+    let _ = writeln!(
+        dsp,
+        "@prefix unit:  <http://lv2plug.in/ns/extensions/units#> ."
+    );
+    let _ = writeln!(dsp, "@prefix urid:  <http://lv2plug.in/ns/ext/urid#> .");
+    let _ = writeln!(dsp, "@prefix work:  <http://lv2plug.in/ns/ext/worker#> .");
+    let _ = writeln!(dsp);
+
+    let _ = writeln!(dsp, "<{PLUGIN_STATE_JSON_URI}>");
+    let _ = writeln!(dsp, "    a lv2:Parameter ;");
+    let _ = writeln!(dsp, "    rdfs:label \"Model File\" ;");
+    let _ = writeln!(dsp, "    rdfs:range atom:Path .");
+    let _ = writeln!(dsp);
+    let _ = writeln!(dsp, "<{PLUGIN_STATE_CABINET_URI}>");
+    let _ = writeln!(dsp, "    a lv2:Parameter ;");
+    let _ = writeln!(dsp, "    rdfs:label \"Impulse File\" ;");
+    let _ = writeln!(dsp, "    rdfs:range atom:Path .");
+    let _ = writeln!(dsp);
+
+    let _ = writeln!(dsp, "<{PLUGIN_URI}>");
+    let _ = writeln!(
+        dsp,
+        "    a lv2:SimulatorPlugin , lv2:Plugin , doap:Project ;"
+    );
+    let _ = writeln!(
+        dsp,
+        "    lv2:extensionData opts:interface , state:interface , work:interface ;"
+    );
+    let _ = writeln!(
+        dsp,
+        "    lv2:optionalFeature lv2:hardRTCapable , bufsz:boundedBlockLength , opts:options , state:mapPath , state:freePath , urid:map , work:schedule ;"
+    );
+    let _ = writeln!(
+        dsp,
+        "    opts:supportedOption bufsz:nominalBlockLength , bufsz:maxBlockLength , param:sampleRate ;"
+    );
+    let _ = writeln!(dsp, "    patch:writable <{PLUGIN_STATE_JSON_URI}> ,");
+    let _ = writeln!(dsp, "                   <{PLUGIN_STATE_CABINET_URI}> ;");
+    if include_ui {
+        let _ = writeln!(dsp, "    ui:ui <{PLUGIN_UI_URI}> ;");
+    }
+    let _ = writeln!(dsp);
+
+    let _ = writeln!(dsp, "    lv2:port [");
+    let _ = writeln!(dsp, "        a lv2:InputPort , lv2:AudioPort ;");
+    let _ = writeln!(dsp, "        lv2:index 0 ;");
+    let _ = writeln!(dsp, "        lv2:symbol \"lv2_audio_in_1\" ;");
+    let _ = writeln!(dsp, "        lv2:name \"Audio Input 1\" ;");
+    let _ = writeln!(dsp, "        pg:group <{PLUGIN_MONO_GROUP_URI}> ;");
+    let _ = writeln!(dsp, "        lv2:designation pg:center ;");
+    let _ = writeln!(dsp, "    ] , [");
+    let _ = writeln!(dsp, "        a lv2:OutputPort , lv2:AudioPort ;");
+    let _ = writeln!(dsp, "        lv2:index 1 ;");
+    let _ = writeln!(dsp, "        lv2:symbol \"lv2_audio_out_1\" ;");
+    let _ = writeln!(dsp, "        lv2:name \"Audio Output 1\" ;");
+    let _ = writeln!(dsp, "        pg:group <{PLUGIN_MONO_GROUP_URI}> ;");
+    let _ = writeln!(dsp, "        lv2:designation pg:center ;");
+    let _ = writeln!(dsp, "    ] , [");
+    let _ = writeln!(dsp, "        a lv2:InputPort , atom:AtomPort ;");
+    let _ = writeln!(dsp, "        lv2:index 2 ;");
+    let _ = writeln!(dsp, "        lv2:name \"Events Input\" ;");
+    let _ = writeln!(dsp, "        lv2:symbol \"lv2_events_in\" ;");
+    let _ = writeln!(dsp, "        rsz:minimumSize 2048 ;");
+    let _ = writeln!(dsp, "        atom:bufferType atom:Sequence ;");
+    let _ = writeln!(dsp, "        atom:supports atom:String , patch:Message ;");
+    let _ = writeln!(dsp, "        lv2:designation lv2:control ;");
+    let _ = writeln!(dsp, "    ] , [");
+    let _ = writeln!(dsp, "        a lv2:OutputPort , atom:AtomPort ;");
+    let _ = writeln!(dsp, "        lv2:index 3 ;");
+    let _ = writeln!(dsp, "        lv2:name \"Events Output\" ;");
+    let _ = writeln!(dsp, "        lv2:symbol \"lv2_events_out\" ;");
+    let _ = writeln!(dsp, "        rsz:minimumSize 2048 ;");
+    let _ = writeln!(dsp, "        atom:bufferType atom:Sequence ;");
+    let _ = writeln!(dsp, "        atom:supports atom:String , patch:Message ;");
+    let _ = writeln!(dsp, "        lv2:designation lv2:control ;");
+
+    for (i, desc) in PARAMETERS.iter().enumerate() {
+        let port_index = 4 + i;
+        let is_output = desc.output;
+        let is_int = desc.integer;
+        let is_bool = desc.boolean;
+
+        let _ = writeln!(dsp, "    ] , [");
+        if is_output {
+            let _ = writeln!(dsp, "        a lv2:OutputPort , lv2:ControlPort ;");
+        } else {
+            let _ = writeln!(dsp, "        a lv2:InputPort , lv2:ControlPort ;");
+        }
+        let _ = writeln!(dsp, "        lv2:index {port_index} ;");
+
+        if desc.index == ParameterIndex::GLOBALBYPASS {
+            let _ = writeln!(dsp, "        lv2:name \"Enabled\" ;");
+            let _ = writeln!(dsp, "        lv2:symbol \"lv2_enabled\" ;");
+            let _ = writeln!(dsp, "        lv2:default 1 ;");
+            let _ = writeln!(dsp, "        lv2:minimum 0 ;");
+            let _ = writeln!(dsp, "        lv2:maximum 1 ;");
+            let _ = writeln!(dsp, "        lv2:portProperty lv2:toggled , lv2:integer ;");
+            let _ = writeln!(dsp, "        lv2:designation lv2:enabled ;");
+            continue;
+        }
+
+        let _ = writeln!(dsp, "        lv2:name \"{}\" ;", desc.name);
+        let _ = writeln!(dsp, "        lv2:symbol \"{}\" ;", desc.symbol);
+
+        if is_int {
+            if !is_output {
+                let _ = writeln!(dsp, "        lv2:default {} ;", desc.default.round() as i32);
+            }
+            let _ = writeln!(dsp, "        lv2:minimum {} ;", desc.min.round() as i32);
+            let _ = writeln!(dsp, "        lv2:maximum {} ;", desc.max.round() as i32);
+        } else {
+            if !is_output {
+                let _ = writeln!(
+                    dsp,
+                    "        lv2:default {} ;",
+                    format_ttl_float(desc.default)
+                );
+            }
+            let _ = writeln!(dsp, "        lv2:minimum {} ;", format_ttl_float(desc.min));
+            let _ = writeln!(dsp, "        lv2:maximum {} ;", format_ttl_float(desc.max));
+        }
+
+        if !desc.enum_labels.is_empty() {
+            if desc.enum_labels.len() >= 2 && is_int && !is_bool {
+                let _ = writeln!(dsp, "        lv2:portProperty lv2:enumeration ;");
+            }
+            for (j, label) in desc.enum_labels.iter().enumerate() {
+                if j == 0 {
+                    let _ = writeln!(dsp, "        lv2:scalePoint [");
+                } else {
+                    let _ = writeln!(dsp, "        [");
+                }
+                let _ = writeln!(dsp, "            rdfs:label \"{label}\" ;");
+                let _ = writeln!(dsp, "            rdf:value {j} ;");
+                if j + 1 == desc.enum_labels.len() {
+                    let _ = writeln!(dsp, "        ] ;");
+                } else {
+                    let _ = writeln!(dsp, "        ] ,");
+                }
+            }
+        }
+
+        match desc.unit {
+            "dB" => {
+                let _ = writeln!(dsp, "        unit:unit unit:db ;");
+            }
+            "Hz" => {
+                let _ = writeln!(dsp, "        unit:unit unit:hz ;");
+            }
+            "%" => {
+                let _ = writeln!(dsp, "        unit:unit unit:pc ;");
+            }
+            _ => {}
+        }
+
+        if is_bool {
+            let _ = writeln!(dsp, "        lv2:portProperty lv2:toggled ;");
+        }
+        if is_int {
+            let _ = writeln!(dsp, "        lv2:portProperty lv2:integer ;");
+        }
+    }
+    let _ = writeln!(dsp, "    ] ;");
+    let _ = writeln!(dsp);
+
+    let _ = writeln!(dsp, "    rdfs:comment \"{PLUGIN_DESCRIPTION}\" ;");
+    let _ = writeln!(dsp, "    doap:name \"{PLUGIN_NAME}\" ;");
+    let _ = writeln!(
+        dsp,
+        "    doap:license <http://spdx.org/licenses/GPL-3.0-or-later.html> ;"
+    );
+    let _ = writeln!(dsp, "    doap:maintainer [");
+    let _ = writeln!(dsp, "        foaf:name \"{PLUGIN_BRAND}\" ;");
+    let _ = writeln!(dsp, "        foaf:homepage <{PLUGIN_HOMEPAGE}> ;");
+    let _ = writeln!(dsp, "    ] ;");
+    let _ = writeln!(dsp, "    lv2:microVersion 0 ;");
+    let _ = writeln!(dsp, "    lv2:minorVersion 2 .");
+    let _ = writeln!(dsp);
+
+    let _ = writeln!(dsp, "<{PLUGIN_MONO_GROUP_URI}>");
+    let _ = writeln!(dsp, "    a pg:Group , pg:MonoGroup ;");
+    let _ = writeln!(dsp, "    lv2:name \"Mono\" ;");
+    let _ = writeln!(dsp, "    lv2:symbol \"dpf_mono\" .");
+
+    let ui_ttl = if include_ui {
+        let mut ui = String::with_capacity(512);
+        let _ = writeln!(ui, "@prefix lv2:   <http://lv2plug.in/ns/lv2core#> .");
+        let _ = writeln!(ui, "@prefix opts:  <http://lv2plug.in/ns/ext/options#> .");
+        let _ = writeln!(
+            ui,
+            "@prefix param: <http://lv2plug.in/ns/ext/parameters#> ."
+        );
+        let _ = writeln!(ui, "@prefix ui:    <http://lv2plug.in/ns/extensions/ui#> .");
+        let _ = writeln!(ui, "@prefix urid:  <http://lv2plug.in/ns/ext/urid#> .");
+        let _ = writeln!(ui);
+        let _ = writeln!(ui, "<{PLUGIN_UI_URI}>");
+        let _ = writeln!(
+            ui,
+            "    lv2:extensionData ui:idleInterface , ui:showInterface ;"
+        );
+        let _ = writeln!(
+            ui,
+            "    lv2:optionalFeature ui:noUserResize , ui:parent , ui:resize , ui:touch , opts:options , urid:map ;"
+        );
+        let _ = writeln!(
+            ui,
+            "    opts:supportedOption param:sampleRate , ui:scaleFactor ."
+        );
+        Some(ui)
+    } else {
+        None
+    };
+
+    (manifest, dsp, ui_ttl)
+}
+
+fn format_ttl_float(v: f32) -> String {
+    let s = format!("{v:.6}");
+    let trimmed = s.trim_end_matches('0');
+    if trimmed.ends_with('.') {
+        format!("{trimmed}0")
+    } else {
+        trimmed.to_owned()
+    }
+}
+
+fn macos_au_component_info_plist() -> String {
+    format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+  <dict>
+    <key>CFBundleExecutable</key>
+    <string>{PLUGIN_NAME}</string>
+    <key>CFBundleIconFile</key>
+    <string></string>
+    <key>CFBundleIdentifier</key>
+    <string>{PLUGIN_CLAP_ID}</string>
+    <key>CFBundleName</key>
+    <string>{PLUGIN_NAME}</string>
+    <key>CFBundleDisplayName</key>
+    <string>{PLUGIN_NAME}</string>
+    <key>CFBundlePackageType</key>
+    <string>BNDL</string>
+    <key>CFBundleSignature</key>
+    <string>????</string>
+    <key>CFBundleShortVersionString</key>
+    <string>{PLUGIN_RELEASE_VERSION}</string>
+    <key>CFBundleVersion</key>
+    <string>{PLUGIN_RELEASE_VERSION}</string>
+    <key>NSHumanReadableCopyright</key>
+    <string>http://spdx.org/licenses/GPL-3.0-or-later.html</string>
+    <key>NSHighResolutionCapable</key>
+    <true/>
+    <key>AudioComponents</key>
+    <array>
+      <dict>
+        <key>name</key>
+        <string>{PLUGIN_BRAND}: {PLUGIN_NAME}</string>
+        <key>description</key>
+        <string>{PLUGIN_DESCRIPTION}</string>
+        <key>factoryFunction</key>
+        <string>PluginAUFactory</string>
+        <key>type</key>
+        <string>aufx</string>
+        <key>subtype</key>
+        <string>aida</string>
+        <key>manufacturer</key>
+        <string>Aida</string>
+        <key>version</key>
+        <integer>{PLUGIN_AU_VERSION_INT}</integer>
+        <key>sandboxSafe</key>
+        <true/>
+        <key>resourceUsage</key>
+        <dict>
+          <key>network.client</key>
+          <true/>
+          <key>temporary-exception.files.all.read-write</key>
+          <true/>
+        </dict>
+      </dict>
+    </array>
+  </dict>
+</plist>
+"#
+    )
 }
 
 /// Writes canonical `Info.plist` (with `NSMicrophoneUsageDescription`) and `Entitlements.plist`
@@ -171,5 +821,53 @@ mod tests {
         let ent = macos_standalone_entitlements_plist();
         assert!(ent.contains("<key>com.apple.security.device.audio-input</key>"));
         assert!(ent.contains("<true/>"));
+    }
+
+    #[test]
+    fn macos_au_component_plist_matches_dpf_identifiers() {
+        let plist = macos_au_component_info_plist();
+        assert!(plist.contains("<string>PluginAUFactory</string>"));
+        assert!(plist.contains("<string>aufx</string>"));
+        assert!(plist.contains("<string>aida</string>"));
+        assert!(plist.contains("<string>Aida</string>"));
+        assert!(plist.contains("<integer>66048</integer>"));
+        assert!(plist.contains("<key>sandboxSafe</key>"));
+        assert!(plist.contains("<string>AIDA DSP: AIDA-X</string>"));
+    }
+
+    #[test]
+    fn lv2_ttls_declare_all_28_ports_and_dpf_uris() {
+        let (manifest, dsp, ui) =
+            generate_lv2_ttls("AIDA-X_dsp.so", Some(("AIDA-X_ui.so", "ui:X11UI")));
+        assert!(manifest.contains("<http://aidadsp.cc/plugins/aidadsp-bundle/rt-neural-loader>"));
+        assert!(manifest.contains("lv2:binary <AIDA-X_dsp.so>"));
+        assert!(manifest.contains("a ui:X11UI"));
+        assert!(dsp.contains("a lv2:SimulatorPlugin , lv2:Plugin"));
+        assert!(dsp.contains("lv2:symbol \"lv2_enabled\""));
+        assert!(dsp.contains("lv2:index 27 ;"));
+        assert!(dsp.contains("lv2:symbol \"MeterOut\""));
+        assert!(ui.expect("ui ttl").contains("ui:idleInterface"));
+    }
+
+    #[test]
+    fn parsed_cargo_build_opts_detects_target_profile_and_features() {
+        let args = vec![
+            "--release".to_owned(),
+            "--target".to_owned(),
+            "x86_64-apple-darwin".to_owned(),
+            "--no-default-features".to_owned(),
+            "--features".to_owned(),
+            "lv2,au".to_owned(),
+        ];
+        let opts = ParsedCargoBuildOpts::parse(&args);
+        assert_eq!(opts.profile_dir, "release");
+        assert_eq!(opts.target_triple.as_deref(), Some("x86_64-apple-darwin"));
+        assert!(opts.lv2_enabled);
+        assert!(opts.au_enabled);
+        assert!(!opts.ui_enabled);
+        assert_eq!(
+            BundleTargetOs::from_target_triple(opts.target_triple.as_deref()),
+            BundleTargetOs::MacOs
+        );
     }
 }

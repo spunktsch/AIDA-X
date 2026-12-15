@@ -105,7 +105,7 @@ jobs:
         if: matrix.target == ''
         run: cargo test --workspace --locked
 
-      - name: Bundle standalone + plugin (Standalone + CLAP + VST3)
+      - name: Bundle standalone + plugin (Standalone + CLAP + VST3 + LV2 + AU)
         shell: bash
         run: |
           if [[ -n "${{ matrix.target }}" ]]; then
@@ -115,7 +115,7 @@ jobs:
           fi
           ls -la target/bundled
 
-      - name: Smoke-test bundled standalone binary
+      - name: Smoke-test bundled standalone binary & macOS AUv2 (auval)
         if: matrix.target == ''
         shell: bash
         run: |
@@ -124,6 +124,11 @@ jobs:
             ./target/bundled/AIDA-X.exe --version
           elif [[ "$RUNNER_OS" == "macOS" ]]; then
             ./target/bundled/AIDA-X.app/Contents/MacOS/AIDA-X --version
+            mkdir -p "$HOME/Library/Audio/Plug-Ins/Components"
+            rm -rf "$HOME/Library/Audio/Plug-Ins/Components/AIDA-X.component"
+            cp -R ./target/bundled/AIDA-X.component "$HOME/Library/Audio/Plug-Ins/Components/AIDA-X.component"
+            killall -9 AudioComponentRegistrar >/dev/null 2>&1 || true
+            auval -v aufx aida Aida
           else
             ./target/bundled/AIDA-X --version
           fi
@@ -135,18 +140,20 @@ jobs:
           archive="AIDA-X-${{ matrix.name }}.zip"
           mkdir -p dist
           cd target/bundled
+          extra_bundles=()
           if [[ "${{ matrix.target }}" == *windows* || "$RUNNER_OS" == "Windows" ]]; then
             standalone_item="AIDA-X.exe"
           elif [[ "$RUNNER_OS" == "macOS" ]]; then
             standalone_item="AIDA-X.app"
+            extra_bundles+=("AIDA-X.component")
           else
             standalone_item="AIDA-X"
           fi
           if [[ "$RUNNER_OS" == "Windows" ]]; then
-            7z a -tzip "../../dist/$archive" "$standalone_item" AIDA-X.clap AIDA-X.vst3
+            7z a -tzip "../../dist/$archive" "$standalone_item" AIDA-X.clap AIDA-X.vst3 AIDA-X.lv2 "${extra_bundles[@]}"
           else
             # -y keeps symlinks inside macOS bundles as symlinks.
-            zip -r -y "../../dist/$archive" "$standalone_item" AIDA-X.clap AIDA-X.vst3
+            zip -r -y "../../dist/$archive" "$standalone_item" AIDA-X.clap AIDA-X.vst3 AIDA-X.lv2 "${extra_bundles[@]}"
           fi
           cd ../../dist
           if command -v sha256sum >/dev/null 2>&1; then
@@ -164,8 +171,8 @@ jobs:
             dist/AIDA-X-${{ matrix.name }}.zip.sha256
           if-no-files-found: error
 
-  # clap-validator + pluginval on the bundles built above. Blocking since the first green
-  # run (42413331345) verified the pinned validator URLs in scripts/validate-plugin.*.
+  # clap-validator + pluginval + LV2 validation on the bundles built above. Blocking since the
+  # first green run (42413331345) verified the pinned validator URLs in scripts/validate-plugin.*.
   validate:
     name: validate (${{ matrix.name }})
     needs: build
@@ -192,9 +199,10 @@ jobs:
           (cd dist && sha256sum -c "AIDA-X-${{ matrix.name }}.zip.sha256")
           mkdir -p target/bundled
           unzip -q -o "dist/AIDA-X-${{ matrix.name }}.zip" -d target/bundled
-          # pluginval needs an X display + Vulkan (Lavapipe) to open the wgpu VST3 editor.
+          # pluginval needs an X display + Vulkan (Lavapipe); sord_validate + lv2info/lv2bench validate LV2.
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libvulkan1 mesa-vulkan-drivers xvfb
+          sudo apt-get install -y --no-install-recommends \
+            libvulkan1 lilv-utils lv2-dev mesa-vulkan-drivers sordi xvfb
           xvfb-run -a bash scripts/validate-plugin.sh --skip-bundle
 
       - name: Validate (Windows)

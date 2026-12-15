@@ -55,11 +55,15 @@ png = "0.17"
 tempfile = "3"
 
 [features]
-default = ["clap", "vst3", "ui", "standalone"]
+default = ["clap", "vst3", "au", "lv2", "ui", "standalone"]
 # Export the CLAP entry point (`clap_entry`).
 clap = []
 # Export the VST3 entry point (`GetPluginFactory`).
 vst3 = ["nih_plug/vst3"]
+# Export the Apple Audio Unit v2 entry point (`PluginAUFactory`) & `.component` bundle (`TICKET-009`).
+au = []
+# Export the LV2 DSP & UI entry points (`lv2_descriptor`, `lv2ui_descriptor`) & `.lv2` bundle (`TICKET-009`).
+lv2 = []
 # Enable GPU-accelerated Comp 3 `egui` + `wgpu` embedded plugin editor (`TICKET-008`).
 ui = [
     "aidadx_ui/gpu",

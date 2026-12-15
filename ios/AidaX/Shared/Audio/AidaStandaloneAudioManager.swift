@@ -102,7 +102,7 @@ public final class AidaStandaloneAudioManager: ObservableObject {
     private func instantiateInProcessAudioUnit() {
         AVAudioUnit.instantiate(
             with: AidaAudioUnit.componentDescription,
-            options: .loadInProcess
+            options: []
         ) { [weak self] avUnit, error in
             Task { @MainActor in
                 guard let self else { return }

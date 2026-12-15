@@ -53,6 +53,9 @@ BUNDLE_DIR="$REPO_ROOT/target/bundled"
 TOOLS_DIR="$REPO_ROOT/target/tools"
 CLAP_BUNDLE="$BUNDLE_DIR/AIDA-X.clap"
 VST3_BUNDLE="$BUNDLE_DIR/AIDA-X.vst3"
+LV2_BUNDLE="$BUNDLE_DIR/AIDA-X.lv2"
+AU_BUNDLE="$BUNDLE_DIR/AIDA-X.component"
+LV2_PLUGIN_URI="http://aidadsp.cc/plugins/aidadsp-bundle/rt-neural-loader"
 
 case "$(uname -s)" in
     Linux*)
@@ -126,6 +129,7 @@ if [[ "$SKIP_BUNDLE" -eq 0 ]]; then
 fi
 [[ -e "$CLAP_BUNDLE" ]] || { echo "Missing $CLAP_BUNDLE" >&2; exit 1; }
 [[ -e "$VST3_BUNDLE" ]] || { echo "Missing $VST3_BUNDLE" >&2; exit 1; }
+[[ -d "$LV2_BUNDLE" ]]  || { echo "Missing $LV2_BUNDLE" >&2; exit 1; }
 
 CLAP_VALIDATOR="$(get_tool clap-validator "$CLAP_VALIDATOR_VERSION" \
     "$CLAP_VALIDATOR_BASE_URL/$CLAP_VALIDATOR_ASSET" "$CLAP_VALIDATOR_SHA256" "$CLAP_VALIDATOR_EXE")"
@@ -141,6 +145,40 @@ echo "==> pluginval (strictness $STRICTNESS)"
 echo "    $PLUGINVAL --strictness-level $STRICTNESS --validate $VST3_BUNDLE"
 "$PLUGINVAL" --strictness-level "$STRICTNESS" --validate "$VST3_BUNDLE" \
     || { echo "pluginval failed (exit $?)" >&2; failed=1; }
+
+if command -v sord_validate >/dev/null 2>&1; then
+    echo "==> sord_validate (LV2 RDF/OWL manifest)"
+    mapfile -t LV2_SPEC_TTLS < <(find /usr/lib/lv2 /usr/share/lv2 -name '*.ttl' 2>/dev/null || true)
+    if [[ "${#LV2_SPEC_TTLS[@]}" -gt 0 ]]; then
+        sord_validate "${LV2_SPEC_TTLS[@]}" "$LV2_BUNDLE"/*.ttl \
+            || { echo "sord_validate failed (exit $?)" >&2; failed=1; }
+    fi
+fi
+
+if command -v lv2info >/dev/null 2>&1 && command -v lv2bench >/dev/null 2>&1; then
+    echo "==> lv2info + lv2bench ($LV2_PLUGIN_URI)"
+    LV2_STAGE="$REPO_ROOT/target/lv2_validate_path"
+    rm -rf "$LV2_STAGE"
+    mkdir -p "$LV2_STAGE"
+    ln -s "$LV2_BUNDLE" "$LV2_STAGE/AIDA-X.lv2"
+    LV2_PATH="$LV2_STAGE" lv2info "$LV2_PLUGIN_URI" >/dev/null \
+        || { echo "lv2info failed (exit $?)" >&2; failed=1; }
+    LV2_PATH="$LV2_STAGE" lv2bench -b 256 -n 4096 "$LV2_PLUGIN_URI" \
+        || { echo "lv2bench failed (exit $?)" >&2; failed=1; }
+fi
+
+if [[ "$(uname -s)" == Darwin* ]]; then
+    [[ -d "$AU_BUNDLE" ]] || { echo "Missing $AU_BUNDLE on macOS" >&2; exit 1; }
+    if command -v auval >/dev/null 2>&1; then
+        echo "==> auval -v aufx aida Aida"
+        USER_AU_DIR="$HOME/Library/Audio/Plug-Ins/Components"
+        mkdir -p "$USER_AU_DIR"
+        rm -rf "$USER_AU_DIR/AIDA-X.component"
+        cp -R "$AU_BUNDLE" "$USER_AU_DIR/AIDA-X.component"
+        killall -9 AudioComponentRegistrar >/dev/null 2>&1 || true
+        auval -v aufx aida Aida || { echo "auval failed (exit $?)" >&2; failed=1; }
+    fi
+fi
 
 if [[ "$failed" -ne 0 ]]; then
     echo "Validation failed" >&2
