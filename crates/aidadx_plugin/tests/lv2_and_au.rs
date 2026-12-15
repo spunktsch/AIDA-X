@@ -266,7 +266,11 @@ unsafe extern "C" fn mock_absolute_path(
     let tracker = &mut *handle.cast::<MockMapPathTracker>();
     let ab = CStr::from_ptr(abstract_ptr).to_string_lossy();
     let resolved = if let Some(rel) = ab.strip_prefix("state://") {
-        format!("{}/{}", tracker.prefix.trim_end_matches(['/', '\\']), rel)
+        // Join with the platform separator, like a real host's LV2_State_Map_Path would.
+        std::path::Path::new(tracker.prefix.trim_end_matches(['/', '\\']))
+            .join(rel)
+            .to_string_lossy()
+            .into_owned()
     } else {
         ab.into_owned()
     };
