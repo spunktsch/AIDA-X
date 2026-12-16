@@ -12,18 +12,24 @@
 
 name: rust
 
+# push only for main + release tags: feature branches are covered by their pull_request run.
+# Running both doubled every macOS job (Free plan: max 5 concurrent macOS jobs), so jobs
+# queued until GitHub gave up ("job was not acquired by Runner"). Branches without a PR can be
+# built manually via workflow_dispatch.
 on:
   push:
-    branches: ["**"]
+    branches: [main]
     tags: ["v*"]
   pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  # Superseded runs free their (macOS) runners; release tag runs are never cancelled.
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
 
 env:
   CARGO_TERM_COLOR: always
