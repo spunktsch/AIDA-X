@@ -9,6 +9,7 @@ use std::path::Path;
 use std::ptr;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Once};
+#[cfg(all(unix, not(target_os = "macos")))]
 use std::time::Duration;
 
 use aidadx_core::pipeline::{ParameterIndex, PARAMETERS};
@@ -209,6 +210,10 @@ fn clap_gui_extension_reports_1280x720_supports_platform_api_and_opens_cleanly()
         assert!((gui.get_size.unwrap())(plugin, &mut width, &mut height));
         assert_eq!((width, height), (1280, 720));
 
+        // CLAP: on macOS (Cocoa) the OS handles HiDPI and nih-plug's wrapper rejects `set_scale`.
+        #[cfg(target_os = "macos")]
+        assert!(!(gui.set_scale.unwrap())(plugin, 1.5));
+        #[cfg(not(target_os = "macos"))]
         assert!((gui.set_scale.unwrap())(plugin, 1.5));
 
         // On Linux when an X11 DISPLAY is running (e.g. Xvfb or desktop X11), also test full

@@ -45,6 +45,8 @@ fn os_query_microphone_permission() -> MicrophonePermissionState {
     type CfAllocatorRef = *const c_void;
     const K_CF_STRING_ENCODING_UTF8: u32 = 0x0800_0100;
 
+    // `au.rs` declares the same Objective-C runtime symbols with typed `Class`/`Sel` aliases.
+    #[allow(clashing_extern_declarations)]
     extern "C" {
         fn CFStringCreateWithCString(
             alloc: CfAllocatorRef,

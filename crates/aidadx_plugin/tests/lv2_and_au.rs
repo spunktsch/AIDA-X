@@ -2,6 +2,8 @@
 //! C11/C++17 embedded wrapper `src/aidadx-lv2-plugin.h`) and Apple Audio Unit v2
 //! (`PluginAUFactory`, `AudioComponentPlugInInterface`, `ClassInfo`, `Info.plist`) tests
 //! (`TICKET-009`).
+// The `ClassInfo` pointer round-trip is exercised on non-macOS only (macOS uses real CF plists).
+#![cfg_attr(target_os = "macos", allow(unused_imports))]
 
 use std::collections::HashMap;
 use std::ffi::{c_char, c_int, c_void, CStr, CString};
