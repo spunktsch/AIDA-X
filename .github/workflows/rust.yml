@@ -72,12 +72,13 @@ jobs:
           - name: macos-arm64
             os: macos-15
             target: ""
-          # Cross-compiled on the arm64 runner. No universal binary yet: the xtask wrapper
-          # (xtask/src/main.rs) only implements `bundle`, not nih_plug_xtask's
-          # `bundle-universal`. Tests are not run for this target.
+          # Native on the Intel pool: GitHub's macOS arm64 pool is frequently capacity-constrained
+          # ("job was not acquired by Runner"), and the separate x86_64 pool keeps this target building.
+          # Native also means cargo test + auval run on x86_64. No universal binary yet: the xtask
+          # wrapper (xtask/src/main.rs) only implements `bundle`, not `bundle-universal`.
           - name: macos-x64
-            os: macos-15
-            target: x86_64-apple-darwin
+            os: macos-15-intel
+            target: ""
     steps:
       - uses: actions/checkout@v4
       - name: Fetch RTNeural submodule
@@ -176,6 +177,10 @@ jobs:
   validate:
     name: validate (${{ matrix.name }})
     needs: build
+    # `needs: build` waits for the whole matrix, but only the linux-x64/windows-x64 artifacts are used.
+    # Run even if a macOS leg failed or was cancelled (runner capacity); a missing Linux/Windows
+    # artifact still fails this job in download-artifact. Skipped only when the run itself is cancelled.
+    if: ${{ !cancelled() }}
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
