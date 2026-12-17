@@ -1,10 +1,10 @@
 ---
 id: TICKET-013
-status: active
+status: review
 assignee:
 priority: high
 created: 2026-11-01
-updated: 2026-11-07
+updated: 2026-12-17
 ---
 
 # Set up CI/CD GitHub Actions with multi-platform build matrix
@@ -88,7 +88,7 @@ unverified (non-blocking); pluginval on Linux may need more X/audio libs than xv
 - [x] Code implemented
 - [ ] Tests written
 - [x] Self-review passed
-- [ ] PR created
+- [x] PR created (PR #1: integration/rust-core -> main, open)
 - [ ] Merged
 
 ## Review 2026-11-07
@@ -97,3 +97,32 @@ The C++ `build.yml` is broken independently of this branch (no C++ inputs change
 
 ## CI result 2026-11-07 (second run)
 Run 42413331345 on 6b3eeea: all jobs green — clippy, build on linux-x64, linux-arm64, windows-x64, macos-arm64 (macos-15), macos-x64 (cross-compiled from arm64, C++ shim included), validate on linux-x64/windows-x64. Validate job made blocking. Artifact upload with SHA256 now verified by a real run (release job only runs on tags, still untested). Remaining warning: Node.js 20 deprecation for `actions/checkout@v4` and `actions/download-artifact@v4` — bump when the newer majors are confirmed.
+
+## CI result 2026-12-17 (action majors bumped)
+Commit befd5c2 (stop duplicate push+PR runs) verified in the field: since then each push only
+triggers one `rust` run per workflow scope (one `build` run is the separate C++ workflow,
+branched off TICKET-026 and out of scope here).
+
+Node 20 deprecations cleared by committing 89a79c3 — confirmed majors via the GitHub API
+(releases/latest):
+- `actions/checkout` v4 -> **v7** (latest v7.0.1)
+- `actions/upload-artifact` v4 -> **v7** (latest v7.0.2)
+- `actions/download-artifact` v4 -> **v8** (latest v8.0.2)
+- Unchanged: `Swatinem/rust-cache@v2` (still the current major, v2.9.3 — no Node 20 warning),
+  `dtolnay/rust-toolchain@stable` (rolling branch, no version pin), no `setup-python` in use.
+
+After the bump, run 50171302590 on 89a79c3: **0 Node.js-20 deprecation annotations on every
+job** (was present on nearly all jobs before). Jobs: clippy, build linux-x64/linux-arm64/
+windows-x64/windows-x64-gnu, validate linux-x64/windows-x64 **green**; build (macos-x64)
+**fails in the auval smoke-test step with exit 255 — same step and same exit code already
+before the bump** (run 49894685231 on befd5c2), i.e. pre-existing auval issue, unrelated to
+the version bumps; build (macos-arm64) and ios **cancelled** by "job was not acquired by
+Runner" macOS-arm64 capacity exhaustion (known, free plan). The release job is skipped on
+pull_request and remains untested (no tag pushed, intentionally).
+
+Validator URLs: still confirmed by green validate jobs on linux-x64 and windows-x64 in this
+run (blocking since 2026-11-07, green again here).
+
+Open rest: macos-x64 auval failure (pre-existing, needs its own investigation), release-job
+untested without a v* tag, build.yml replacement/riscv64/iOS-android-WASM/codesigning/
+standalone/Inno unchanged per acceptance-criteria status above.
