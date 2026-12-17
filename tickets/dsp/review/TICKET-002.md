@@ -1,6 +1,6 @@
 ---
 id: TICKET-002
-status: active
+status: review
 assignee:
 priority: critical
 created: 2026-11-01
@@ -24,7 +24,7 @@ Port the biquad filter cascade from `src/Biquad.h`/`src/Biquad.cpp` to `aidadx_c
 - [x] Code implemented
 - [x] Tests written
 - [x] Self-review passed
-- [ ] PR created
+- [x] PR created (#1: integration/rust-core -> main, 2026-12-17)
 - [ ] Merged
 
 ## Implementation Notes
