@@ -40,7 +40,7 @@ jobs:
     name: clippy
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Fetch RTNeural submodule
         run: git submodule update --init --depth 1 modules/rtneural
       - name: Install ALSA dev headers
@@ -86,7 +86,7 @@ jobs:
             os: macos-15-intel
             target: ""
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Fetch RTNeural submodule
         shell: bash
         run: git submodule update --init --depth 1 modules/rtneural
@@ -170,7 +170,7 @@ jobs:
           fi
           cat "$archive.sha256"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: AIDA-X-${{ matrix.name }}
           path: |
@@ -197,8 +197,8 @@ jobs:
           - name: windows-x64
             os: windows-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
         with:
           name: AIDA-X-${{ matrix.name }}
           path: dist
@@ -230,7 +230,7 @@ jobs:
     name: ios (AUv3 + Standalone)
     runs-on: macos-15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Fetch RTNeural submodule
         run: git submodule update --init --depth 1 modules/rtneural
       - uses: dtolnay/rust-toolchain@stable
@@ -247,7 +247,7 @@ jobs:
           cargo install cargo-lipo --locked || true
       - name: Build universal Rust FFI, AUv3 (.appex) & Standalone (.ipa)
         run: bash scripts/build-ios.sh
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: AIDA-X-ios-arm64
           path: |
@@ -263,7 +263,7 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           pattern: AIDA-X-*
           path: dist
