@@ -172,22 +172,13 @@ impl Biquad {
     /// Process a buffer of samples (output written to separate buffer).
     #[inline]
     pub fn process_buffer(&mut self, input: &[f32], output: &mut [f32]) {
-        let a0 = self.coeffs.a0;
-        let a1 = self.coeffs.a1;
-        let a2 = self.coeffs.a2;
-        let b1 = self.coeffs.b1;
-        let b2 = self.coeffs.b2;
-        let mut z1 = self.z1;
-        let mut z2 = self.z2;
-
-        for i in 0..input.len() {
-            let in_val = input[i] as f64;
-            let out = in_val * a0 + z1;
-            z1 = in_val * a1 + z2 - b1 * out;
-            z2 = in_val * a2 - b2 * out;
-            output[i] = out as f32;
-        }
-
+        let len = input.len().min(output.len());
+        let (z1, z2) = super::simd::process_buffer(
+            &self.coeffs,
+            (self.z1, self.z2),
+            &input[..len],
+            &mut output[..len],
+        );
         self.z1 = z1;
         self.z2 = z2;
     }
@@ -195,24 +186,19 @@ impl Biquad {
     /// Process a buffer of samples in-place.
     #[inline]
     pub fn process_inplace(&mut self, buffer: &mut [f32]) {
-        let a0 = self.coeffs.a0;
-        let a1 = self.coeffs.a1;
-        let a2 = self.coeffs.a2;
-        let b1 = self.coeffs.b1;
-        let b2 = self.coeffs.b2;
-        let mut z1 = self.z1;
-        let mut z2 = self.z2;
-
-        for sample in buffer.iter_mut() {
-            let in_val = *sample as f64;
-            let out = in_val * a0 + z1;
-            z1 = in_val * a1 + z2 - b1 * out;
-            z2 = in_val * a2 - b2 * out;
-            *sample = out as f32;
-        }
-
+        let (z1, z2) = super::simd::capture_inplace(&self.coeffs, (self.z1, self.z2), buffer);
         self.z1 = z1;
         self.z2 = z2;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn coefficients(&self) -> Coefficients {
+        self.coeffs
+    }
+
+    #[cfg(test)]
+    pub(crate) fn state(&self) -> (f64, f64) {
+        (self.z1, self.z2)
     }
 
     fn calc_biquad(&mut self) {
