@@ -107,6 +107,7 @@ pub const K_AUDIO_UNIT_PROPERTY_LAST_RENDER_ERROR: u32 = 22;
 pub const K_AUDIO_UNIT_PROPERTY_SET_RENDER_CALLBACK: u32 = 23;
 pub const K_AUDIO_UNIT_PROPERTY_IN_PLACE_PROCESSING: u32 = 29;
 pub const K_AUDIO_UNIT_PROPERTY_COCOA_UI: u32 = 31;
+pub const K_AUDIO_UNIT_PROPERTY_PARAMETER_STRING_FROM_VALUE: u32 = 33;
 pub const K_AUDIO_UNIT_PROPERTY_PRESENT_PRESET: u32 = 36;
 pub const K_AUDIO_UNIT_PROPERTY_SHOULD_ALLOCATE_BUFFER: u32 = 39;
 pub const K_AUDIO_UNIT_PROPERTY_CLASS_INFO_FROM_DOCUMENT: u32 = 50;
@@ -348,6 +349,15 @@ pub struct AuPreset {
 pub struct AudioUnitCocoaViewInfo {
     pub cocoa_au_view_bundle_location: *const c_void,
     pub cocoa_au_view_class: [*const c_void; 1],
+}
+
+/// `AudioUnitParameterStringFromValue` from `AudioUnitProperties.h`.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct AudioUnitParameterStringFromValue {
+    pub in_param_id: u32,
+    pub in_value: *const f32,
+    pub out_string: *const c_void,
 }
 
 #[repr(C)]
@@ -1025,6 +1035,20 @@ impl AuPluginCore {
                 let _ = elem;
                 Err(K_AUDIO_UNIT_ERR_INVALID_PROPERTY)
             }
+            K_AUDIO_UNIT_PROPERTY_PARAMETER_STRING_FROM_VALUE => {
+                let _ = (scope, elem);
+                #[cfg(target_os = "macos")]
+                {
+                    Ok((
+                        mem::size_of::<AudioUnitParameterStringFromValue>() as u32,
+                        false,
+                    ))
+                }
+                #[cfg(not(target_os = "macos"))]
+                {
+                    Err(K_AUDIO_UNIT_ERR_INVALID_PROPERTY)
+                }
+            }
             K_AUDIO_UNIT_PROPERTY_STREAM_FORMAT => {
                 if elem != 0 {
                     return Err(K_AUDIO_UNIT_ERR_INVALID_ELEMENT);
@@ -1323,6 +1347,46 @@ impl AuPluginCore {
                     return K_AUDIO_PARAM_ERROR;
                 }
                 ptr::write_unaligned(out_data.cast::<*const c_void>(), arr);
+                NO_ERR
+            }
+            #[cfg(target_os = "macos")]
+            K_AUDIO_UNIT_PROPERTY_PARAMETER_STRING_FROM_VALUE => {
+                let mut req =
+                    ptr::read_unaligned(out_data.cast::<AudioUnitParameterStringFromValue>());
+                if (req.in_param_id as usize) >= AU_TOTAL_PARAMETERS {
+                    return K_AUDIO_UNIT_ERR_INVALID_PARAMETER;
+                }
+                let val = if !req.in_value.is_null() {
+                    *req.in_value
+                } else {
+                    match self.get_parameter(req.in_param_id, K_AUDIO_UNIT_SCOPE_GLOBAL, 0) {
+                        Ok(v) => v,
+                        Err(e) => return e,
+                    }
+                };
+                let text = match req.in_param_id {
+                    4 => {
+                        if val >= 0.5 {
+                            "PRE".to_owned()
+                        } else {
+                            "POST".to_owned()
+                        }
+                    }
+                    10 => {
+                        if val >= 0.5 {
+                            "BANDPASS".to_owned()
+                        } else {
+                            "PEAK".to_owned()
+                        }
+                    }
+                    _ => format!("{val:.3}"),
+                };
+                let cf = macos_cf::cf_string_from_str(&text);
+                if cf.is_null() {
+                    return K_AUDIO_PARAM_ERROR;
+                }
+                req.out_string = cf;
+                ptr::write_unaligned(out_data.cast::<AudioUnitParameterStringFromValue>(), req);
                 NO_ERR
             }
             K_AUDIO_UNIT_PROPERTY_STREAM_FORMAT => {
