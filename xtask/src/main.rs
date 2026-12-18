@@ -15,6 +15,7 @@
 //! worktrees under `.claude/worktrees/` of the main checkout), where it would silently build
 //! and bundle the outer project instead. Here the workspace root is this crate's parent.
 
+use std::ffi::OsStr;
 use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -26,8 +27,14 @@ use anyhow::{bail, Context, Result};
 const USAGE: &str = "Usage:
   cargo xtask bundle <package> [cargo build args]
   cargo xtask bundle -p <package1> -p <package2> ... [cargo build args]
+  cargo xtask bundle-universal <package> [cargo build args]
+  cargo xtask bundle-universal -p <package1> -p <package2> ... [cargo build args]
 
-Example: cargo xtask bundle aidadx_plugin --release";
+Examples:
+  cargo xtask bundle aidadx_plugin --release
+  cargo xtask bundle-universal aidadx_plugin --release";
+
+const UNIVERSAL_MACOS_TARGETS: [&str; 2] = ["x86_64-apple-darwin", "aarch64-apple-darwin"];
 
 const PLUGIN_NAME: &str = "AIDA-X";
 const PLUGIN_BRAND: &str = "AIDA DSP";
@@ -206,22 +213,30 @@ fn main() -> Result<()> {
     let target_dir = metadata.target_directory.as_std_path();
 
     let mut args = std::env::args().skip(1);
+    let runner = ProcessRunner;
     match args.next().as_deref() {
         Some("bundle") => {
             let (packages, other_args) = split_bundle_args(args)?;
             let build_opts = ParsedCargoBuildOpts::parse(&other_args);
             let target_os = BundleTargetOs::from_target_triple(build_opts.target_triple.as_deref());
+            let normalized_args = normalize_profile_args(&other_args);
 
             nih_plug_xtask::build(&packages, &other_args)?;
             for package in &packages {
-                nih_plug_xtask::bundle(target_dir, package, &other_args, false)?;
+                nih_plug_xtask::bundle(target_dir, package, &normalized_args, false)?;
                 if package == "aidadx_plugin" {
                     let bundled_dir = target_dir.join("bundled");
                     let cdylib = build_opts.cdylib_path(target_dir, "aidadx_plugin");
 
                     if build_opts.lv2_enabled && cdylib.is_file() {
                         let lv2_bundle = bundled_dir.join("AIDA-X.lv2");
-                        bundle_lv2_plugin(&cdylib, &lv2_bundle, target_os, build_opts.ui_enabled)?;
+                        bundle_lv2_plugin(
+                            &[cdylib.as_path()],
+                            &lv2_bundle,
+                            target_os,
+                            build_opts.ui_enabled,
+                            &runner,
+                        )?;
                         println!("Created a LV2 bundle at '{}'", lv2_bundle.display());
                     }
 
@@ -230,8 +245,63 @@ fn main() -> Result<()> {
                         && cdylib.is_file()
                     {
                         let au_bundle = bundled_dir.join("AIDA-X.component");
-                        bundle_macos_au_component(&cdylib, &au_bundle)?;
+                        bundle_macos_au_component(&[cdylib.as_path()], &au_bundle, &runner)?;
                         println!("Created an AUv2 bundle at '{}'", au_bundle.display());
+                    }
+
+                    let app_bundle = bundled_dir.join("AIDA-X.app");
+                    if app_bundle.is_dir() {
+                        patch_macos_standalone_app_bundle(&app_bundle)?;
+                    }
+                }
+            }
+            Ok(())
+        }
+        Some("bundle-universal") => {
+            let (packages, other_args) = split_bundle_args(args)?;
+            reject_target_arg(&other_args)?;
+            let build_opts = ParsedCargoBuildOpts::parse(&other_args);
+            let normalized_args = normalize_profile_args(&other_args);
+
+            for triple in UNIVERSAL_MACOS_TARGETS {
+                let mut target_args = other_args.clone();
+                target_args.push(format!("--target={triple}"));
+                nih_plug_xtask::build(&packages, &target_args)?;
+            }
+
+            for package in &packages {
+                nih_plug_xtask::bundle(target_dir, package, &normalized_args, true)?;
+                if package == "aidadx_plugin" {
+                    let bundled_dir = target_dir.join("bundled");
+                    if build_opts.lv2_enabled || build_opts.au_enabled {
+                        let cdylib_bufs =
+                            resolve_universal_cdylibs(target_dir, &build_opts, "aidadx_plugin")?;
+                        let cdylibs: Vec<&Path> =
+                            cdylib_bufs.iter().map(PathBuf::as_path).collect();
+
+                        if build_opts.lv2_enabled {
+                            let lv2_bundle = bundled_dir.join("AIDA-X.lv2");
+                            bundle_lv2_plugin(
+                                &cdylibs,
+                                &lv2_bundle,
+                                BundleTargetOs::MacOs,
+                                build_opts.ui_enabled,
+                                &runner,
+                            )?;
+                            println!(
+                                "Created a universal LV2 bundle at '{}'",
+                                lv2_bundle.display()
+                            );
+                        }
+
+                        if build_opts.au_enabled {
+                            let au_bundle = bundled_dir.join("AIDA-X.component");
+                            bundle_macos_au_component(&cdylibs, &au_bundle, &runner)?;
+                            println!(
+                                "Created a universal AUv2 bundle at '{}'",
+                                au_bundle.display()
+                            );
+                        }
                     }
 
                     let app_bundle = bundled_dir.join("AIDA-X.app");
@@ -247,12 +317,126 @@ fn main() -> Result<()> {
     }
 }
 
+trait ToolRunner {
+    fn run(&self, program: &str, args: &[&OsStr]) -> Result<()>;
+}
+
+struct ProcessRunner;
+
+impl ToolRunner for ProcessRunner {
+    fn run(&self, program: &str, args: &[&OsStr]) -> Result<()> {
+        let status = Command::new(program)
+            .args(args)
+            .status()
+            .with_context(|| format!("Failed to spawn '{program}'"))?;
+        if !status.success() {
+            bail!("'{program}' exited with status {status}");
+        }
+        Ok(())
+    }
+}
+
+fn reject_target_arg(args: &[String]) -> Result<()> {
+    for arg in args {
+        if arg == "--target" || arg.starts_with("--target=") {
+            bail!("'cargo xtask bundle-universal' is incompatible with the '{arg}' option.");
+        }
+    }
+    Ok(())
+}
+
+/// Normalizes profile flags for `nih_plug_xtask::bundle`, which does not recognize `-r`
+/// and maps `--profile dev` literally to `target/dev` instead of `target/debug`.
+fn normalize_profile_args(args: &[String]) -> Vec<String> {
+    let mut normalized = Vec::with_capacity(args.len());
+    let mut i = 0;
+    while i < args.len() {
+        let arg = args[i].as_str();
+        if arg == "-r" {
+            normalized.push("--release".to_owned());
+        } else if arg == "--profile" {
+            if args.get(i + 1).map(String::as_str) == Some("dev") {
+                normalized.push("--profile=debug".to_owned());
+                i += 1;
+            } else {
+                normalized.push(args[i].clone());
+            }
+        } else if arg == "--profile=dev" {
+            normalized.push("--profile=debug".to_owned());
+        } else {
+            normalized.push(args[i].clone());
+        }
+        i += 1;
+    }
+    normalized
+}
+
+fn resolve_universal_cdylibs(
+    target_dir: &Path,
+    build_opts: &ParsedCargoBuildOpts,
+    crate_name: &str,
+) -> Result<Vec<PathBuf>> {
+    let mut paths = Vec::with_capacity(UNIVERSAL_MACOS_TARGETS.len());
+    let mut missing = Vec::new();
+    for triple in UNIVERSAL_MACOS_TARGETS {
+        let mut opts = build_opts.clone();
+        opts.target_triple = Some(triple.to_owned());
+        let path = opts.cdylib_path(target_dir, crate_name);
+        if !path.is_file() {
+            missing.push(path.clone());
+        }
+        paths.push(path);
+    }
+    if !missing.is_empty() {
+        let formatted = missing
+            .iter()
+            .map(|p| format!("'{}'", p.display()))
+            .collect::<Vec<_>>()
+            .join(", ");
+        bail!("Missing universal macOS cdylib(s): {formatted}");
+    }
+    Ok(paths)
+}
+
+fn install_binary(inputs: &[&Path], dst: &Path, runner: &impl ToolRunner) -> Result<()> {
+    match inputs {
+        [] => bail!("No input binaries provided for '{}'", dst.display()),
+        [single] => {
+            fs::copy(single, dst).with_context(|| {
+                format!(
+                    "Could not copy '{}' to '{}'",
+                    single.display(),
+                    dst.display()
+                )
+            })?;
+            Ok(())
+        }
+        multiple => {
+            if dst.exists() {
+                fs::remove_file(dst)
+                    .with_context(|| format!("Could not remove existing '{}'", dst.display()))?;
+            }
+            let mut args: Vec<&OsStr> = Vec::with_capacity(multiple.len() + 3);
+            args.push(OsStr::new("-create"));
+            args.push(OsStr::new("-output"));
+            args.push(dst.as_os_str());
+            for input in multiple {
+                args.push(input.as_os_str());
+            }
+            runner
+                .run("lipo", &args)
+                .with_context(|| format!("Could not create universal binary '{}'", dst.display()))
+        }
+    }
+}
+
 /// Bundles `target/bundled/AIDA-X.lv2/` with DSP + UI binaries and DPF-compatible `.ttl` files.
 fn bundle_lv2_plugin(
-    cdylib_path: &Path,
+    cdylib_paths: &[&Path],
     lv2_dir: &Path,
     target_os: BundleTargetOs,
     include_ui: bool,
+    runner: &impl ToolRunner,
 ) -> Result<()> {
     if lv2_dir.exists() {
         fs::remove_dir_all(lv2_dir)
@@ -266,23 +450,11 @@ fn bundle_lv2_plugin(
     let ui_bin_name = format!("AIDA-X_ui.{ext}");
 
     let dsp_dst = lv2_dir.join(&dsp_bin_name);
-    fs::copy(cdylib_path, &dsp_dst).with_context(|| {
-        format!(
-            "Could not copy '{}' to '{}'",
-            cdylib_path.display(),
-            dsp_dst.display()
-        )
-    })?;
+    install_binary(cdylib_paths, &dsp_dst, runner)?;
 
     let ui_opt = if include_ui {
         let ui_dst = lv2_dir.join(&ui_bin_name);
-        fs::copy(cdylib_path, &ui_dst).with_context(|| {
-            format!(
-                "Could not copy '{}' to '{}'",
-                cdylib_path.display(),
-                ui_dst.display()
-            )
-        })?;
+        install_binary(cdylib_paths, &ui_dst, runner)?;
         Some((ui_bin_name.as_str(), target_os.lv2_ui_class()))
     } else {
         None
@@ -296,15 +468,32 @@ fn bundle_lv2_plugin(
     }
 
     if cfg!(target_os = "macos") && target_os == BundleTargetOs::MacOs {
-        let _ = Command::new("codesign")
-            .args(["--force", "--sign", "-"])
-            .arg(&dsp_dst)
-            .status();
+        let dsp_args = [
+            OsStr::new("--force"),
+            OsStr::new("--sign"),
+            OsStr::new("-"),
+            dsp_dst.as_os_str(),
+        ];
+        if let Err(err) = runner.run("codesign", &dsp_args) {
+            eprintln!(
+                "WARNING: Could not ad-hoc sign '{}': {err:#}",
+                dsp_dst.display()
+            );
+        }
         if include_ui {
-            let _ = Command::new("codesign")
-                .args(["--force", "--sign", "-"])
-                .arg(lv2_dir.join(&ui_bin_name))
-                .status();
+            let ui_dst = lv2_dir.join(&ui_bin_name);
+            let ui_args = [
+                OsStr::new("--force"),
+                OsStr::new("--sign"),
+                OsStr::new("-"),
+                ui_dst.as_os_str(),
+            ];
+            if let Err(err) = runner.run("codesign", &ui_args) {
+                eprintln!(
+                    "WARNING: Could not ad-hoc sign '{}': {err:#}",
+                    ui_dst.display()
+                );
+            }
         }
     }
 
@@ -312,7 +501,11 @@ fn bundle_lv2_plugin(
 }
 
 /// Bundles `target/bundled/AIDA-X.component/` (`aufx` / `aida` / `Aida`, `PluginAUFactory`).
-fn bundle_macos_au_component(cdylib_path: &Path, component_dir: &Path) -> Result<()> {
+fn bundle_macos_au_component(
+    cdylib_paths: &[&Path],
+    component_dir: &Path,
+    runner: &impl ToolRunner,
+) -> Result<()> {
     if component_dir.exists() {
         fs::remove_dir_all(component_dir)
             .with_context(|| format!("Could not clean '{}'", component_dir.display()))?;
@@ -329,22 +522,18 @@ fn bundle_macos_au_component(cdylib_path: &Path, component_dir: &Path) -> Result
     fs::write(contents_dir.join("PkgInfo"), b"BNDL????")?;
 
     let bin_dst = macos_dir.join(PLUGIN_NAME);
-    fs::copy(cdylib_path, &bin_dst).with_context(|| {
-        format!(
-            "Could not copy '{}' to '{}'",
-            cdylib_path.display(),
-            bin_dst.display()
-        )
-    })?;
+    install_binary(cdylib_paths, &bin_dst, runner)?;
 
     if cfg!(target_os = "macos") {
-        let status = Command::new("codesign")
-            .args(["--force", "--sign", "-"])
-            .arg(component_dir)
-            .status();
-        if !matches!(status, Ok(s) if s.success()) {
+        let sign_args = [
+            OsStr::new("--force"),
+            OsStr::new("--sign"),
+            OsStr::new("-"),
+            component_dir.as_os_str(),
+        ];
+        if let Err(err) = runner.run("codesign", &sign_args) {
             eprintln!(
-                "WARNING: Could not ad-hoc sign '{}'",
+                "WARNING: Could not ad-hoc sign '{}': {err:#}",
                 component_dir.display()
             );
         }
@@ -869,5 +1058,358 @@ mod tests {
             BundleTargetOs::from_target_triple(opts.target_triple.as_deref()),
             BundleTargetOs::MacOs
         );
+    }
+
+    struct TestDir(PathBuf);
+
+    impl TestDir {
+        fn new(label: &str) -> Self {
+            let dir = std::env::temp_dir()
+                .join(format!("aidadx-xtask-test-{}-{label}", std::process::id()));
+            let _ = fs::remove_dir_all(&dir);
+            fs::create_dir_all(&dir).expect("create test dir");
+            Self(dir)
+        }
+
+        fn path(&self) -> &Path {
+            &self.0
+        }
+    }
+
+    impl Drop for TestDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[derive(Default)]
+    struct MockRunner {
+        calls: std::cell::RefCell<Vec<(String, Vec<String>)>>,
+        fail_program: Option<&'static str>,
+    }
+
+    impl ToolRunner for MockRunner {
+        fn run(&self, program: &str, args: &[&OsStr]) -> Result<()> {
+            let str_args: Vec<String> = args
+                .iter()
+                .map(|a| a.to_string_lossy().into_owned())
+                .collect();
+            self.calls.borrow_mut().push((program.to_owned(), str_args));
+            if self.fail_program == Some(program) {
+                bail!("mock failure for '{program}'");
+            }
+            if program == "lipo" {
+                if let Some(pos) = args.iter().position(|a| *a == OsStr::new("-output")) {
+                    if let Some(dst) = args.get(pos + 1) {
+                        fs::write(Path::new(dst), b"universal-mock")?;
+                    }
+                }
+            }
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn reject_target_arg_blocks_target_flags_and_allows_others() {
+        let ok_args = vec!["--release".to_owned(), "--locked".to_owned()];
+        assert!(reject_target_arg(&ok_args).is_ok());
+
+        let separate = vec![
+            "--release".to_owned(),
+            "--target".to_owned(),
+            "x86_64-apple-darwin".to_owned(),
+        ];
+        let err = reject_target_arg(&separate).unwrap_err().to_string();
+        assert!(err.contains("--target"));
+
+        let inline = vec!["--target=aarch64-apple-darwin".to_owned()];
+        let err = reject_target_arg(&inline).unwrap_err().to_string();
+        assert!(err.contains("--target=aarch64-apple-darwin"));
+    }
+
+    #[test]
+    fn normalize_profile_args_maps_short_release_and_dev_profile() {
+        let args = vec![
+            "-r".to_owned(),
+            "--profile".to_owned(),
+            "dev".to_owned(),
+            "--profile=dev".to_owned(),
+            "--profile".to_owned(),
+            "custom".to_owned(),
+            "--locked".to_owned(),
+        ];
+        assert_eq!(
+            normalize_profile_args(&args),
+            vec![
+                "--release",
+                "--profile=debug",
+                "--profile=debug",
+                "--profile",
+                "custom",
+                "--locked",
+            ]
+        );
+    }
+
+    #[test]
+    fn split_bundle_args_supports_positional_and_package_flags() {
+        let (pkgs, rest) = split_bundle_args(
+            ["aidadx_plugin", "--release", "--locked"]
+                .into_iter()
+                .map(str::to_owned),
+        )
+        .unwrap();
+        assert_eq!(pkgs, vec!["aidadx_plugin"]);
+        assert_eq!(rest, vec!["--release", "--locked"]);
+
+        let (pkgs, rest) = split_bundle_args(
+            ["-p", "aidadx_plugin", "--package", "aidadx_cli", "-r"]
+                .into_iter()
+                .map(str::to_owned),
+        )
+        .unwrap();
+        assert_eq!(pkgs, vec!["aidadx_plugin", "aidadx_cli"]);
+        assert_eq!(rest, vec!["-r"]);
+
+        assert!(split_bundle_args(std::iter::empty()).is_err());
+        assert!(split_bundle_args(["-p"].into_iter().map(str::to_owned)).is_err());
+    }
+
+    #[test]
+    fn resolve_universal_cdylibs_checks_both_darwin_architectures() {
+        let tmp = TestDir::new("resolve-cdylibs");
+        let opts = ParsedCargoBuildOpts::parse(&["--release".to_owned()]);
+        let x64 = tmp
+            .path()
+            .join("x86_64-apple-darwin/release/libaidadx_plugin.dylib");
+        let arm64 = tmp
+            .path()
+            .join("aarch64-apple-darwin/release/libaidadx_plugin.dylib");
+
+        let both_missing = resolve_universal_cdylibs(tmp.path(), &opts, "aidadx_plugin")
+            .unwrap_err()
+            .to_string();
+        assert!(both_missing.contains("x86_64-apple-darwin"));
+        assert!(both_missing.contains("aarch64-apple-darwin"));
+
+        fs::create_dir_all(x64.parent().unwrap()).unwrap();
+        fs::write(&x64, b"x64").unwrap();
+        let one_missing = resolve_universal_cdylibs(tmp.path(), &opts, "aidadx_plugin")
+            .unwrap_err()
+            .to_string();
+        assert!(!one_missing.contains("x86_64-apple-darwin"));
+        assert!(one_missing.contains("aarch64-apple-darwin"));
+
+        fs::create_dir_all(arm64.parent().unwrap()).unwrap();
+        fs::write(&arm64, b"arm64").unwrap();
+        let resolved = resolve_universal_cdylibs(tmp.path(), &opts, "aidadx_plugin").unwrap();
+        assert_eq!(resolved, vec![x64, arm64]);
+    }
+
+    #[test]
+    fn install_binary_removes_existing_dst_before_lipo_and_rejects_empty_inputs() {
+        let tmp = TestDir::new("install-binary");
+        let runner = MockRunner::default();
+        let dst = tmp.path().join("AIDA-X");
+
+        assert!(install_binary(&[], &dst, &runner).is_err());
+
+        let x64 = tmp.path().join("x64.dylib");
+        let arm64 = tmp.path().join("arm64.dylib");
+        fs::write(&x64, b"x64").unwrap();
+        fs::write(&arm64, b"arm64").unwrap();
+        fs::write(&dst, b"stale").unwrap();
+
+        install_binary(&[x64.as_path(), arm64.as_path()], &dst, &runner).unwrap();
+        assert_eq!(fs::read(&dst).unwrap(), b"universal-mock");
+
+        let calls = runner.calls.borrow();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].0, "lipo");
+        assert_eq!(
+            calls[0].1,
+            vec![
+                "-create".to_owned(),
+                "-output".to_owned(),
+                dst.to_string_lossy().into_owned(),
+                x64.to_string_lossy().into_owned(),
+                arm64.to_string_lossy().into_owned(),
+            ]
+        );
+    }
+
+    #[test]
+    fn bundle_lv2_plugin_single_copies_without_lipo_and_dual_uses_lipo() {
+        let tmp = TestDir::new("bundle-lv2");
+        let x64 = tmp.path().join("x64.dylib");
+        let arm64 = tmp.path().join("arm64.dylib");
+        fs::write(&x64, b"x64-bin").unwrap();
+        fs::write(&arm64, b"arm64-bin").unwrap();
+
+        let lv2_dir = tmp.path().join("AIDA-X.lv2");
+        fs::create_dir_all(&lv2_dir).unwrap();
+        fs::write(lv2_dir.join("stale.txt"), b"remove-me").unwrap();
+
+        // Single input: copies directly without invoking lipo
+        let single_runner = MockRunner::default();
+        bundle_lv2_plugin(
+            &[x64.as_path()],
+            &lv2_dir,
+            BundleTargetOs::MacOs,
+            true,
+            &single_runner,
+        )
+        .unwrap();
+        assert!(!lv2_dir.join("stale.txt").exists());
+        assert_eq!(
+            fs::read(lv2_dir.join("AIDA-X_dsp.dylib")).unwrap(),
+            b"x64-bin"
+        );
+        assert_eq!(
+            fs::read(lv2_dir.join("AIDA-X_ui.dylib")).unwrap(),
+            b"x64-bin"
+        );
+        assert!(lv2_dir.join("manifest.ttl").is_file());
+        assert!(lv2_dir.join("AIDA-X_dsp.ttl").is_file());
+        assert!(lv2_dir.join("AIDA-X_ui.ttl").is_file());
+        assert!(single_runner
+            .calls
+            .borrow()
+            .iter()
+            .all(|(prog, _)| prog != "lipo"));
+
+        // Dual input: invokes lipo for both DSP and UI binaries
+        let dual_runner = MockRunner::default();
+        bundle_lv2_plugin(
+            &[x64.as_path(), arm64.as_path()],
+            &lv2_dir,
+            BundleTargetOs::MacOs,
+            true,
+            &dual_runner,
+        )
+        .unwrap();
+        let lipo_calls: Vec<_> = dual_runner
+            .calls
+            .borrow()
+            .iter()
+            .filter(|(prog, _)| prog == "lipo")
+            .cloned()
+            .collect();
+        assert_eq!(lipo_calls.len(), 2);
+        assert_eq!(
+            lipo_calls[0].1,
+            vec![
+                "-create".to_owned(),
+                "-output".to_owned(),
+                lv2_dir
+                    .join("AIDA-X_dsp.dylib")
+                    .to_string_lossy()
+                    .into_owned(),
+                x64.to_string_lossy().into_owned(),
+                arm64.to_string_lossy().into_owned(),
+            ]
+        );
+        assert_eq!(
+            lipo_calls[1].1,
+            vec![
+                "-create".to_owned(),
+                "-output".to_owned(),
+                lv2_dir
+                    .join("AIDA-X_ui.dylib")
+                    .to_string_lossy()
+                    .into_owned(),
+                x64.to_string_lossy().into_owned(),
+                arm64.to_string_lossy().into_owned(),
+            ]
+        );
+
+        // lipo error propagation
+        let fail_runner = MockRunner {
+            fail_program: Some("lipo"),
+            ..MockRunner::default()
+        };
+        let err = bundle_lv2_plugin(
+            &[x64.as_path(), arm64.as_path()],
+            &lv2_dir,
+            BundleTargetOs::MacOs,
+            false,
+            &fail_runner,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("Could not create universal binary"));
+    }
+
+    #[test]
+    fn bundle_macos_au_component_single_copies_and_dual_uses_lipo() {
+        let tmp = TestDir::new("bundle-au");
+        let x64 = tmp.path().join("x64.dylib");
+        let arm64 = tmp.path().join("arm64.dylib");
+        fs::write(&x64, b"x64-bin").unwrap();
+        fs::write(&arm64, b"arm64-bin").unwrap();
+
+        let component_dir = tmp.path().join("AIDA-X.component");
+        fs::create_dir_all(&component_dir).unwrap();
+        fs::write(component_dir.join("stale.txt"), b"remove-me").unwrap();
+
+        let single_runner = MockRunner::default();
+        bundle_macos_au_component(&[x64.as_path()], &component_dir, &single_runner).unwrap();
+        assert!(!component_dir.join("stale.txt").exists());
+        assert!(component_dir.join("Contents/Info.plist").is_file());
+        assert_eq!(
+            fs::read(component_dir.join("Contents/PkgInfo")).unwrap(),
+            b"BNDL????"
+        );
+        assert_eq!(
+            fs::read(component_dir.join("Contents/MacOS/AIDA-X")).unwrap(),
+            b"x64-bin"
+        );
+        assert!(single_runner
+            .calls
+            .borrow()
+            .iter()
+            .all(|(prog, _)| prog != "lipo"));
+
+        let dual_runner = MockRunner::default();
+        bundle_macos_au_component(
+            &[x64.as_path(), arm64.as_path()],
+            &component_dir,
+            &dual_runner,
+        )
+        .unwrap();
+        let lipo_calls: Vec<_> = dual_runner
+            .calls
+            .borrow()
+            .iter()
+            .filter(|(prog, _)| prog == "lipo")
+            .cloned()
+            .collect();
+        assert_eq!(lipo_calls.len(), 1);
+        assert_eq!(
+            lipo_calls[0].1,
+            vec![
+                "-create".to_owned(),
+                "-output".to_owned(),
+                component_dir
+                    .join("Contents/MacOS/AIDA-X")
+                    .to_string_lossy()
+                    .into_owned(),
+                x64.to_string_lossy().into_owned(),
+                arm64.to_string_lossy().into_owned(),
+            ]
+        );
+
+        let fail_runner = MockRunner {
+            fail_program: Some("lipo"),
+            ..MockRunner::default()
+        };
+        let err = bundle_macos_au_component(
+            &[x64.as_path(), arm64.as_path()],
+            &component_dir,
+            &fail_runner,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("Could not create universal binary"));
     }
 }
