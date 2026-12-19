@@ -13,6 +13,7 @@
 
 pub mod au;
 pub mod audio;
+pub mod dpf_state;
 #[cfg(feature = "ui")]
 pub mod editor;
 #[cfg(feature = "ui")]
@@ -222,11 +223,15 @@ impl<F: HostFormat> Plugin for AidaX<F> {
         )))
     }
 
-    /// Accept nih-plug states from earlier Rust builds, which keyed parameters by the bare
-    /// DPF symbol. (DPF's own state blob is not JSON and never reaches this point, see
-    /// TICKET-020 findings.)
+    /// Accept nih-plug states from earlier Rust builds (keyed by bare DPF symbol) as well as
+    /// foreign states imported via [`Self::deserialize_foreign_state`].
     fn filter_state(state: &mut PluginState) {
         parameters::migrate_symbol_keys(&mut state.params, F::PARAM_ID_SCHEME);
+    }
+
+    /// Import VST3/CLAP state blobs saved by the C++/DPF build of AIDA-X.
+    fn deserialize_foreign_state(bytes: &[u8]) -> Option<PluginState> {
+        dpf_state::parse_dpf_state(bytes)
     }
 
     /// `sampleRateChanged()` + `bufferSizeChanged()`. Also called by nih-plug after a
@@ -304,6 +309,7 @@ impl ClapPlugin for AidaXClap {
         ClapFeature::MultiEffects,
         ClapFeature::Mono,
     ];
+    const CLAP_USE_PLAIN_PARAM_RANGES: bool = true;
 }
 
 #[cfg(feature = "vst3")]

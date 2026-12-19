@@ -13,8 +13,8 @@ use std::sync::Once;
 use clap_sys::audio_buffer::clap_audio_buffer;
 use clap_sys::entry::clap_plugin_entry;
 use clap_sys::events::{
-    clap_event_header, clap_event_param_value, clap_input_events, clap_output_events,
-    CLAP_CORE_EVENT_SPACE_ID, CLAP_EVENT_PARAM_VALUE,
+    clap_event_header, clap_event_param_mod, clap_event_param_value, clap_input_events,
+    clap_output_events, CLAP_CORE_EVENT_SPACE_ID, CLAP_EVENT_PARAM_MOD, CLAP_EVENT_PARAM_VALUE,
 };
 use clap_sys::ext::audio_ports_config::{
     clap_plugin_audio_ports_config, CLAP_EXT_AUDIO_PORTS_CONFIG,
@@ -38,8 +38,12 @@ use aidadx_plugin::{AidaEngine, ParamSnapshot, PluginOutputs};
 /// DPF CLAP parameter IDs (= DPF index, see `parameters.rs`).
 const ID_ANTIALIASING: clap_id = 0;
 const ID_PREGAIN: clap_id = 1;
+const ID_EQPOS: clap_id = 4;
+const ID_BFREQ: clap_id = 6;
 const ID_MFREQ: clap_id = 8;
+const ID_MTYPE: clap_id = 10;
 const ID_BYPASS: clap_id = 17;
+const ID_DCBLOCKER: clap_id = 20;
 
 // ---------------------------------------------------------------------------------------
 // Minimal host
@@ -485,14 +489,14 @@ fn antialiasing_off_label_round_trips() {
         "{tiny}"
     );
     assert_eq!(
-        plugin.value_to_text(ID_ANTIALIASING, 1.0).unwrap(),
+        plugin.value_to_text(ID_ANTIALIASING, 100.0).unwrap(),
         "100.0 %"
     );
     assert_eq!(
         plugin
             .text_to_value(ID_ANTIALIASING, "50 %")
-            .map(|v| (v * 1e6).round()),
-        Some(0.5e6)
+            .map(|v| (v * 1e4).round()),
+        Some(50e4)
     );
 }
 
@@ -521,7 +525,7 @@ fn state_round_trip_is_reproducible() {
     let a = Instance::new();
     a.flush(&Events::param(&[
         (ID_PREGAIN, 0.8),
-        (ID_MFREQ, 0.1),
+        (ID_MFREQ, 1200.0),
         (ID_BYPASS, 1.0),
     ]));
     let saved = a.save();
@@ -568,10 +572,9 @@ fn empty_and_garbage_state_is_rejected() {
         ("not json", with_len(b"\xff\xfegarbage", 9)),
         ("json array", with_len(b"[1,2,3]", 7)),
         ("json number", with_len(b"42", 2)),
-        // NOTE: a length prefix far beyond the data (e.g. u64::MAX) makes nih-plug's CLAP
-        // wrapper call `Vec::with_capacity(len)` and abort; that is an upstream issue
-        // (src/wrapper/clap/wrapper.rs `ext_state_load`) and not exercised here.
         ("length beyond data", with_len(b"{}", 64)),
+        ("u64::MAX length prefix", with_len(b"{}", u64::MAX)),
+        ("bogus 60 MiB length prefix", with_len(b"short", 60 * 1024 * 1024)),
     ];
     for (what, data) in &cases {
         assert!(!plugin.load(data, usize::MAX), "{what} accepted");
@@ -760,4 +763,237 @@ fn engine_handles_empty_and_oversized_blocks() {
         assert_finite(&[block], &format!("oversized block, sr {sr} max {max}"));
         engine.process(&mut [], &outputs);
     }
+}
+
+/// Input events: a list of parameter modulation events.
+struct ModEvents(Vec<clap_event_param_mod>);
+
+unsafe extern "C" fn mod_events_size(list: *const clap_input_events) -> u32 {
+    (*((*list).ctx as *const ModEvents)).0.len() as u32
+}
+unsafe extern "C" fn mod_events_get(
+    list: *const clap_input_events,
+    i: u32,
+) -> *const clap_event_header {
+    let events = &*((*list).ctx as *const ModEvents);
+    events
+        .0
+        .get(i as usize)
+        .map_or(ptr::null(), |e| &e.header as *const _)
+}
+
+impl ModEvents {
+    fn param_mod(mods: &[(clap_id, f64)]) -> Self {
+        Self(
+            mods.iter()
+                .map(|&(param_id, amount)| clap_event_param_mod {
+                    header: clap_event_header {
+                        size: std::mem::size_of::<clap_event_param_mod>() as u32,
+                        time: 0,
+                        space_id: CLAP_CORE_EVENT_SPACE_ID,
+                        type_: CLAP_EVENT_PARAM_MOD,
+                        flags: 0,
+                    },
+                    param_id,
+                    cookie: ptr::null_mut(),
+                    note_id: -1,
+                    port_index: -1,
+                    channel: -1,
+                    key: -1,
+                    amount,
+                })
+                .collect(),
+        )
+    }
+
+    fn as_input(&self) -> clap_input_events {
+        clap_input_events {
+            ctx: self as *const Self as *mut c_void,
+            size: Some(mod_events_size),
+            get: Some(mod_events_get),
+        }
+    }
+}
+
+fn build_dpf_clap_blob(state_entries: &[(&str, &str)], param_entries: &[(&str, &str)]) -> Vec<u8> {
+    let mut out = Vec::new();
+    out.extend_from_slice(b"__dpf_state_begin__\0");
+    for (k, v) in state_entries {
+        out.extend_from_slice(k.as_bytes());
+        out.push(0);
+        out.extend_from_slice(v.as_bytes());
+        out.push(0);
+    }
+    out.extend_from_slice(b"__dpf_state_end__\0");
+    out.extend_from_slice(b"__dpf_parameters_begin__\0");
+    for (k, v) in param_entries {
+        out.extend_from_slice(k.as_bytes());
+        out.push(0);
+        out.extend_from_slice(v.as_bytes());
+        out.push(0);
+    }
+    out.extend_from_slice(b"__dpf_parameters_end__\0");
+    out.push(0xfe);
+    out.push(0);
+    out
+}
+
+/// TICKET-023: Unprefixed DPF CLAP blobs (starting with `__dpf_state_begin__\0`, whose first
+/// 8 bytes decode as ~8.39 EB) load cleanly through `ext_state_load` for any read chunk size.
+#[test]
+fn dpf_clap_state_blob_loads_without_length_prefix() {
+    let blob = build_dpf_clap_blob(
+        &[
+            ("cabinet", "/nonexistent/ir.wav"),
+            ("json", "/nonexistent/model.json"),
+        ],
+        &[
+            ("ANTIALIASING", "80.5"),
+            ("PREGAIN", "-4.5"),
+            ("EQPOS", "1"),
+            ("BFREQ", "410"),
+            ("MFREQ", "1500"),
+            ("MTYPE", "1"),
+            ("dpf_bypass", "1"),
+            ("DCBLOCKER", "0"),
+        ],
+    );
+
+    for chunk in [usize::MAX, 7, 1] {
+        let plugin = Instance::new();
+        assert!(plugin.load(&blob, chunk), "DPF CLAP load (chunk {chunk})");
+        assert!((plugin.value(ID_ANTIALIASING) - 80.5).abs() < 1e-3);
+        assert!((plugin.value(ID_PREGAIN) - (-4.5)).abs() < 1e-3);
+        assert!((plugin.value(ID_EQPOS) - 1.0).abs() < 1e-6);
+        assert!((plugin.value(ID_BFREQ) - 410.0).abs() < 1e-2);
+        assert!((plugin.value(ID_MFREQ) - 1500.0).abs() < 1e-1);
+        assert!((plugin.value(ID_MTYPE) - 1.0).abs() < 1e-6);
+        assert!((plugin.value(ID_BYPASS) - 1.0).abs() < 1e-6);
+        assert!((plugin.value(ID_DCBLOCKER) - 0.0).abs() < 1e-6);
+        assert_eq!(plugin.value_to_text(ID_BYPASS, plugin.value(ID_BYPASS)).as_deref(), Some("BYPASSED"));
+        assert_eq!(plugin.value_to_text(ID_EQPOS, plugin.value(ID_EQPOS)).as_deref(), Some("PRE"));
+        assert_eq!(plugin.value_to_text(ID_MTYPE, plugin.value(ID_MTYPE)).as_deref(), Some("BANDPASS"));
+    }
+}
+
+/// TICKET-023: Out-of-range finite floats in DPF CLAP state blobs are clamped to their declared
+/// `[min, max]` parameter ranges instead of escaping through `FloatParam::set_plain_value`.
+#[test]
+fn dpf_clap_state_blob_clamps_out_of_range_floats() {
+    let blob = build_dpf_clap_blob(
+        &[],
+        &[
+            ("PREGAIN", "999"),
+            ("BFREQ", "-100"),
+            ("ANTIALIASING", "1000"),
+        ],
+    );
+
+    let plugin = Instance::new();
+    assert!(plugin.load(&blob, usize::MAX), "out-of-range DPF CLAP blob should load clamped");
+    assert_eq!(plugin.value(ID_PREGAIN), 12.0);
+    assert_eq!(plugin.value(ID_BFREQ), 75.0);
+    assert_eq!(plugin.value(ID_ANTIALIASING), 100.0);
+}
+
+/// TICKET-023: Continuous CLAP params report plain ranges and accept plain values and modulation
+/// deltas (including non-zero minimum ranges such as `BFREQ` 75..600 Hz).
+#[test]
+fn clap_continuous_params_report_plain_ranges_and_mod_deltas() {
+    let plugin = Instance::new();
+
+    let bfreq = plugin.param_info(ID_BFREQ);
+    assert_eq!(bfreq.flags & CLAP_PARAM_IS_STEPPED, 0);
+    assert!((bfreq.min_value - 75.0).abs() < 1e-4, "BFREQ min {}", bfreq.min_value);
+    assert!((bfreq.max_value - 600.0).abs() < 1e-4, "BFREQ max {}", bfreq.max_value);
+    assert!((bfreq.default_value - 305.0).abs() < 1e-3, "BFREQ default {}", bfreq.default_value);
+
+    let pregain = plugin.param_info(ID_PREGAIN);
+    assert!((pregain.min_value - (-12.0)).abs() < 1e-4);
+    assert!((pregain.max_value - 12.0).abs() < 1e-4);
+    assert!((pregain.default_value - 0.0).abs() < 1e-4);
+
+    let aa = plugin.param_info(ID_ANTIALIASING);
+    assert!((aa.min_value - 0.0).abs() < 1e-4);
+    assert!((aa.max_value - 100.0).abs() < 1e-4);
+    assert!((aa.default_value - 66.216).abs() < 1e-2);
+
+    // Stepped bool/enum params keep 0..1 ranges.
+    for id in [ID_EQPOS, ID_MTYPE, ID_BYPASS, ID_DCBLOCKER] {
+        let info = plugin.param_info(id);
+        assert_ne!(info.flags & CLAP_PARAM_IS_STEPPED, 0, "param {id} stepped");
+        assert!((info.min_value - 0.0).abs() < 1e-6);
+        assert!((info.max_value - 1.0).abs() < 1e-6);
+    }
+
+    // Plain CLAP_EVENT_PARAM_VALUE via flush.
+    plugin.flush(&Events::param(&[(ID_BFREQ, 305.0), (ID_PREGAIN, 0.0)]));
+    assert!((plugin.value(ID_BFREQ) - 305.0).abs() < 1e-2);
+    assert!((plugin.value(ID_PREGAIN) - 0.0).abs() < 1e-3);
+
+    // Plain CLAP_EVENT_PARAM_MOD via flush (non-zero min on BFREQ!).
+    let mods = ModEvents::param_mod(&[(ID_BFREQ, 105.0), (ID_PREGAIN, 3.0)]);
+    let out = output_events();
+    let params_ext = unsafe {
+        let p = ((*plugin.plugin).get_extension.unwrap())(plugin.plugin, CLAP_EXT_PARAMS.as_ptr());
+        &*(p as *const clap_plugin_params)
+    };
+    unsafe { (params_ext.flush.unwrap())(plugin.plugin, &mods.as_input(), &out) };
+
+    assert!(
+        (plugin.value(ID_BFREQ) - 410.0).abs() < 1e-1,
+        "BFREQ after +105 Hz mod = {}",
+        plugin.value(ID_BFREQ)
+    );
+    assert!(
+        (plugin.value(ID_PREGAIN) - 3.0).abs() < 1e-2,
+        "PREGAIN after +3 dB mod = {}",
+        plugin.value(ID_PREGAIN)
+    );
+}
+
+/// TICKET-023: An oversized (>64 MiB) unprefixed stream is rejected cleanly without aborting.
+#[test]
+fn oversized_unprefixed_state_is_rejected() {
+    struct ZeroStream {
+        pos: usize,
+        total: usize,
+    }
+    unsafe extern "C" fn read_zero(
+        stream: *const clap_istream,
+        buf: *mut c_void,
+        size: u64,
+    ) -> i64 {
+        let st = &mut *((*stream).ctx as *mut ZeroStream);
+        if st.pos >= st.total {
+            return 0;
+        }
+        let n = (st.total - st.pos).min(size as usize);
+        let dst = std::slice::from_raw_parts_mut(buf as *mut u8, n);
+        let prefix = b"__dpf_state_begin__\0";
+        for (i, byte) in dst.iter_mut().enumerate() {
+            let idx = st.pos + i;
+            *byte = if idx < prefix.len() { prefix[idx] } else { b'a' };
+        }
+        st.pos += n;
+        n as i64
+    }
+
+    let plugin = Instance::new();
+    let before = plugin.save();
+    let mut state = ZeroStream {
+        pos: 0,
+        total: 64 * 1024 * 1024 + 16,
+    };
+    let istream = clap_istream {
+        ctx: &mut state as *mut ZeroStream as *mut c_void,
+        read: Some(read_zero),
+    };
+    let state_ext = unsafe {
+        let p = ((*plugin.plugin).get_extension.unwrap())(plugin.plugin, CLAP_EXT_STATE.as_ptr());
+        &*(p as *const clap_plugin_state)
+    };
+    let ok = unsafe { (state_ext.load.unwrap())(plugin.plugin, &istream) };
+    assert!(!ok, "oversized unprefixed stream must be rejected");
+    assert_eq!(plugin.save(), before);
 }

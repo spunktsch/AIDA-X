@@ -1,0 +1,510 @@
+diff --git a/src/plugin/clap.rs b/src/plugin/clap.rs
+--- a/src/plugin/clap.rs
++++ b/src/plugin/clap.rs
+@@ -20,6 +20,11 @@
+     /// If set, this informs the host about the plugin's capabilities for polyphonic modulation.
+     const CLAP_POLY_MODULATION_CONFIG: Option<PolyModulationConfig> = None;
+ 
++    /// If set to `true`, continuous parameters (those without a step count) expose their plain
++    /// minimum, maximum, default, and automation values to CLAP hosts instead of normalized `[0, 1]`
++    /// values. Stepped parameters keep their `[0, step_count]` integer ranges.
++    const CLAP_USE_PLAIN_PARAM_RANGES: bool = false;
++
+     /// This function can be implemented to define plugin-specific [remote control
+     /// pages](https://github.com/free-audio/clap/blob/main/include/clap/ext/draft/remote-controls.h)
+     /// that the host can use to provide better hardware mapping for a plugin. See the linked
+diff --git a/src/plugin.rs b/src/plugin.rs
+--- a/src/plugin.rs
++++ b/src/plugin.rs
+@@ -178,6 +178,16 @@
+     /// This is an advanced feature that the vast majority of plugins won't need to implement.
+     fn filter_state(state: &mut PluginState) {}
+ 
++    /// Optional hook to import plugin state serialized by a different framework or older version of
++    /// the plugin (for example, migrating from a C++/DPF build). This is called when NIH-plug's
++    /// own JSON state deserialization fails, before any debug assertion is emitted.
++    ///
++    /// Returning `Some(state)` passes the resulting [`PluginState`] through the normal loading
++    /// path, including [`filter_state()`][Self::filter_state()].
++    fn deserialize_foreign_state(bytes: &[u8]) -> Option<PluginState> {
++        None
++    }
++
+     //
+     // The following functions follow the lifetime of the plugin.
+     //
+diff --git a/src/wrapper/clap/context.rs b/src/wrapper/clap/context.rs
+--- a/src/wrapper/clap/context.rs
++++ b/src/wrapper/clap/context.rs
+@@ -6,7 +6,7 @@
+ use std::collections::{HashMap, VecDeque};
+ use std::sync::Arc;
+ 
+-use super::wrapper::{OutputParamEvent, Task, Wrapper};
++use super::wrapper::{normalized_to_clap_value, OutputParamEvent, Task, Wrapper};
+ use crate::event_loop::EventLoop;
+ use crate::prelude::{
+     ClapPlugin, GuiContext, InitContext, ParamPtr, PluginApi, PluginNoteEvent, ProcessContext,
+@@ -174,7 +174,8 @@
+                 // (when the plugin isn't processing audio). The parameter's actual value will only
+                 // be changed when the output event is written to prevent changing parameter values
+                 // in the middle of processing audio.
+-                let clap_plain_value = normalized as f64 * param.step_count().unwrap_or(1) as f64;
++                let clap_plain_value =
++                    normalized_to_clap_value(&param, normalized, P::CLAP_USE_PLAIN_PARAM_RANGES);
+                 let success = self
+                     .wrapper
+                     .queue_parameter_event(OutputParamEvent::SetValue {
+diff --git a/src/wrapper/clap/wrapper.rs b/src/wrapper/clap/wrapper.rs
+--- a/src/wrapper/clap/wrapper.rs
++++ b/src/wrapper/clap/wrapper.rs
+@@ -89,7 +89,7 @@
+ };
+ use crate::util::permit_alloc;
+ use crate::wrapper::clap::context::RemoteControlPages;
+-use crate::wrapper::clap::util::{read_stream, write_stream};
++use crate::wrapper::clap::util::write_stream;
+ use crate::wrapper::state::{self, PluginState};
+ use crate::wrapper::util::buffer_management::{BufferManager, ChannelPointers};
+ use crate::wrapper::util::{
+@@ -832,8 +832,13 @@
+             Some(param_ptr) => {
+                 match update_type {
+                     ClapParamUpdate::PlainValueSet(clap_plain_value) => {
+-                        let normalized_value = clap_plain_value as f32
+-                            / unsafe { param_ptr.step_count() }.unwrap_or(1) as f32;
++                        let normalized_value = unsafe {
++                            clap_value_to_normalized(
++                                param_ptr,
++                                clap_plain_value,
++                                P::CLAP_USE_PLAIN_PARAM_RANGES,
++                            )
++                        };
+ 
+                         if unsafe { param_ptr.set_normalized_value(normalized_value) } {
+                             if let Some(sample_rate) = sample_rate {
+@@ -853,8 +858,13 @@
+                         true
+                     }
+                     ClapParamUpdate::PlainValueMod(clap_plain_delta) => {
+-                        let normalized_delta = clap_plain_delta as f32
+-                            / unsafe { param_ptr.step_count() }.unwrap_or(1) as f32;
++                        let normalized_delta = unsafe {
++                            clap_mod_delta_to_normalized(
++                                param_ptr,
++                                clap_plain_delta,
++                                P::CLAP_USE_PLAIN_PARAM_RANGES,
++                            )
++                        };
+ 
+                         if unsafe { param_ptr.modulate_value(normalized_delta) } {
+                             if let Some(sample_rate) = sample_rate {
+@@ -1428,8 +1438,11 @@
+                     // The modulation offset needs to be normalized to account for modulated
+                     // integer or enum parameters
+                     let param_ptr = self.param_by_hash[&event.param_id];
+-                    let normalized_value =
+-                        event.value as f32 / param_ptr.step_count().unwrap_or(1) as f32;
++                    let normalized_value = clap_value_to_normalized(
++                        &param_ptr,
++                        event.value,
++                        P::CLAP_USE_PLAIN_PARAM_RANGES,
++                    );
+ 
+                     input_events.push_back(NoteEvent::MonoAutomation {
+                         timing,
+@@ -1447,8 +1460,11 @@
+                             // The modulation offset needs to be normalized to account for modulated
+                             // integer or enum parameters
+                             let param_ptr = self.param_by_hash[&event.param_id];
+-                            let normalized_offset =
+-                                event.amount as f32 / param_ptr.step_count().unwrap_or(1) as f32;
++                            let normalized_offset = clap_mod_delta_to_normalized(
++                                &param_ptr,
++                                event.amount,
++                                P::CLAP_USE_PLAIN_PARAM_RANGES,
++                            );
+ 
+                             // The host may also add key and channel information here, but it may
+                             // also pass -1. So not having that information here at all seems like
+@@ -2937,15 +2953,21 @@
+         param_info.cookie = std::ptr::null_mut();
+         strlcpy(&mut param_info.name, param_ptr.name());
+         strlcpy(&mut param_info.module, param_group);
+-        // We don't use the actual minimum and maximum values here because that would not scale
+-        // with skewed integer ranges. Instead, just treat all parameters as `[0, 1]` normalized
+-        // parameters multiplied by the step size.
+-        param_info.min_value = 0.0;
+-        // Stepped parameters are unnormalized float parameters since there's no separate step
+-        // range option
+-        // TODO: This should probably be encapsulated in some way so we don't forget about this in one place
+-        param_info.max_value = step_count.unwrap_or(1) as f64;
+-        param_info.default_value = default_value as f64 * step_count.unwrap_or(1) as f64;
++        if step_count.is_none() && P::CLAP_USE_PLAIN_PARAM_RANGES {
++            param_info.min_value = param_ptr.preview_plain(0.0) as f64;
++            param_info.max_value = param_ptr.preview_plain(1.0) as f64;
++            param_info.default_value = param_ptr.default_plain_value() as f64;
++        } else {
++            // We don't use the actual minimum and maximum values here because that would not scale
++            // with skewed integer ranges. Instead, just treat all parameters as `[0, 1]` normalized
++            // parameters multiplied by the step size.
++            param_info.min_value = 0.0;
++            // Stepped parameters are unnormalized float parameters since there's no separate step
++            // range option
++            // TODO: This should probably be encapsulated in some way so we don't forget about this in one place
++            param_info.max_value = step_count.unwrap_or(1) as f64;
++            param_info.default_value = default_value as f64 * step_count.unwrap_or(1) as f64;
++        }
+ 
+         true
+     }
+@@ -2960,8 +2982,15 @@
+ 
+         match wrapper.param_by_hash.get(&param_id) {
+             Some(param_ptr) => {
+-                *value = param_ptr.modulated_normalized_value() as f64
+-                    * param_ptr.step_count().unwrap_or(1) as f64;
++                *value = match param_ptr.step_count() {
++                    Some(step_count) => {
++                        param_ptr.modulated_normalized_value() as f64 * step_count as f64
++                    }
++                    None if P::CLAP_USE_PLAIN_PARAM_RANGES => {
++                        param_ptr.modulated_plain_value() as f64
++                    }
++                    None => param_ptr.modulated_normalized_value() as f64,
++                };
+ 
+                 true
+             }
+@@ -2987,7 +3016,7 @@
+                     dest,
+                     // CLAP does not have a separate unit, so we'll include the unit here
+                     &param_ptr.normalized_value_to_string(
+-                        value as f32 / param_ptr.step_count().unwrap_or(1) as f32,
++                        clap_value_to_normalized(param_ptr, value, P::CLAP_USE_PLAIN_PARAM_RANGES),
+                         true,
+                     ),
+                 );
+@@ -3015,10 +3044,14 @@
+         match wrapper.param_by_hash.get(&param_id) {
+             Some(param_ptr) => {
+                 let normalized_value = match param_ptr.string_to_normalized_value(display) {
+-                    Some(v) => v as f64,
++                    Some(v) => v,
+                     None => return false,
+                 };
+-                *value = normalized_value * param_ptr.step_count().unwrap_or(1) as f64;
++                *value = normalized_to_clap_value(
++                    param_ptr,
++                    normalized_value,
++                    P::CLAP_USE_PLAIN_PARAM_RANGES,
++                );
+ 
+                 true
+             }
+@@ -3142,36 +3175,128 @@
+         check_null_ptr!(false, plugin, (*plugin).plugin_data, stream);
+         let wrapper = &*((*plugin).plugin_data as *const Self);
+ 
+-        // CLAP does not have a way to tell how much data there is left in a stream, so we've
+-        // prepended the size in front of our JSON state
+-        let mut length_bytes = [0u8; 8];
+-        if !read_stream(&*stream, length_bytes.as_mut_slice()) {
+-            nih_debug_assert_failure!(
+-                "Error or end of stream while reading the state length from the stream."
+-            );
+-            return false;
+-        }
+-        let length = u64::from_le_bytes(length_bytes);
++        const CHUNK_SIZE: usize = 8 * 1024;
++        let stream_ref = &*stream;
+ 
+-        let mut read_buffer: Vec<u8> = Vec::with_capacity(length as usize);
+-        if !read_stream(&*stream, read_buffer.spare_capacity_mut()) {
+-            nih_debug_assert_failure!(
+-                "Error or end of stream while reading the state buffer from the stream."
+-            );
++        // CLAP does not have a way to tell how much data there is left in a stream, so NIH-plug
++        // prepends the payload size in front of its JSON state. Foreign formats (such as DPF)
++        // may omit that prefix and start with magic/marker bytes that decode as a huge u64.
++        let mut prefix = [0u8; 8];
++        let mut prefix_len = 0usize;
++        while prefix_len < prefix.len() {
++            let bytes_read = unsafe_clap_call! {
++                stream_ref=>read(
++                    stream_ref,
++                    prefix.as_mut_ptr().add(prefix_len) as *mut c_void,
++                    (prefix.len() - prefix_len) as u64,
++                )
++            };
++            if bytes_read < 0 {
++                return false;
++            }
++            if bytes_read == 0 {
++                break;
++            }
++            let n = bytes_read as usize;
++            if n > prefix.len() - prefix_len {
++                return false;
++            }
++            prefix_len += n;
++        }
++        if prefix_len < prefix.len() {
+             return false;
+         }
+-        read_buffer.set_len(length as usize);
+ 
+-        match state::deserialize_json(&read_buffer) {
+-            Some(mut state) => {
+-                let success = wrapper.set_state_inner(&mut state);
+-                if success {
+-                    nih_trace!("Loaded state ({} bytes)", read_buffer.len());
++        let length = u64::from_le_bytes(prefix);
++        if length <= state::MAX_STATE_SIZE as u64 {
++            let target_len = length as usize;
++            let mut read_buffer = Vec::new();
++            let mut chunk = [0u8; CHUNK_SIZE];
++            while read_buffer.len() < target_len {
++                let to_read = (target_len - read_buffer.len()).min(chunk.len());
++                let bytes_read = unsafe_clap_call! {
++                    stream_ref=>read(
++                        stream_ref,
++                        chunk.as_mut_ptr() as *mut c_void,
++                        to_read as u64,
++                    )
++                };
++                if bytes_read <= 0 {
++                    return false;
++                }
++                let n = bytes_read as usize;
++                if n > to_read {
++                    return false;
+                 }
++                read_buffer.extend_from_slice(&chunk[..n]);
++            }
+ 
+-                success
++            match state::deserialize_json::<P>(&read_buffer) {
++                Some(mut state) => {
++                    let success = wrapper.set_state_inner(&mut state);
++                    if success {
++                        nih_trace!("Loaded state ({} bytes)", read_buffer.len());
++                    }
++
++                    success
++                }
++                None => false,
++            }
++        } else {
++            // Either a bogus oversized length prefix or an unprefixed foreign state blob.
++            // Stream the remaining bytes (starting with the 8-byte prefix) in bounded chunks
++            // capped at MAX_STATE_SIZE and pass them directly to the foreign-state hook.
++            let mut read_buffer = prefix.to_vec();
++            let mut chunk = [0u8; CHUNK_SIZE];
++            loop {
++                let remaining = state::MAX_STATE_SIZE - read_buffer.len();
++                if remaining == 0 {
++                    let mut probe = [0u8; 1];
++                    let bytes_read = unsafe_clap_call! {
++                        stream_ref=>read(
++                            stream_ref,
++                            probe.as_mut_ptr() as *mut c_void,
++                            1,
++                        )
++                    };
++                    if bytes_read == 0 {
++                        break;
++                    }
++                    return false;
++                }
++
++                let to_read = remaining.min(chunk.len());
++                let bytes_read = unsafe_clap_call! {
++                    stream_ref=>read(
++                        stream_ref,
++                        chunk.as_mut_ptr() as *mut c_void,
++                        to_read as u64,
++                    )
++                };
++                if bytes_read < 0 {
++                    return false;
++                }
++                if bytes_read == 0 {
++                    break;
++                }
++                let n = bytes_read as usize;
++                if n > to_read {
++                    return false;
++                }
++                read_buffer.extend_from_slice(&chunk[..n]);
++            }
++
++            match P::deserialize_foreign_state(&read_buffer) {
++                Some(mut state) => {
++                    let success = wrapper.set_state_inner(&mut state);
++                    if success {
++                        nih_trace!("Loaded foreign state ({} bytes)", read_buffer.len());
++                    }
++
++                    success
++                }
++                None => false,
+             }
+-            None => false,
+         }
+     }
+ 
+@@ -3212,6 +3337,52 @@
+     }
+ }
+ 
++#[inline]
++pub(crate) unsafe fn normalized_to_clap_value(
++    param_ptr: &ParamPtr,
++    normalized: f32,
++    use_plain_ranges: bool,
++) -> f64 {
++    match param_ptr.step_count() {
++        Some(step_count) => normalized as f64 * step_count as f64,
++        None if use_plain_ranges => param_ptr.preview_plain(normalized) as f64,
++        None => normalized as f64,
++    }
++}
++
++#[inline]
++pub(crate) unsafe fn clap_value_to_normalized(
++    param_ptr: &ParamPtr,
++    clap_value: f64,
++    use_plain_ranges: bool,
++) -> f32 {
++    match param_ptr.step_count() {
++        Some(step_count) => clap_value as f32 / step_count as f32,
++        None if use_plain_ranges => param_ptr.preview_normalized(clap_value as f32),
++        None => clap_value as f32,
++    }
++}
++
++#[inline]
++pub(crate) unsafe fn clap_mod_delta_to_normalized(
++    param_ptr: &ParamPtr,
++    clap_plain_delta: f64,
++    use_plain_ranges: bool,
++) -> f32 {
++    match param_ptr.step_count() {
++        Some(step_count) => clap_plain_delta as f32 / step_count as f32,
++        None if use_plain_ranges => {
++            let span = param_ptr.preview_plain(1.0) - param_ptr.preview_plain(0.0);
++            if span > 0.0 {
++                clap_plain_delta as f32 / span
++            } else {
++                0.0
++            }
++        }
++        None => clap_plain_delta as f32,
++    }
++}
++
+ /// Convenience function to query an extension from the host.
+ ///
+ /// # Safety
+diff --git a/src/wrapper/state.rs b/src/wrapper/state.rs
+--- a/src/wrapper/state.rs
++++ b/src/wrapper/state.rs
+@@ -238,11 +238,17 @@
+     true
+ }
+ 
++/// Maximum state payload size accepted when loading state from hosts (64 MiB).
++pub(crate) const MAX_STATE_SIZE: usize = 64 * 1024 * 1024;
++
+ /// Deserialize a plugin's state from a vector containing (compressed) JSON data. Doesn't load the
+ /// plugin state since doing so should be accompanied by calls to `Plugin::init()` and
+ /// `Plugin::reset()`, and this way all of that behavior can be encapsulated so it can be reused in
+ /// multiple places. The returned state object can be passed to [`deserialize_object()`].
+-pub(crate) unsafe fn deserialize_json(state: &[u8]) -> Option<PluginState> {
++///
++/// If JSON deserialization fails, this falls back to [`Plugin::deserialize_foreign_state()`] before
++/// emitting a debug assertion failure.
++pub(crate) unsafe fn deserialize_json<P: Plugin>(state: &[u8]) -> Option<PluginState> {
+     #[cfg(feature = "zstd")]
+     let result: Option<PluginState> = match zstd::decode_all(state) {
+         Ok(decompressed) => match serde_json::from_slice(decompressed.as_slice()) {
+@@ -258,6 +264,10 @@
+                 Some(s)
+             }
+             Err(err) => {
++                if let Some(foreign) = P::deserialize_foreign_state(state) {
++                    return Some(foreign);
++                }
++
+                 nih_debug_assert_failure!("Error while deserializing state: {}", err);
+                 None
+             }
+@@ -270,6 +280,10 @@
+                 Some(s)
+             }
+             Err(json_err) => {
++                if let Some(foreign) = P::deserialize_foreign_state(state) {
++                    return Some(foreign);
++                }
++
+                 nih_debug_assert_failure!(
+                     "Error while deserializing state as either compressed or uncompressed state: \
+                      {}, {}",
+@@ -285,6 +299,10 @@
+     let result: Option<PluginState> = match serde_json::from_slice(state) {
+         Ok(s) => Some(s),
+         Err(err) => {
++            if let Some(foreign) = P::deserialize_foreign_state(state) {
++                return Some(foreign);
++            }
++
+             nih_debug_assert_failure!("Error while deserializing state: {}", err);
+             None
+         }
+diff --git a/src/wrapper/vst3/wrapper.rs b/src/wrapper/vst3/wrapper.rs
+--- a/src/wrapper/vst3/wrapper.rs
++++ b/src/wrapper/vst3/wrapper.rs
+@@ -431,25 +431,37 @@
+             return kResultFalse;
+         }
+ 
+-        let stream_byte_size = (eof_pos - current_pos) as i32;
++        let Some(raw_size) = eof_pos.checked_sub(current_pos) else {
++            nih_debug_assert_failure!("Invalid stream bounds: {}..{}", current_pos, eof_pos);
++            return kResultFalse;
++        };
++        if raw_size < 0 || raw_size > state::MAX_STATE_SIZE as i64 {
++            nih_debug_assert_failure!("Invalid stream length: {}", raw_size);
++            return kResultFalse;
++        }
++        let stream_byte_size = raw_size as usize;
+         let mut num_bytes_read = 0;
+-        let mut read_buffer: Vec<u8> = Vec::with_capacity(stream_byte_size as usize);
++        let mut read_buffer: Vec<u8> = Vec::with_capacity(stream_byte_size);
+         state.read(
+             read_buffer.as_mut_ptr() as *mut c_void,
+-            read_buffer.capacity() as i32,
++            stream_byte_size as i32,
+             &mut num_bytes_read,
+         );
++        if num_bytes_read < 0 || num_bytes_read as usize > stream_byte_size {
++            nih_debug_assert_failure!("Unexpected bytes read from stream: {}", num_bytes_read);
++            return kResultFalse;
++        }
+         read_buffer.set_len(num_bytes_read as usize);
+ 
+         // If the size is zero, some hosts will always return `kResultFalse` even if the read was
+         // 'successful', so we can't check the return value but we can check the number of bytes
+         // read.
+-        if read_buffer.len() != stream_byte_size as usize {
++        if read_buffer.len() != stream_byte_size {
+             nih_debug_assert_failure!("Unexpected stream length");
+             return kResultFalse;
+         }
+ 
+-        match state::deserialize_json(&read_buffer) {
++        match state::deserialize_json::<P>(&read_buffer) {
+             Some(mut state) => {
+                 if self.inner.set_state_inner(&mut state) {
+                     nih_trace!("Loaded state ({} bytes)", read_buffer.len());
