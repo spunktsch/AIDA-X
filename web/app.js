@@ -8,12 +8,18 @@ const stage = document.getElementById("stage");
 const dropOverlay = document.getElementById("drop-overlay");
 const modelInput = document.getElementById("model-input");
 const irInput = document.getElementById("ir-input");
+const textDecoder = new TextDecoder();
 
 let ui = null;
 let audioCtx = null;
 let workletNode = null;
+let workletReady = false;
 let micStream = null;
+let micSource = null;
+let audioBusy = false;
+let dragDepth = 0;
 const persistedParams = {};
+const pendingFiles = { model: null, cabinet: null };
 
 function setStatus(msg) {
   statusEl.textContent = msg;
@@ -84,31 +90,56 @@ function wireCanvasEvents() {
   }
 }
 
+function postPendingFile(slot) {
+  const item = pendingFiles[slot];
+  if (!item || !workletNode || !workletReady) return;
+  pendingFiles[slot] = null;
+  workletNode.port.postMessage(
+    { type: slot, name: item.name, bytes: item.bytes },
+    [item.bytes]
+  );
+  setStatus(`Loading ${slot}: ${item.name}…`);
+}
+
 async function sendFileToWorklet(file, forcedSlot) {
   const lower = file.name.toLowerCase();
   const slot = forcedSlot || (lower.endsWith(".json") ? "model" : "cabinet");
   const bytes = await file.arrayBuffer();
-  if (workletNode) {
+  if (workletNode && workletReady) {
     workletNode.port.postMessage({ type: slot, name: file.name, bytes }, [bytes]);
+    setStatus(`Loading ${slot}: ${file.name}…`);
+  } else {
+    pendingFiles[slot] = { name: file.name, bytes };
+    setStatus(`Queued ${slot}: ${file.name} (start audio to load)`);
   }
-  ui?.set_active_file_name(slot, file.name);
-  setStatus(`Loaded ${slot}: ${file.name}`);
 }
 
 function wireFileLoading() {
-  modelInput.addEventListener("change", () => {
-    if (modelInput.files[0]) sendFileToWorklet(modelInput.files[0], "model");
+  modelInput.addEventListener("change", (ev) => {
+    const file = ev.target.files?.[0];
+    if (file) sendFileToWorklet(file, "model");
+    ev.target.value = "";
   });
-  irInput.addEventListener("change", () => {
-    if (irInput.files[0]) sendFileToWorklet(irInput.files[0], "cabinet");
+  irInput.addEventListener("change", (ev) => {
+    const file = ev.target.files?.[0];
+    if (file) sendFileToWorklet(file, "cabinet");
+    ev.target.value = "";
+  });
+  stage.addEventListener("dragenter", (ev) => {
+    ev.preventDefault();
+    dragDepth += 1;
+    dropOverlay.classList.add("visible");
   });
   stage.addEventListener("dragover", (ev) => {
     ev.preventDefault();
-    dropOverlay.classList.add("visible");
   });
-  stage.addEventListener("dragleave", () => dropOverlay.classList.remove("visible"));
+  stage.addEventListener("dragleave", () => {
+    dragDepth = Math.max(0, dragDepth - 1);
+    if (dragDepth === 0) dropOverlay.classList.remove("visible");
+  });
   stage.addEventListener("drop", (ev) => {
     ev.preventDefault();
+    dragDepth = 0;
     dropOverlay.classList.remove("visible");
     for (const file of ev.dataTransfer.files) {
       sendFileToWorklet(file);
@@ -116,22 +147,58 @@ function wireFileLoading() {
   });
 }
 
-async function toggleAudio() {
-  if (audioCtx) {
-    micStream?.getTracks().forEach((t) => t.stop());
-    await audioCtx.close();
-    audioCtx = null;
-    workletNode = null;
-    micStream = null;
-    audioBtn.textContent = "Start Audio";
-    setStatus("Audio stopped");
-    return;
-  }
-
+async function cleanupAudio() {
   try {
+    micSource?.disconnect();
+  } catch (_) {}
+  try {
+    workletNode?.disconnect();
+  } catch (_) {}
+  micStream?.getTracks().forEach((t) => t.stop());
+  const ctx = audioCtx;
+  audioCtx = null;
+  workletNode = null;
+  workletReady = false;
+  micStream = null;
+  micSource = null;
+  if (ctx) {
+    try {
+      await ctx.close();
+    } catch (_) {}
+  }
+}
+
+function decodeWorkletError(msg) {
+  if (msg.errorBytes) {
+    const bytes =
+      msg.errorBytes instanceof Uint8Array
+        ? msg.errorBytes
+        : new Uint8Array(msg.errorBytes);
+    return textDecoder.decode(bytes);
+  }
+  return msg.message || "unknown DSP error";
+}
+
+async function toggleAudio() {
+  if (audioBusy) return;
+  audioBusy = true;
+  try {
+    if (audioCtx) {
+      await cleanupAudio();
+      audioBtn.textContent = "Start Audio";
+      setStatus("Audio stopped");
+      return;
+    }
+
     audioCtx = new AudioContext({ latencyHint: "interactive" });
+    if (audioCtx.state === "suspended") {
+      await audioCtx.resume();
+    }
     await audioCtx.audioWorklet.addModule("./worklet.js");
     const dspResp = await fetch("./dsp/aidadx_web_dsp.wasm");
+    if (!dspResp.ok) {
+      throw new Error(`Failed to fetch DSP WASM (HTTP ${dspResp.status})`);
+    }
     const dspWasm = await dspResp.arrayBuffer();
 
     workletNode = new AudioWorkletNode(audioCtx, "aidax-worklet", {
@@ -144,32 +211,48 @@ async function toggleAudio() {
       const msg = ev.data;
       if (msg.type === "meters") {
         ui?.set_meters(msg.in, msg.out);
-      } else if (msg.type === "ready" || msg.type === "loaded") {
+      } else if (msg.type === "ready") {
+        workletReady = true;
         ui?.set_model_input_size(msg.modelInputSize);
-        if (msg.type === "ready") {
-          for (const [k, v] of Object.entries(persistedParams)) {
-            if (k === "bypass") {
-              workletNode.port.postMessage({ type: "bypass", bypassed: !!v });
-            } else {
-              workletNode.port.postMessage({ type: "param", index: Number(k), value: Number(v) });
-            }
+        for (const [k, v] of Object.entries(persistedParams)) {
+          if (k === "bypass") {
+            workletNode.port.postMessage({ type: "bypass", bypassed: !!v });
+          } else {
+            workletNode.port.postMessage({ type: "param", index: Number(k), value: Number(v) });
           }
+        }
+        postPendingFile("model");
+        postPendingFile("cabinet");
+        if (audioCtx) {
           setStatus(`Audio running (${audioCtx.sampleRate} Hz, RTNeural WASM)`);
         }
+      } else if (msg.type === "loaded") {
+        ui?.set_model_input_size(msg.modelInputSize);
+        if (msg.slot && msg.name) {
+          ui?.set_active_file_name(msg.slot, msg.name);
+          setStatus(`Loaded ${msg.slot}: ${msg.name}`);
+        }
       } else if (msg.type === "error") {
-        setStatus(`DSP error: ${msg.message}`);
+        setStatus(`DSP error: ${decodeWorkletError(msg)}`);
       }
     };
 
     micStream = await navigator.mediaDevices.getUserMedia({
       audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false },
     });
-    const src = audioCtx.createMediaStreamSource(micStream);
-    src.connect(workletNode).connect(audioCtx.destination);
+    if (audioCtx.state === "suspended") {
+      await audioCtx.resume();
+    }
+    micSource = audioCtx.createMediaStreamSource(micStream);
+    micSource.connect(workletNode).connect(audioCtx.destination);
     audioBtn.textContent = "Stop Audio";
     setStatus("Starting AudioWorklet…");
   } catch (err) {
+    await cleanupAudio();
+    audioBtn.textContent = "Start Audio";
     setStatus(`Audio failed: ${err}`);
+  } finally {
+    audioBusy = false;
   }
 }
 

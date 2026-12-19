@@ -7,7 +7,7 @@ description = "Emscripten WASM DSP bridge (aidadx_core + RTNeural) for AIDA-X Au
 license = "GPL-3.0-or-later"
 
 [lib]
-crate-type = ["cdylib", "rlib"]
+crate-type = ["staticlib", "rlib"]
 
 [dependencies]
 aidadx_core = { path = "../aidadx_core" }

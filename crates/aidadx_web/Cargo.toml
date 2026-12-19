@@ -18,7 +18,7 @@ mod = []
 
 [dependencies]
 aidadx_core = { path = "../aidadx_core", default-features = false }
-aidadx_ui = { path = "../aidadx_ui", features = ["gpu", "woff2"] }
+aidadx_ui = { path = "../aidadx_ui", features = ["gpu"] }
 egui = { version = "0.30", default-features = false }
 egui-wgpu = { version = "0.30", default-features = false }
 wgpu = { version = "23", features = ["webgpu", "webgl"] }

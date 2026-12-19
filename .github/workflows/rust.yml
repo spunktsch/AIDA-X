@@ -278,6 +278,109 @@ jobs:
             dist/AIDA-X-ios-arm64.ipa.sha256
           if-no-files-found: error
 
+  web:
+    name: web (${{ matrix.variant }})
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [standalone, mod]
+    env:
+      EMSCRIPTEN_VERSION: "7.0.5"
+      WASM_BINDGEN_VERSION: "0.2.130"
+      MAX_BUNDLE_GZ_BYTES: "5242880" # 5 MiB gzipped budget (TICKET-012)
+    steps:
+      - uses: actions/checkout@v7
+      - name: Fetch RTNeural submodule
+        run: git submodule update --init --depth 1 modules/rtneural
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+          targets: wasm32-unknown-unknown,wasm32-unknown-emscripten
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: web-${{ matrix.variant }}
+
+      - name: Check formatting (web crates)
+        if: matrix.variant == 'standalone'
+        run: cargo fmt -p aidadx_web_dsp -p aidadx_web -- --check
+
+      - name: Cache Emscripten SDK (${{ env.EMSCRIPTEN_VERSION }})
+        uses: actions/cache@v4
+        with:
+          path: ~/emsdk
+          key: emsdk-${{ env.EMSCRIPTEN_VERSION }}
+
+      - name: Install & activate Emscripten SDK
+        run: |
+          set -euo pipefail
+          if [[ ! -d "$HOME/emsdk" ]]; then
+            git clone --depth 1 https://github.com/emscripten-core/emsdk.git "$HOME/emsdk"
+          fi
+          "$HOME/emsdk/emsdk" install "$EMSCRIPTEN_VERSION"
+          "$HOME/emsdk/emsdk" activate "$EMSCRIPTEN_VERSION"
+          # emsdk_env.sh does not add upstream/bin (which ships wasm-opt 134) to PATH.
+          echo "$HOME/emsdk/upstream/bin" >> "$GITHUB_PATH"
+
+      - name: Install wasm-bindgen-cli (${{ env.WASM_BINDGEN_VERSION }})
+        run: |
+          set -euo pipefail
+          locked_ver="$(awk '/^name = "wasm-bindgen"$/{getline; gsub(/"/, "", $3); print $3; exit}' Cargo.lock)"
+          if [[ "$locked_ver" != "$WASM_BINDGEN_VERSION" ]]; then
+            echo "ERROR: Cargo.lock has wasm-bindgen $locked_ver, workflow pins $WASM_BINDGEN_VERSION" >&2
+            exit 1
+          fi
+          if ! command -v wasm-bindgen >/dev/null 2>&1 || [[ "$(wasm-bindgen --version)" != "wasm-bindgen $WASM_BINDGEN_VERSION" ]]; then
+            cargo install wasm-bindgen-cli --version "$WASM_BINDGEN_VERSION" --locked
+          fi
+
+      - name: Build web bundle (${{ matrix.variant }}, simd)
+        run: |
+          set -euo pipefail
+          if [[ "${{ matrix.variant }}" == "mod" ]]; then
+            bash scripts/build-web.sh --mod
+          else
+            bash scripts/build-web.sh
+          fi
+
+      - name: Verify wasm-bindgen output & 5 MiB gzipped budget
+        run: |
+          set -euo pipefail
+          out_dir="dist/web-${{ matrix.variant }}-simd"
+          test -f "$out_dir/pkg/aidadx_web.js"
+          test -f "$out_dir/pkg/aidadx_web_bg.wasm"
+          test -f "$out_dir/dsp/aidadx_web_dsp.wasm"
+          test -f "$out_dir/index.html"
+          test -f "$out_dir/app.js"
+          test -f "$out_dir/worklet.js"
+          total_gz=0
+          while IFS= read -r -d '' f; do
+            gz=$(gzip -c "$f" | wc -c)
+            total_gz=$((total_gz + gz))
+          done < <(find "$out_dir" -type f -print0 | sort -z)
+          echo "Bundle gzipped size (per-file sum): ${total_gz} bytes (budget: ${MAX_BUNDLE_GZ_BYTES} bytes)"
+          if (( total_gz > MAX_BUNDLE_GZ_BYTES )); then
+            echo "ERROR: Web bundle exceeds 5 MiB gzipped budget!" >&2
+            exit 1
+          fi
+
+      - name: Package web bundle (zip + SHA-256)
+        run: |
+          set -euo pipefail
+          archive="AIDA-X-web-${{ matrix.variant }}.zip"
+          out_dir="web-${{ matrix.variant }}-simd"
+          (cd dist && zip -r -9 "$archive" "$out_dir" && sha256sum "$archive" > "$archive.sha256" && cat "$archive.sha256")
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: AIDA-X-web-${{ matrix.variant }}
+          path: |
+            dist/AIDA-X-web-${{ matrix.variant }}.zip
+            dist/AIDA-X-web-${{ matrix.variant }}.zip.sha256
+          if-no-files-found: error
+
   release:
     name: release
     needs: [build, ios]

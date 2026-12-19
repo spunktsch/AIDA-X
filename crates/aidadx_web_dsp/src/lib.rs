@@ -4,7 +4,7 @@
 //! and [`load_ir_bytes`] with zero filesystem and zero GUI dependencies.
 //!
 //! Compiled as:
-//! - `wasm32-unknown-emscripten` (`cdylib`) for the browser `AudioWorkletProcessor`.
+//! - `wasm32-unknown-emscripten` (`staticlib`, linked standalone via `emcc`) for the browser `AudioWorkletProcessor`.
 //! - native host (`rlib`) for automated parity tests against native RTNeural.
 
 use std::alloc::{alloc, dealloc, Layout};
