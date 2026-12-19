@@ -1,0 +1,89 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AIDA-X Web</title>
+  <style>
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      height: 100%;
+      background: #151714;
+      color: #e8e5dc;
+      font-family: system-ui, -apple-system, sans-serif;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+    }
+    header {
+      display: flex;
+      align-items: center;
+      gap: 0.75rem;
+      padding: 0.5rem 0.9rem;
+      background: #1c1f1a;
+      border-bottom: 1px solid #2f332c;
+      font-size: 0.85rem;
+    }
+    header strong { letter-spacing: 0.08em; }
+    button, label.btn {
+      background: #2b3028;
+      color: #e8e5dc;
+      border: 1px solid #454b40;
+      border-radius: 4px;
+      padding: 0.35rem 0.7rem;
+      cursor: pointer;
+      font-size: 0.8rem;
+    }
+    button:hover, label.btn:hover { background: #383f34; }
+    button.primary { background: #7aa83d; border-color: #8dbf4a; color: #121510; font-weight: 600; }
+    input[type="file"] { display: none; }
+    #status { margin-left: auto; opacity: 0.75; }
+    main {
+      position: relative;
+      flex: 1;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 0.5rem;
+    }
+    canvas {
+      width: 100%;
+      max-width: 1280px;
+      aspect-ratio: 16 / 9;
+      display: block;
+      outline: none;
+      border-radius: 6px;
+      box-shadow: 0 18px 48px rgba(0, 0, 0, 0.55);
+    }
+    #drop-overlay {
+      position: absolute;
+      inset: 0.75rem;
+      display: none;
+      align-items: center;
+      justify-content: center;
+      border: 2px dashed #8dbf4a;
+      border-radius: 8px;
+      background: rgba(21, 23, 20, 0.84);
+      font-size: 1.1rem;
+      font-weight: 600;
+      pointer-events: none;
+    }
+    #drop-overlay.visible { display: flex; }
+  </style>
+</head>
+<body>
+  <header>
+    <strong>AIDA-X</strong>
+    <button id="audio-toggle" class="primary">Start Audio</button>
+    <label class="btn">Load Model (.json)<input id="model-input" type="file" accept=".json,application/json" /></label>
+    <label class="btn">Load IR (.wav/.flac)<input id="ir-input" type="file" accept=".wav,.flac,audio/wav,audio/flac" /></label>
+    <span id="status">Initializing…</span>
+  </header>
+  <main id="stage">
+    <canvas id="aida-canvas" width="1280" height="720"></canvas>
+    <div id="drop-overlay">Drop model (.json) or cabinet IR (.wav / .flac)</div>
+  </main>
+  <script type="module" src="./app.js"></script>
+</body>
+</html>

@@ -21,10 +21,13 @@ fi
 
 # ---------------------------------------------------------------------------------------------------------------------
 
-mkdir -p "${BUILDDIR}/innosetup-6.0.5"
+INNOSETUP_VERSION="6.7.4"
+INNOSETUP_URL="https://github.com/jrsoftware/issrc/releases/download/is-6_7_4/innosetup-${INNOSETUP_VERSION}.exe"
 
-dlfile="${BUILDDIR}/innosetup-6.0.5.exe"
-pkgdir="$(realpath ${BUILDDIR}/innosetup-6.0.5)"
+mkdir -p "${BUILDDIR}/innosetup-${INNOSETUP_VERSION}"
+
+dlfile="${BUILDDIR}/innosetup-${INNOSETUP_VERSION}.exe"
+pkgdir="$(realpath ${BUILDDIR}/innosetup-${INNOSETUP_VERSION})"
 drivec="${pkgdir}/drive_c"
 iscc="${drivec}/InnoSetup/ISCC.exe"
 
@@ -36,16 +39,15 @@ export WINEPREFIX="${pkgdir}"
 # download and install innosetup
 
 if [ ! -f "${dlfile}" ]; then
-    # FIXME proper dl version
-    curl -L https://jrsoftware.org/download.php/is.exe?site=2 -o "${dlfile}"
+    curl -fsSL "${INNOSETUP_URL}" -o "${dlfile}"
 fi
 
 if [ ! -d "${drivec}" ]; then
-    xvfb-run wineboot -u
+    xvfb-run -a wineboot -u
 fi
 
 if [ ! -f "${drivec}/InnoSetup/ISCC.exe" ]; then
-    xvfb-run wine "${dlfile}" /allusers /dir=C:\\InnoSetup /nocancel /norestart /verysilent
+    xvfb-run -a wine "${dlfile}" /SP- /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /NOCANCEL /ALLUSERS /DIR=C:\\InnoSetup
 fi
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -59,6 +61,6 @@ sed \
     -e "s|@UTILSDIR@|Z:${PWD}|g" \
     inno/win64.iss > "${BUILDDIR}/win64.iss"
 
-xvfb-run wine "${iscc}" "Z:${BUILDDIR}/win64.iss"
+xvfb-run -a wine "${iscc}" "Z:${BUILDDIR}/win64.iss"
 
 # ---------------------------------------------------------------------------------------------------------------------

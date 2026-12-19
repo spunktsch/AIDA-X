@@ -1,0 +1,583 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-12-13T18:52:14Z",
+  "title": "Design System: AIDA-X",
+  "extensions": {
+    "colorMeta": {
+      "acid-lime": {
+        "role": "primary",
+        "displayName": "Acid Lime Mosaic",
+        "canonical": "#9ef902",
+        "tonalRamp": [
+          "#223600",
+          "#3c5e00",
+          "#588b01",
+          "#7bc201",
+          "#9ef902",
+          "#adf92a",
+          "#bffb58",
+          "#d4fc8f"
+        ]
+      },
+      "acid-lime-bright": {
+        "role": "primary",
+        "displayName": "Acid Lime Highlight",
+        "canonical": "#cdff05",
+        "tonalRamp": [
+          "#2d3801",
+          "#4d6001",
+          "#728e02",
+          "#9fc603",
+          "#cdff05",
+          "#d5ff2d",
+          "#deff5a",
+          "#e8ff90"
+        ]
+      },
+      "acid-lime-deep": {
+        "role": "primary",
+        "displayName": "Acid Lime Deep Facet",
+        "canonical": "#8bf700",
+        "tonalRamp": [
+          "#1e3600",
+          "#345d00",
+          "#4d8a00",
+          "#6cc000",
+          "#8bf700",
+          "#9df829",
+          "#b2f957",
+          "#cbfb8e"
+        ]
+      },
+      "baffle-lime-ground": {
+        "role": "primary",
+        "displayName": "Baffle Lime Ground",
+        "canonical": "#a8e806",
+        "tonalRamp": [
+          "#243301",
+          "#3f5802",
+          "#5e8103",
+          "#83b404",
+          "#a8e806",
+          "#b6eb2e",
+          "#c5ef5b",
+          "#d8f490"
+        ]
+      },
+      "baffle-ink": {
+        "role": "neutral",
+        "displayName": "Baffle Forest Ink",
+        "canonical": "#162406",
+        "tonalRamp": [
+          "#040701",
+          "#080d02",
+          "#0c1403",
+          "#111c04",
+          "#162406",
+          "#3b472e",
+          "#656e5b",
+          "#989e90"
+        ]
+      },
+      "baffle-sub-ink": {
+        "role": "neutral",
+        "displayName": "Baffle Subtitle Forest Ink",
+        "canonical": "#243807",
+        "tonalRamp": [
+          "#070c01",
+          "#0d1502",
+          "#141f03",
+          "#1c2b05",
+          "#243807",
+          "#47582f",
+          "#6e7c5b",
+          "#9ea791"
+        ]
+      },
+      "meter-green": {
+        "role": "secondary",
+        "displayName": "Meter Safe Green",
+        "canonical": "#a4f44d",
+        "tonalRamp": [
+          "#243510",
+          "#3e5c1d",
+          "#5b882b",
+          "#7fbe3c",
+          "#a4f44d",
+          "#b2f569",
+          "#c3f789",
+          "#d6fab0"
+        ]
+      },
+      "meter-yellow": {
+        "role": "secondary",
+        "displayName": "Meter Headroom Yellow",
+        "canonical": "#f4f14d",
+        "tonalRamp": [
+          "#353510",
+          "#5c5b1d",
+          "#88862b",
+          "#bebb3c",
+          "#f4f14d",
+          "#f5f369",
+          "#f7f589",
+          "#faf8b0"
+        ]
+      },
+      "meter-red": {
+        "role": "secondary",
+        "displayName": "Meter Clip Red",
+        "canonical": "#f44d50",
+        "tonalRamp": [
+          "#351011",
+          "#5c1d1e",
+          "#882b2c",
+          "#be3c3e",
+          "#f44d50",
+          "#f5696c",
+          "#f7898b",
+          "#fab0b1"
+        ]
+      },
+      "stage-obsidian": {
+        "role": "neutral",
+        "displayName": "Studio Stage Obsidian",
+        "canonical": "#121210",
+        "tonalRamp": [
+          "#030303",
+          "#060606",
+          "#0a0a08",
+          "#0e0e0c",
+          "#121210",
+          "#383836",
+          "#636361",
+          "#969695"
+        ]
+      },
+      "header-charcoal": {
+        "role": "neutral",
+        "displayName": "Header Bar Charcoal",
+        "canonical": "#222220",
+        "tonalRamp": [
+          "#070707",
+          "#0c0c0c",
+          "#131311",
+          "#1a1a18",
+          "#222220",
+          "#454544",
+          "#6d6d6c",
+          "#9d9d9c"
+        ]
+      },
+      "footer-charcoal": {
+        "role": "neutral",
+        "displayName": "Fine-Tune Bar Charcoal",
+        "canonical": "#171716",
+        "tonalRamp": [
+          "#050504",
+          "#080808",
+          "#0c0c0c",
+          "#111111",
+          "#171716",
+          "#3c3c3b",
+          "#666665",
+          "#989898"
+        ]
+      },
+      "bar-border": {
+        "role": "neutral",
+        "displayName": "Utility Bar Rule",
+        "canonical": "#33322e",
+        "tonalRamp": [
+          "#0b0b0a",
+          "#131311",
+          "#1c1c19",
+          "#272723",
+          "#33322e",
+          "#54534f",
+          "#787875",
+          "#a4a4a2"
+        ]
+      },
+      "slot-recess": {
+        "role": "neutral",
+        "displayName": "File Slot Recess",
+        "canonical": "#181816",
+        "tonalRamp": [
+          "#050504",
+          "#090908",
+          "#0d0d0c",
+          "#121211",
+          "#181816",
+          "#3d3d3b",
+          "#676765",
+          "#989898"
+        ]
+      },
+      "slot-border": {
+        "role": "neutral",
+        "displayName": "File Slot Border",
+        "canonical": "#3a3934",
+        "tonalRamp": [
+          "#0c0c0b",
+          "#161513",
+          "#201f1d",
+          "#2d2c28",
+          "#3a3934",
+          "#595954",
+          "#7d7c79",
+          "#a7a7a5"
+        ]
+      },
+      "pill-surface": {
+        "role": "neutral",
+        "displayName": "Signal Node Surface",
+        "canonical": "#1f201d",
+        "tonalRamp": [
+          "#060706",
+          "#0b0c0b",
+          "#111110",
+          "#181816",
+          "#1f201d",
+          "#434441",
+          "#6b6c6a",
+          "#9b9c9b"
+        ]
+      },
+      "pill-border": {
+        "role": "neutral",
+        "displayName": "Signal Node Border",
+        "canonical": "#3e3f39",
+        "tonalRamp": [
+          "#0d0d0c",
+          "#171715",
+          "#22231f",
+          "#30312c",
+          "#3e3f39",
+          "#5d5e59",
+          "#80807c",
+          "#a9aaa7"
+        ]
+      },
+      "pill-active-olive": {
+        "role": "neutral",
+        "displayName": "Active Signal Node Olive",
+        "canonical": "#2a3911",
+        "tonalRamp": [
+          "#090c03",
+          "#0f1506",
+          "#171f09",
+          "#202c0d",
+          "#2a3911",
+          "#4c5937",
+          "#727c62",
+          "#a0a795"
+        ]
+      },
+      "faceplate-bronze-dark": {
+        "role": "neutral",
+        "displayName": "Brushed Bronze Dark",
+        "canonical": "#1c170c",
+        "tonalRamp": [
+          "#060502",
+          "#0a0804",
+          "#0f0c06",
+          "#151109",
+          "#1c170c",
+          "#403c33",
+          "#69665f",
+          "#9a9893"
+        ]
+      },
+      "faceplate-bronze-warm": {
+        "role": "neutral",
+        "displayName": "Brushed Bronze Warm",
+        "canonical": "#2a220f",
+        "tonalRamp": [
+          "#090703",
+          "#0f0c05",
+          "#171308",
+          "#201a0b",
+          "#2a220f",
+          "#4c4535",
+          "#726d61",
+          "#a09d94"
+        ]
+      },
+      "knob-cream": {
+        "role": "neutral",
+        "displayName": "Fluted Cream Knob Cap",
+        "canonical": "#e5dfd0",
+        "tonalRamp": [
+          "#32312d",
+          "#57544f",
+          "#807c74",
+          "#b2ada2",
+          "#e5dfd0",
+          "#e9e4d7",
+          "#ede9e0",
+          "#f3f0ea"
+        ]
+      },
+      "knob-cream-shadow": {
+        "role": "neutral",
+        "displayName": "Fluted Cream Scallop Shadow",
+        "canonical": "#beb7a3",
+        "tonalRamp": [
+          "#292823",
+          "#48453d",
+          "#6a665b",
+          "#948e7f",
+          "#beb7a3",
+          "#c8c2b1",
+          "#d4cfc2",
+          "#e2dfd6"
+        ]
+      },
+      "knob-locked": {
+        "role": "neutral",
+        "displayName": "Locked Neural Knob",
+        "canonical": "#7e7a70",
+        "tonalRamp": [
+          "#1b1a18",
+          "#2f2e2a",
+          "#46443e",
+          "#625f57",
+          "#7e7a70",
+          "#928f87",
+          "#aaa7a0",
+          "#c5c4bf"
+        ]
+      },
+      "silkscreen-ivory": {
+        "role": "neutral",
+        "displayName": "Silkscreen Ivory",
+        "canonical": "#dbd8ce",
+        "tonalRamp": [
+          "#302f2d",
+          "#53524e",
+          "#7a7873",
+          "#aaa8a0",
+          "#dbd8ce",
+          "#e0ded5",
+          "#e7e5de",
+          "#efede9"
+        ]
+      },
+      "silkscreen-brass": {
+        "role": "neutral",
+        "displayName": "Silkscreen Brass",
+        "canonical": "#cfc7b2",
+        "tonalRamp": [
+          "#2d2b27",
+          "#4e4b43",
+          "#736f63",
+          "#a19b8a",
+          "#cfc7b2",
+          "#d6d0be",
+          "#dfdacc",
+          "#e9e6dc"
+        ]
+      },
+      "silkscreen-muted": {
+        "role": "neutral",
+        "displayName": "Silkscreen Muted Legend",
+        "canonical": "#a6a59c",
+        "tonalRamp": [
+          "#242422",
+          "#3f3e3b",
+          "#5c5c57",
+          "#818079",
+          "#a6a59c",
+          "#b4b3ac",
+          "#c4c3bd",
+          "#d7d7d3"
+        ]
+      }
+    },
+    "typographyMeta": {
+      "display": {
+        "displayName": "Display",
+        "purpose": "Baffle AIDA DSP emblem title and top-bar AIDA-X wordmark."
+      },
+      "headline": {
+        "displayName": "Headline",
+        "purpose": "AI CRAFTED TONE baffle subtitle."
+      },
+      "title": {
+        "displayName": "Title",
+        "purpose": "Silkscreened faceplate section headers and riveted AIDA-X cabinet badge."
+      },
+      "body": {
+        "displayName": "Body",
+        "purpose": "iOS/mobile file-picker rows and audio settings sheets."
+      },
+      "label": {
+        "displayName": "Label",
+        "purpose": "Uppercase knob names, switch poles, signal-chain stage pills, and Fine-Tune labels (>= 11px)."
+      },
+      "mono": {
+        "displayName": "Mono",
+        "purpose": "Tabular numeric dB/Hz/Q/% readouts, 60 fps peak meters, and .json/.wav/.flac filenames."
+      }
+    },
+    "shadows": [
+      {
+        "name": "signal-chain-node",
+        "value": "0 3px 8px rgba(0, 0, 0, 0.52)",
+        "purpose": "Lifts interactive signal-chain pills slightly off the studio backdrop."
+      },
+      {
+        "name": "active-lime-node",
+        "value": "0 3px 10px rgba(0, 0, 0, 0.58), inset 0 1px 0 rgba(205, 255, 5, 0.28)",
+        "purpose": "Top specular catch-light on active NEURAL AMP, TONE EQ, and CAB IR nodes."
+      },
+      {
+        "name": "rotary-skirt-drop",
+        "value": "0 5px 10px rgba(0, 0, 0, 0.78), 0 1px 2px rgba(0, 0, 0, 0.9)",
+        "purpose": "Grounds 3D cream fluted knobs and chrome switch bushings onto the bronze faceplate."
+      },
+      {
+        "name": "mobile-cabinet-card",
+        "value": "0 14px 32px rgba(0, 0, 0, 0.65)",
+        "purpose": "Frames the compact portrait amp-head enclosure."
+      }
+    ],
+    "motion": [
+      {
+        "name": "ease-hardware-snap",
+        "value": "cubic-bezier(0.22, 1, 0.36, 1)",
+        "purpose": "150ms physical bat-lever flip and 250ms global-bypass baffle dim transition."
+      },
+      {
+        "name": "meter-ballistics",
+        "value": "65ms linear",
+        "purpose": "60 fps peak meter bar interpolation driven by MeterBallistics."
+      }
+    ],
+    "breakpoints": [
+      {
+        "name": "mobile-portrait",
+        "value": "860px"
+      },
+      {
+        "name": "desktop-stage",
+        "value": "1280px"
+      },
+      {
+        "name": "studio-hd",
+        "value": "1440px"
+      }
+    ]
+  },
+  "components": [
+    {
+      "name": "Active Signal-Chain Stage Pill",
+      "kind": "button",
+      "refersTo": "button-chain-node-active",
+      "description": "Illuminated signal-chain stage toggle (NEURAL AMP, TONE EQ, CAB IR) when stage is engaged.",
+      "html": "<button class=\"ds-chain-active\" type=\"button\">NEURAL AMP</button>",
+      "css": ".ds-chain-active { background: linear-gradient(180deg, #2a3911 0%, #1d270c 100%); color: #dbd8ce; border: 1px solid #9ef902; border-radius: 6px; padding: 8px 14px; font-family: 'Public Sans', system-ui, sans-serif; font-size: 11px; font-weight: 700; letter-spacing: 0.05em; text-transform: uppercase; box-shadow: 0 3px 10px rgba(0,0,0,0.58), inset 0 1px 0 rgba(205,255,5,0.28); cursor: pointer; transition: border-color 140ms ease-out; } .ds-chain-active:hover { border-color: #cdff05; } .ds-chain-active:focus-visible { outline: 2px solid #cdff05; outline-offset: 2px; }"
+    },
+    {
+      "name": "Bypassed Signal-Chain Stage Pill",
+      "kind": "button",
+      "refersTo": "button-chain-node-bypassed",
+      "description": "Muted strikethrough signal-chain node state when NETBYPASS, EQBYPASS, or CABSIMBYPASS is active.",
+      "html": "<button class=\"ds-chain-byp\" type=\"button\">CAB IR</button>",
+      "css": ".ds-chain-byp { background: #171716; color: #a6a59c; border: 1px solid #33322e; border-radius: 6px; padding: 8px 14px; font-family: 'Public Sans', system-ui, sans-serif; font-size: 11px; font-weight: 700; letter-spacing: 0.05em; text-transform: uppercase; text-decoration: line-through; cursor: pointer; } .ds-chain-byp:hover { border-color: #57564e; } .ds-chain-byp:focus-visible { outline: 2px solid #cdff05; outline-offset: 2px; }"
+    },
+    {
+      "name": "Fine-Tune LED Toggle",
+      "kind": "button",
+      "refersTo": "button-finetune-toggle",
+      "description": "Bottom Fine-Tune bar toggle for EQ STAGE (EQBYPASS) and DC 35 HZ (DCBLOCKER).",
+      "html": "<button class=\"ds-ft-toggle\" type=\"button\"><span class=\"ds-ft-dot\"></span>EQ STAGE</button>",
+      "css": ".ds-ft-toggle { display: inline-flex; align-items: center; gap: 6px; background: #1f201d; color: #dbd8ce; border: 1px solid #6f941d; border-radius: 4px; padding: 4px 10px; font-family: 'Public Sans', system-ui, sans-serif; font-size: 11px; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; cursor: pointer; } .ds-ft-dot { width: 6px; height: 6px; border-radius: 50%; background: #9ef902; } .ds-ft-toggle:hover { border-color: #9ef902; } .ds-ft-toggle:focus-visible { outline: 2px solid #cdff05; outline-offset: 2px; }"
+    },
+    {
+      "name": "Header File-Loader Slot",
+      "kind": "input",
+      "refersTo": "card-header-file-slot",
+      "description": "Top-bar recessed .json neural model and .wav/.flac cabinet IR selector with steppers and folder load trigger.",
+      "html": "<div class=\"ds-slot\"><span class=\"ds-slot-name\">tw40_california_clean.json</span><span class=\"ds-slot-btn\">&gt;</span></div>",
+      "css": ".ds-slot { display: inline-flex; align-items: center; height: 32px; background: #181816; border: 1px solid #3a3934; border-radius: 4px; overflow: hidden; } .ds-slot-name { padding: 0 12px; color: #dbd8ce; font-family: 'JetBrains Mono', monospace; font-size: 12px; } .ds-slot-btn { display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 100%; border-left: 1px solid #33322e; color: #cfc7b2; font-size: 12px; } .ds-slot:hover { border-color: #57564e; }"
+    },
+    {
+      "name": "Tri-Color Peak Meter Pill",
+      "kind": "card",
+      "refersTo": "card-meter-pill",
+      "description": "60 fps IN / OUT signal-chain meter pill driven by aidadx_core::pipeline::MeterBallistics.",
+      "html": "<div class=\"ds-meter\"><span class=\"ds-meter-led\"></span><span class=\"ds-meter-lbl\">IN</span><span class=\"ds-meter-db\">-12.4 dB</span><span class=\"ds-meter-trk\"><span class=\"ds-meter-fill\"></span></span></div>",
+      "css": ".ds-meter { display: inline-flex; align-items: center; gap: 8px; background: #1f201d; border: 1px solid #3e3f39; border-radius: 6px; padding: 8px 12px; box-shadow: 0 3px 8px rgba(0,0,0,0.52); } .ds-meter-led { width: 6px; height: 6px; border-radius: 50%; background: #a4f44d; } .ds-meter-lbl { color: #cfc7b2; font-family: 'Public Sans', sans-serif; font-size: 11px; font-weight: 700; } .ds-meter-db { color: #dbd8ce; font-family: 'JetBrains Mono', monospace; font-size: 11px; font-variant-numeric: tabular-nums; } .ds-meter-trk { width: 38px; height: 8px; background: #10100e; border: 1px solid #33322e; border-radius: 4px; padding: 1px; display: flex; } .ds-meter-fill { width: 70%; height: 100%; border-radius: 2px; background: linear-gradient(90deg, #a4f44d 0%, #f4f14d 90%, #f44d50 100%); }"
+    },
+    {
+      "name": "Cream Fluted Amp Knob",
+      "kind": "custom",
+      "refersTo": "knob-cream",
+      "description": "12-flute cream-ivory rotary amp dial with dark anodized skirt, -135..+135 deg pointer, and tabular readout.",
+      "html": "<div class=\"ds-knob\"><div class=\"ds-knob-skirt\"><div class=\"ds-knob-cap\"><span class=\"ds-knob-ptr\"></span></div></div><span class=\"ds-knob-lbl\">INPUT</span><span class=\"ds-knob-val\">+0.0 dB</span></div>",
+      "css": ".ds-knob { display: inline-flex; flex-direction: column; align-items: center; gap: 4px; background: #1c170c; padding: 10px 14px; border-radius: 8px; } .ds-knob-skirt { width: 52px; height: 52px; border-radius: 50%; background: #15120d; box-shadow: 0 5px 10px rgba(0,0,0,0.78); display: flex; align-items: center; justify-content: center; } .ds-knob-cap { position: relative; width: 44px; height: 44px; border-radius: 50%; background: radial-gradient(circle at 36% 30%, #e5dfd0 0%, #beb7a3 85%); border: 1px solid #918977; } .ds-knob-ptr { position: absolute; left: 50%; top: 3px; width: 2px; height: 16px; transform: translateX(-50%); background: #1c170c; border-radius: 2px; } .ds-knob-lbl { color: #dbd8ce; font-family: 'Public Sans', sans-serif; font-size: 11px; font-weight: 700; letter-spacing: 0.05em; } .ds-knob-val { color: #cfc7b2; font-family: 'JetBrains Mono', monospace; font-size: 11px; font-variant-numeric: tabular-nums; }"
+    }
+  ],
+  "narrative": {
+    "northStar": "The Acid-Lime Boutique Head",
+    "overview": "AIDA-X frames its neural guitar amplifier and cabinet IR engine as a photorealistic Neural-DSP-grade studio amp head resting on a dark studio stage, while preserving the unmistakable high-voltage acid-lime triangle-mosaic signature (graphics/background.svg) and warm dark-bronze faceplate palette of the original AIDA-X plugin.",
+    "keyCharacteristics": [
+      "Neural-DSP Studio Amp-Head Stage with black-tolex cabinet, top leather carry handle, and zero purple window border",
+      "Original Acid-Lime Triangle-Mosaic Baffle (graphics/background.svg) with centered AX / AIDA DSP / AI CRAFTED TONE branding",
+      "Top .json & .wav/.flac File Slots above an interactive IN -> NEURAL AMP -> TONE EQ -> CAB IR -> OUT Signal-Chain Strip",
+      "5-Section Brushed Warm-Bronze Faceplate (POWER & INPUT, NEURAL, TONE STACK, POWER AMP, MASTER) with 9 cream fluted knobs and 3 chrome bat switches",
+      "7-Parameter Bottom Fine-Tune Bar mapped strictly to EQBYPASS, DCBLOCKER, BFREQ, MFREQ, MIDQ, TFREQ, and ANTIALIASING"
+    ],
+    "rules": [
+      {
+        "name": "The No-Purple-Frame Rule",
+        "body": "Never render the legacy C++ inverted-lime violet outer window border. The dark studio stage and black-tolex amp cabinet form the entire visual field.",
+        "section": "colors"
+      },
+      {
+        "name": "The Original Triangle-Baffle Rule",
+        "body": "Always render AIDA-X's geometric low-poly acid-lime triangle mosaic (graphics/background.svg) inside the upper amp-head baffle\u2014never substitute a generic perforated metal grille or visible vacuum tubes.",
+        "section": "colors"
+      },
+      {
+        "name": "The Single-Source Meter Rule",
+        "body": "Meter bar and LED colors must use meter-green, meter-yellow, and meter-red driven strictly by aidadx_core::pipeline::MeterBallistics (0 / -3 / -6 dB hysteresis), never ad-hoc UI thresholds.",
+        "section": "colors"
+      },
+      {
+        "name": "The Warm-Metal Neutral Rule",
+        "body": "Faceplate typography, ticks, and borders are tinted warm ivory and brass, never cold blue-slate gray.",
+        "section": "colors"
+      },
+      {
+        "name": "The Tabular Telemetry Rule",
+        "body": "Every numeric readout must enforce tabular-nums monospace rendering so dragging a control or animating a 60 fps meter never shifts layout by 1 pixel.",
+        "section": "typography"
+      },
+      {
+        "name": "The 11px Silkscreen Floor Rule",
+        "body": "Functional UI labels, switch poles, and numeric readouts never drop below 11px (11pt on iOS) and never wrap onto two lines on the faceplate.",
+        "section": "typography"
+      },
+      {
+        "name": "The Offset-Shadow Realism Rule",
+        "body": "Every shadow carries a downward vertical offset mimicking overhead studio lighting\u2014never zero-offset neon glow halos.",
+        "section": "elevation"
+      }
+    ],
+    "dos": [
+      "Do preserve AIDA-X's original vivid acid-lime low-poly geometric triangle mosaic (graphics/background.svg) inside the upper amp-head baffle alongside centered AX / AIDA DSP / AI CRAFTED TONE branding.",
+      "Do bind every control range, default, unit, enum label, 60 fps MeterReading, and ModelInputSize state strictly to aidadx_core::pipeline (PARAMETERS, EngineOutputs, MeterBallistics).",
+      "Do map the bottom FINE-TUNE bar exclusively to AIDA-X's 7 real core trim parameters (EQBYPASS, DCBLOCKER, BFREQ, MFREQ, MIDQ, TFREQ, ANTIALIASING showing \"Off\" at 0.0).",
+      "Do reflow compact portrait screens (<= 860px / iPhone AUv3) into the stacked single-column touch layout (>= 44x44 pt hit targets) rather than shrinking the 16:9 desktop stage."
+    ],
+    "donts": [
+      "Don't render a perforated hex/diamond speaker mesh or glowing vacuum-tube window in place of AIDA-X's acid-lime triangle-mosaic upper baffle.",
+      "Don't reintroduce the legacy C++ inverted-purple outer window border or rotate fixed-resolution PNG knob bitmaps.",
+      "Don't invent non-existent DSP pedals or effects (NOISE GATE, OVERDRIVE, REVERB) in UI labels, tickets, or documentation.",
+      "Don't embed egui inside iOS AUv3; iOS uses native SwiftUI (UIHostingController in AUViewController) backed by DESIGN.md tokens and the aidadx_core::pipeline C-ABI."
+    ]
+  }
+}

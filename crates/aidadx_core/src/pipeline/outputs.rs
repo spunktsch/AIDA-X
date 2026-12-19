@@ -1,0 +1,210 @@
+//! Lock-free atomic engine outputs (`ModelInSize`, `MeterIn`, `MeterOut`, and meter reset
+//! request), implemented with `std::sync::atomic` only.
+
+use std::fmt;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+
+use super::params::{ModelInputSize, ParameterIndex};
+
+/// Lock-free `f32` backed by [`AtomicU32`] bit casts (`f32::to_bits` / `f32::from_bits`).
+///
+/// Kept MSRV-1.75 safe without requiring external crates such as `atomic_float`.
+pub struct AtomicF32(AtomicU32);
+
+impl AtomicF32 {
+    /// Creates a new [`AtomicF32`] holding `value`.
+    #[inline]
+    pub fn new(value: f32) -> Self {
+        Self(AtomicU32::new(value.to_bits()))
+    }
+
+    /// Loads the stored `f32` with the given memory ordering.
+    #[inline]
+    pub fn load(&self, order: Ordering) -> f32 {
+        f32::from_bits(self.0.load(order))
+    }
+
+    /// Stores `value` with the given memory ordering.
+    #[inline]
+    pub fn store(&self, value: f32, order: Ordering) {
+        self.0.store(value.to_bits(), order);
+    }
+
+    /// Atomically swaps `value` in and returns the previous value.
+    #[inline]
+    pub fn swap(&self, value: f32, order: Ordering) -> f32 {
+        f32::from_bits(self.0.swap(value.to_bits(), order))
+    }
+}
+
+impl Default for AtomicF32 {
+    #[inline]
+    fn default() -> Self {
+        Self(AtomicU32::new(0))
+    }
+}
+
+impl fmt::Debug for AtomicF32 {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Debug::fmt(&self.load(Ordering::Relaxed), f)
+    }
+}
+
+/// Values DPF exposed as *output* parameters (`ModelInSize`, `MeterIn`, `MeterOut`), plus
+/// the `setState("reset-meters", ...)` command flag.
+#[derive(Debug)]
+pub struct EngineOutputs {
+    /// `kParameterModelInputSize` (`21`): `0 = ERROR`, `1 = SNAPSHOT`,
+    /// `2 = WITH 1 PARAM`, `3 = WITH 2 PARAMS`.
+    pub model_input_size: AtomicU32,
+    /// `kParameterMeterIn` (`22`): linear input peak amplitude.
+    pub meter_in: AtomicF32,
+    /// `kParameterMeterOut` (`23`): linear output peak amplitude.
+    pub meter_out: AtomicF32,
+    /// Equivalent of DPF `setState("reset-meters", "")`.
+    pub reset_meters: AtomicBool,
+    /// Set when `AidaEngine` publishes a new 60 Hz meter window so [`Self::take_meters`]
+    /// only arms [`Self::reset_meters`] once per published window (matching DPF
+    /// `parameterChanged` -> `resetOnNextIdle` -> `uiIdle`).
+    meter_published: AtomicBool,
+}
+
+impl EngineOutputs {
+    /// Creates a new [`EngineOutputs`] with zeroed peaks and `reset_meters = true`
+    /// (matching `AidaDSPLoaderPlugin` startup state).
+    pub fn new() -> Self {
+        Self {
+            model_input_size: AtomicU32::new(0),
+            meter_in: AtomicF32::new(0.0),
+            meter_out: AtomicF32::new(0.0),
+            reset_meters: AtomicBool::new(true),
+            meter_published: AtomicBool::new(false),
+        }
+    }
+
+    /// Returns the active model's typed [`ModelInputSize`].
+    #[inline]
+    pub fn model_input_size(&self) -> ModelInputSize {
+        ModelInputSize::from_input_size(self.model_input_size.load(Ordering::Relaxed))
+    }
+
+    /// Reads `(meter_in, meter_out)` as linear peak amplitudes without requesting a reset.
+    #[inline]
+    pub fn meters(&self) -> (f32, f32) {
+        (
+            self.meter_in.load(Ordering::Relaxed),
+            self.meter_out.load(Ordering::Relaxed),
+        )
+    }
+
+    /// Arms a meter reset (`setState("reset-meters", "")`) for the next processed block.
+    #[inline]
+    pub fn request_meter_reset(&self) {
+        self.reset_meters.store(true, Ordering::Relaxed);
+    }
+
+    /// Stores newly published `(meter_in, meter_out)` peaks and marks a fresh meter window
+    /// available for [`Self::take_meters`].
+    #[cfg(any(feature = "rtneural", feature = "candle", test))]
+    #[inline]
+    pub(crate) fn publish_meters(&self, meter_in: f32, meter_out: f32) {
+        self.meter_in.store(meter_in, Ordering::Relaxed);
+        self.meter_out.store(meter_out, Ordering::Relaxed);
+        self.meter_published.store(true, Ordering::Release);
+    }
+
+    /// Clears the published-window latch when a meter reset fires on the audio thread.
+    #[cfg(any(feature = "rtneural", feature = "candle", test))]
+    #[inline]
+    pub(crate) fn clear_meter_published(&self) {
+        self.meter_published.store(false, Ordering::Relaxed);
+    }
+
+    /// Reads `(meter_in, meter_out)` and requests a meter reset when a new meter window has
+    /// been published since the last consume/reset, matching the DPF UI `parameterChanged`
+    /// + `uiIdle` consume-and-reset cycle (`src/aidadsp-ui.cpp:313-320, 676-682`).
+    #[inline]
+    pub fn take_meters(&self) -> (f32, f32) {
+        let published = self.meter_published.swap(false, Ordering::AcqRel);
+        let peaks = self.meters();
+        if published {
+            self.request_meter_reset();
+        }
+        peaks
+    }
+
+    /// Reads one of the output parameters (`21..=23`) as a plain `f32`, or returns `None`
+    /// for input parameters (`0..=20`).
+    #[inline]
+    pub fn value(&self, index: ParameterIndex) -> Option<f32> {
+        match index {
+            ParameterIndex::ModelInputSize => {
+                Some(self.model_input_size.load(Ordering::Relaxed) as f32)
+            }
+            ParameterIndex::MeterIn => Some(self.meter_in.load(Ordering::Relaxed)),
+            ParameterIndex::MeterOut => Some(self.meter_out.load(Ordering::Relaxed)),
+            _ => None,
+        }
+    }
+}
+
+impl Default for EngineOutputs {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn atomic_f32_round_trips_and_formats() {
+        let a = AtomicF32::default();
+        assert_eq!(a.load(Ordering::Relaxed), 0.0);
+        a.store(-0.75, Ordering::SeqCst);
+        assert_eq!(a.load(Ordering::SeqCst), -0.75);
+        assert_eq!(a.swap(1.25, Ordering::AcqRel), -0.75);
+        assert_eq!(a.load(Ordering::Acquire), 1.25);
+        assert_eq!(format!("{a:?}"), "1.25");
+    }
+
+    #[test]
+    fn outputs_value_and_helpers_report_21_to_23() {
+        let out = EngineOutputs::default();
+        assert_eq!(out.model_input_size(), ModelInputSize::Error);
+        assert_eq!(out.meters(), (0.0, 0.0));
+        assert!(out.reset_meters.load(Ordering::Relaxed));
+
+        out.reset_meters.store(false, Ordering::Relaxed);
+        out.model_input_size.store(2, Ordering::Relaxed);
+        out.meter_in.store(0.42, Ordering::Relaxed);
+        out.meter_out.store(0.84, Ordering::Relaxed);
+
+        assert_eq!(out.model_input_size(), ModelInputSize::WithOneParam);
+        assert_eq!(out.value(ParameterIndex::ModelInputSize), Some(2.0));
+        assert_eq!(out.value(ParameterIndex::MeterIn), Some(0.42));
+        assert_eq!(out.value(ParameterIndex::MeterOut), Some(0.84));
+        assert_eq!(out.value(ParameterIndex::INLPF), None);
+        assert_eq!(out.value(ParameterIndex::DCBLOCKER), None);
+
+        // Polling `take_meters()` before `publish_meters` does not spuriously arm `reset_meters`.
+        assert_eq!(out.take_meters(), (0.42, 0.84));
+        assert!(!out.reset_meters.load(Ordering::Relaxed));
+
+        // Once the engine publishes a window, `take_meters()` arms `reset_meters` exactly once.
+        out.publish_meters(0.42, 0.84);
+        assert_eq!(out.take_meters(), (0.42, 0.84));
+        assert!(out.reset_meters.load(Ordering::Relaxed));
+        out.reset_meters.store(false, Ordering::Relaxed);
+        assert_eq!(out.take_meters(), (0.42, 0.84));
+        assert!(!out.reset_meters.load(Ordering::Relaxed));
+
+        // Audio-thread reset clears any unconsumed publish latch.
+        out.publish_meters(0.5, 0.6);
+        out.clear_meter_published();
+        assert_eq!(out.take_meters(), (0.5, 0.6));
+        assert!(!out.reset_meters.load(Ordering::Relaxed));
+        assert!(format!("{out:?}").contains("0.5"));
+    }
+}

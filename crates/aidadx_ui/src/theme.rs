@@ -1,0 +1,265 @@
+//! Normative Comp 3 design tokens and 4-zone proportional stage geometry
+//! (`DESIGN.md` — *"The Acid-Lime Boutique Head"*, `.impeccable/design.json`,
+//! and `docs/ui-preview/styles.css`).
+//!
+//! Shared across desktop (`egui` + `wgpu`), Web/WASM, and iOS (`SwiftUI` via `aidadx_ios`).
+
+use aidadx_core::pipeline::MeterColor;
+
+/// Simple `[R, G, B, A]` sRGB color token usable with or without `egui`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct RgbaColor(pub [u8; 4]);
+
+impl RgbaColor {
+    /// Constructs an opaque sRGB color from `(r, g, b)`.
+    pub const fn rgb(r: u8, g: u8, b: u8) -> Self {
+        Self([r, g, b, 255])
+    }
+
+    /// Constructs a straight-alpha sRGB color from `(r, g, b, a)`.
+    pub const fn rgba(r: u8, g: u8, b: u8, a: u8) -> Self {
+        Self([r, g, b, a])
+    }
+
+    /// Returns `[r, g, b, a]`.
+    pub const fn to_array(self) -> [u8; 4] {
+        self.0
+    }
+
+    #[cfg(feature = "gpu")]
+    /// Converts into an `egui::Color32` (`from_rgba_unmultiplied`).
+    pub fn to_color32(self) -> egui::Color32 {
+        let [r, g, b, a] = self.0;
+        egui::Color32::from_rgba_unmultiplied(r, g, b, a)
+    }
+}
+
+// ==================== NORMATIVE PALETTE (DESIGN.MD) ====================
+// Note: `The No-Purple-Frame Rule` — legacy C++ inverted-purple window borders are banned.
+
+/// Ambient studio stage obsidian backdrop (`#121210`).
+pub const STAGE_OBSIDIAN: RgbaColor = RgbaColor::rgb(0x12, 0x12, 0x10);
+/// Center radial studio stage highlight (`#1F1F1C`).
+pub const STAGE_RADIAL_CENTER: RgbaColor = RgbaColor::rgb(0x1F, 0x1F, 0x1C);
+/// Top utility header bar charcoal (`#222220`).
+pub const HEADER_CHARCOAL: RgbaColor = RgbaColor::rgb(0x22, 0x22, 0x20);
+/// Bottom `FINE-TUNE` bar charcoal (`#171716`).
+pub const FOOTER_CHARCOAL: RgbaColor = RgbaColor::rgb(0x17, 0x17, 0x16);
+/// Utility bar structural 1px divider (`#33322E`).
+pub const BAR_BORDER: RgbaColor = RgbaColor::rgb(0x33, 0x32, 0x2E);
+/// Recessed `.json`/`.wav` file-loader slot background (`#181816`).
+pub const SLOT_RECESS: RgbaColor = RgbaColor::rgb(0x18, 0x18, 0x16);
+/// Recessed file-loader slot border (`#3A3934`).
+pub const SLOT_BORDER: RgbaColor = RgbaColor::rgb(0x3A, 0x39, 0x34);
+/// File-loader slot hover border (`#57564E`).
+pub const SLOT_BORDER_HOVER: RgbaColor = RgbaColor::rgb(0x57, 0x56, 0x4E);
+/// Signal-chain node & meter pill surface (`#1F201D`).
+pub const PILL_SURFACE: RgbaColor = RgbaColor::rgb(0x1F, 0x20, 0x1D);
+/// Signal-chain node & meter pill neutral border (`#3E3F39`).
+pub const PILL_BORDER: RgbaColor = RgbaColor::rgb(0x3E, 0x3F, 0x39);
+/// Engaged signal-chain stage pill dark olive ground (`#2A3911`).
+pub const PILL_ACTIVE_OLIVE: RgbaColor = RgbaColor::rgb(0x2A, 0x39, 0x11);
+/// Recessed warm-bronze faceplate dark ground (`#1C170C`).
+pub const FACEPLATE_BRONZE_DARK: RgbaColor = RgbaColor::rgb(0x1C, 0x17, 0x0C);
+/// Recessed warm-bronze faceplate warm highlight (`#2A220F`).
+pub const FACEPLATE_BRONZE_WARM: RgbaColor = RgbaColor::rgb(0x2A, 0x22, 0x0F);
+
+/// Canonical AIDA-X vivid acid-lime (`#9EF902`).
+pub const ACID_LIME: RgbaColor = RgbaColor::rgb(0x9E, 0xF9, 0x02);
+/// Bright acid-lime focus/active highlight (`#CDFF05`).
+pub const ACID_LIME_BRIGHT: RgbaColor = RgbaColor::rgb(0xCD, 0xFF, 0x05);
+/// Deep acid-lime mosaic anchor (`#8BF700`).
+pub const ACID_LIME_DEEP: RgbaColor = RgbaColor::rgb(0x8B, 0xF7, 0x00);
+/// Signal-chain horizontal wire muted olive endpoint (`#5E8414`).
+pub const SIGNAL_WIRE_OLIVE: RgbaColor = RgbaColor::rgb(0x5E, 0x84, 0x14);
+/// Upper baffle forest-black primary display ink (`#162406`, `>= 7.5:1` on lime).
+pub const BAFFLE_INK: RgbaColor = RgbaColor::rgb(0x16, 0x24, 0x06);
+/// Upper baffle forest-black subtitle ink (`#243807`).
+pub const BAFFLE_SUB_INK: RgbaColor = RgbaColor::rgb(0x24, 0x38, 0x07);
+
+/// Safe peak meter green (`#A4F44D`).
+pub const METER_GREEN: RgbaColor = RgbaColor::rgb(0xA4, 0xF4, 0x4D);
+/// Headroom warning peak meter yellow (`#F4F14D`).
+pub const METER_YELLOW: RgbaColor = RgbaColor::rgb(0xF4, 0xF1, 0x4D);
+/// Clipping peak meter red (`#F44D50`).
+pub const METER_RED: RgbaColor = RgbaColor::rgb(0xF4, 0x4D, 0x50);
+/// Unlit segmented meter cell (`#252621`).
+pub const METER_UNLIT: RgbaColor = RgbaColor::rgb(0x25, 0x26, 0x21);
+/// Recessed segmented meter well (`#10100E`).
+pub const METER_WELL: RgbaColor = RgbaColor::rgb(0x10, 0x10, 0x0E);
+
+/// Primary warm ivory silkscreen lettering (`#DBD8CE`).
+pub const SILKSCREEN_IVORY: RgbaColor = RgbaColor::rgb(0xDB, 0xD8, 0xCE);
+/// Secondary warm brass silkscreen headers, ticks, and numeric readouts (`#CFC7B2`).
+pub const SILKSCREEN_BRASS: RgbaColor = RgbaColor::rgb(0xCF, 0xC7, 0xB2);
+/// Minor dial tick stroke (`#8F8875`).
+pub const DIAL_TICK_MINOR: RgbaColor = RgbaColor::rgb(0x8F, 0x88, 0x75);
+/// Silkscreened dial numeral stroke (`#B5AD98`).
+pub const DIAL_NUMERAL_STROKE: RgbaColor = RgbaColor::rgb(0xB5, 0xAD, 0x98);
+/// Muted inactive switch pole & secondary status ink (`#A6A59C`).
+pub const SILKSCREEN_MUTED: RgbaColor = RgbaColor::rgb(0xA6, 0xA5, 0x9C);
+/// Riveted gunmetal cabinet badge lettering (`#A7A295`).
+pub const CABINET_BADGE_INK: RgbaColor = RgbaColor::rgb(0xA7, 0xA2, 0x95);
+/// Locked conditioning knob tint (`#7E7A70`).
+pub const KNOB_LOCKED: RgbaColor = RgbaColor::rgb(0x7E, 0x7A, 0x70);
+
+/// Maps a core [`MeterColor`] directly to its single-source `DESIGN.md` [`RgbaColor`].
+pub const fn meter_color_rgba(color: MeterColor) -> RgbaColor {
+    let [r, g, b] = color.rgb();
+    RgbaColor::rgb(r, g, b)
+}
+
+// ==================== STAGE & TYPOGRAPHY CONSTANTS ====================
+
+/// Default logical `16:9` desktop stage width in points (`1280x720`).
+pub const DEFAULT_STAGE_WIDTH: f32 = 1280.0;
+/// Default logical `16:9` desktop stage height in points (`1280x720`).
+pub const DEFAULT_STAGE_HEIGHT: f32 = 720.0;
+/// Compact `16:9` desktop stage width (`1120x630`).
+pub const COMPACT_STAGE_WIDTH: f32 = 1120.0;
+/// Compact `16:9` desktop stage height (`1120x630`).
+pub const COMPACT_STAGE_HEIGHT: f32 = 630.0;
+/// Minimum resizable `16:9` desktop window width (`960x540`).
+pub const MIN_STAGE_WIDTH: f32 = 960.0;
+/// Minimum resizable `16:9` desktop window height (`960x540`).
+pub const MIN_STAGE_HEIGHT: f32 = 540.0;
+/// Target desktop aspect ratio (`16.0 / 9.0`).
+pub const STAGE_ASPECT_RATIO: f32 = 16.0 / 9.0;
+/// Minimum functional UI font size in logical points (`The 11px Silkscreen Floor Rule`).
+pub const MIN_UI_FONT_PX: f32 = 11.0;
+
+/// Axis-aligned rectangle in logical points (`x`, `y`, `w`, `h`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LogicalRect {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+}
+
+impl LogicalRect {
+    pub const fn new(x: f32, y: f32, w: f32, h: f32) -> Self {
+        Self { x, y, w, h }
+    }
+
+    pub fn right(self) -> f32 {
+        self.x + self.w
+    }
+
+    pub fn bottom(self) -> f32 {
+        self.y + self.h
+    }
+
+    pub fn center(self) -> (f32, f32) {
+        (self.x + self.w * 0.5, self.y + self.h * 0.5)
+    }
+
+    /// Evaluates a sub-rectangle expressed as `[0.0..1.0]` fractions of `self`.
+    pub fn sub_rect(
+        self,
+        left_frac: f32,
+        top_frac: f32,
+        width_frac: f32,
+        height_frac: f32,
+    ) -> Self {
+        Self {
+            x: self.x + self.w * left_frac,
+            y: self.y + self.h * top_frac,
+            w: self.w * width_frac,
+            h: self.h * height_frac,
+        }
+    }
+
+    /// Evaluates a 2D point expressed as `[0.0..1.0]` fractions of `self`.
+    pub fn point_at(self, x_frac: f32, y_frac: f32) -> (f32, f32) {
+        (self.x + self.w * x_frac, self.y + self.h * y_frac)
+    }
+
+    #[cfg(feature = "gpu")]
+    pub fn to_egui(self) -> egui::Rect {
+        egui::Rect::from_min_size(egui::pos2(self.x, self.y), egui::vec2(self.w, self.h))
+    }
+}
+
+/// Five silkscreened faceplate section headers registered onto `amp-head-chassis.png` (`y = 66.43%`).
+pub const FACEPLATE_HEADERS: [(&str, f32); 5] = [
+    ("POWER & INPUT", 0.1466),
+    ("NEURAL", 0.3422),
+    ("TONE STACK", 0.5526),
+    ("POWER AMP", 0.7393),
+    ("MASTER", 0.8818),
+];
+
+/// Computed 4-zone Comp 3 stage geometry fitted inside an arbitrary host viewport.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct StageLayout {
+    /// Full host viewport bounds.
+    pub viewport: LogicalRect,
+    /// Fitted `16:9` plugin stage bounds (letterboxed/pillarboxed on `#121210` if host ratio differs).
+    pub stage: LogicalRect,
+    /// Proportional horizontal scale relative to [`DEFAULT_STAGE_WIDTH`] (`1280.0`).
+    pub scale: f32,
+    /// Zone 1: Top Studio Utility Header (`6.085%` of stage height).
+    pub top_bar: LogicalRect,
+    /// Zone 2: Centered Signal-Chain Strip (`left: 21.4%, top: 8.15%, width: 57.2%, height: 6.1%`).
+    pub signal_chain_strip: LogicalRect,
+    /// Zone 3: Physical Black-Tolex Amp-Head Cabinet (`left: 2.381%, top: 16.138%, width: 95.238%, height: 75.926%`).
+    pub amp_head_unit: LogicalRect,
+    /// Upper Recessed Acid-Lime Triangle-Mosaic Baffle inside `amp_head_unit`.
+    pub baffle_stage: LogicalRect,
+    /// Faceted Emerald Pilot Jewel bounds inside `amp_head_unit`.
+    pub pilot_jewel: LogicalRect,
+    /// Zone 4: Bottom `FINE-TUNE` Studio Trim Bar (`bottom 7.67%` of stage height).
+    pub bottom_bar: LogicalRect,
+}
+
+impl StageLayout {
+    /// Computes the `16:9` Comp 3 4-zone geometry for a logical viewport `(viewport_w, viewport_h)`,
+    /// enforcing the `960x540` minimum stage floor when clamping is requested.
+    pub fn compute(viewport_w: f32, viewport_h: f32) -> Self {
+        let vw = viewport_w.max(MIN_STAGE_WIDTH);
+        let vh = viewport_h.max(MIN_STAGE_HEIGHT);
+        let viewport = LogicalRect::new(0.0, 0.0, vw, vh);
+
+        let (stage_w, stage_h) = if vw / vh > STAGE_ASPECT_RATIO {
+            let h = vh;
+            (h * STAGE_ASPECT_RATIO, h)
+        } else {
+            let w = vw;
+            (w, w / STAGE_ASPECT_RATIO)
+        };
+
+        let stage = LogicalRect::new((vw - stage_w) * 0.5, (vh - stage_h) * 0.5, stage_w, stage_h);
+        let scale = stage.w / DEFAULT_STAGE_WIDTH;
+
+        let top_bar = stage.sub_rect(0.0, 0.0, 1.0, 0.06085);
+        let signal_chain_strip = stage.sub_rect(0.214, 0.0815, 0.572, 0.061);
+        let amp_head_unit = stage.sub_rect(0.02381, 0.16138, 0.95238, 0.75926);
+        let baffle_stage = amp_head_unit.sub_rect(0.03203, 0.12718, 0.93594, 0.50174);
+        let pilot_jewel = amp_head_unit.sub_rect(0.06719, 0.7108, 0.04375, 0.09756);
+        let bottom_bar = stage.sub_rect(0.0, 1.0 - 0.0767, 1.0, 0.0767);
+
+        Self {
+            viewport,
+            stage,
+            scale,
+            top_bar,
+            signal_chain_strip,
+            amp_head_unit,
+            baffle_stage,
+            pilot_jewel,
+            bottom_bar,
+        }
+    }
+
+    /// Scales a `cqw`-like font size (`pct_of_stage_width`, e.g. `0.0080` for `0.80cqw`)
+    /// while enforcing [`MIN_UI_FONT_PX`] (`11.0` logical px) for functional UI copy.
+    pub fn ui_font_px(&self, cqw_fraction: f32) -> f32 {
+        (self.stage.w * cqw_fraction).max(MIN_UI_FONT_PX)
+    }
+
+    /// Scales a display headline font size (`AIDA DSP`, `AI CRAFTED TONE`, `AIDA-X` wordmark).
+    pub fn display_font_px(&self, cqw_fraction: f32) -> f32 {
+        (self.stage.w * cqw_fraction).max(MIN_UI_FONT_PX)
+    }
+}

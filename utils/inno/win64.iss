@@ -43,7 +43,7 @@ Source: "@BINDIR@/AIDA-X.exe"; DestDir: "{app}"; Components: standalone; Flags: 
 Source: "@BINDIR@/AIDA-X.clap"; DestDir: "{commoncf64}\CLAP"; Components: clap; Flags: ignoreversion;
 Source: "@BINDIR@/AIDA-X.lv2/*.*"; DestDir: "{commoncf64}\LV2\AIDA-X.lv2"; Components: lv2; Flags: ignoreversion recursesubdirs;
 Source: "@BINDIR@/AIDA-X-vst2.dll"; DestDir: "{code:GetVST2Dir}"; Components: vst2; Flags: ignoreversion;
-Source: "@BINDIR@/AIDA-X.vst3"; DestDir: "{commoncf64}\VST3"; Components: vst3; Flags: ignoreversion recursesubdirs;
+Source: "@BINDIR@/AIDA-X.vst3/*"; DestDir: "{commoncf64}\VST3\AIDA-X.vst3"; Components: vst3; Flags: ignoreversion recursesubdirs createallsubdirs;
 
 [Icons]
 Name: "{commonprograms}\AIDA-X"; Filename: "{app}\AIDA-X.exe"; Components: standalone; Comment: "AIDA-X Standalone";

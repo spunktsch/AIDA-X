@@ -3,6 +3,8 @@ project(AIDA-X VERSION 1.1.0)
 
 set(CMAKE_POLICY_DEFAULT_CMP0063 NEW)
 set(CMAKE_POLICY_DEFAULT_CMP0069 NEW)
+# RTNeural submodule declares cmake_minimum_required(VERSION 3.1), rejected by CMake >= 4.0 without this.
+set(CMAKE_POLICY_VERSION_MINIMUM 3.5 CACHE STRING "Minimum CMake policy version for submodules")
 
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_CXX_STANDARD 17)
@@ -119,7 +121,7 @@ add_custom_command(
   PRE_BUILD
   COMMAND ${CMAKE_SOURCE_DIR}/modules/dpf/utils/res2c.py Files ${CMAKE_SOURCE_DIR}/files ${CMAKE_BINARY_DIR}
   MAIN_DEPENDENCY ${CMAKE_SOURCE_DIR}/files
-  OUTPUT Files.cpp
+  OUTPUT Files.cpp Files.hpp
   WORKING_DIRECTORY ${CMAKE_BINARY_DIR}
 )
 
@@ -127,9 +129,25 @@ add_custom_command(
   PRE_BUILD
   COMMAND ${CMAKE_SOURCE_DIR}/modules/dpf/utils/res2c.py Graphics ${CMAKE_SOURCE_DIR}/graphics/png ${CMAKE_BINARY_DIR}
   MAIN_DEPENDENCY ${CMAKE_SOURCE_DIR}/graphics
-  OUTPUT Graphics.cpp
+  OUTPUT Graphics.cpp Graphics.hpp
   WORKING_DIRECTORY ${CMAKE_BINARY_DIR}
 )
+
+# Both AIDA-X and AIDA-X-Standalone compile the generated sources. With the Makefile generator each
+# target would otherwise run res2c.py on its own, racing on Files.hpp/Graphics.hpp under parallel builds.
+# A single custom target generates them once, before either plugin's DSP/UI libraries are compiled.
+add_custom_target(AIDA-X-resources
+  DEPENDS
+    ${CMAKE_CURRENT_BINARY_DIR}/Files.cpp
+    ${CMAKE_CURRENT_BINARY_DIR}/Files.hpp
+    ${CMAKE_CURRENT_BINARY_DIR}/Graphics.cpp
+    ${CMAKE_CURRENT_BINARY_DIR}/Graphics.hpp
+)
+foreach(_aidax_target AIDA-X-dsp AIDA-X-ui AIDA-X-Standalone-dsp AIDA-X-Standalone-ui)
+  if(TARGET ${_aidax_target})
+    add_dependencies(${_aidax_target} AIDA-X-resources)
+  endif()
+endforeach()
 
 # set up extra standalone details
 set_target_properties(AIDA-X-Standalone-jack PROPERTIES OUTPUT_NAME "AIDA-X")
@@ -158,10 +176,10 @@ add_custom_command(
   POST_BUILD
   COMMAND utils/windows-installer.sh "${CMAKE_BINARY_DIR}" "${CMAKE_PROJECT_VERSION}"
   DEPENDS AIDA-X-clap AIDA-X-lv2 AIDA-X-lv2-ui AIDA-X-vst2 AIDA-X-vst3 AIDA-X-Standalone-jack
-  OUTPUT "${CMAKE_SOURCE_DIR}/utils/inno/AIDA-X-${CMAKE_PROJECT_VERSION}-win64-installer.exe"
+  OUTPUT "${CMAKE_BINARY_DIR}/AIDA-X-${CMAKE_PROJECT_VERSION}-win64-installer.exe"
   WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
 )
 add_custom_target(AIDA-X-Installer ALL
-  DEPENDS "${CMAKE_SOURCE_DIR}/utils/inno/AIDA-X-${CMAKE_PROJECT_VERSION}-win64-installer.exe"
+  DEPENDS "${CMAKE_BINARY_DIR}/AIDA-X-${CMAKE_PROJECT_VERSION}-win64-installer.exe"
 )
 endif()

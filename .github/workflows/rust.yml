@@ -1,0 +1,311 @@
+# Rust rewrite (crates/): test, lint, bundle (Standalone + CLAP + VST3) and release (TICKET-013, TICKET-010).
+#
+# The shipping C++/DPF plugin is still built by build.yml, which stays untouched until the
+# Rust plugin replaces it. Only the RTNeural submodule is needed here (its Eigen and json
+# copies are in-tree; its nested xsimd submodule and dpf/dr_libs/FFTConvolver/r8brain/
+# dpf-widgets are only used by the C++ build), so checkout skips the other submodules.
+#
+# Linux native jobs install `libasound2-dev` for `cpal` ALSA audio I/O (`winit` uses
+# `x11-dl` + `wayland-dlopen` and `rfd` uses pure-Rust `xdg-portal`, so no X11/GTK C headers
+# are needed). `windows-x64-gnu` cross-compiles Windows (`AIDA-X.exe` + `.clap` + `.vst3`)
+# directly on Ubuntu via `mingw-w64` with statically linked `libstdc++` and `libwinpthread`.
+
+name: rust
+
+# push only for main + release tags: feature branches are covered by their pull_request run.
+# Running both doubled every macOS job (Free plan: max 5 concurrent macOS jobs), so jobs
+# queued until GitHub gave up ("job was not acquired by Runner"). Branches without a PR can be
+# built manually via workflow_dispatch.
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  # Superseded runs free their (macOS) runners; release tag runs are never cancelled.
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+
+jobs:
+  clippy:
+    name: clippy
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - name: Fetch RTNeural submodule
+        run: git submodule update --init --depth 1 modules/rtneural
+      - name: Install ALSA dev headers
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libasound2-dev
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: clippy
+      - name: cargo clippy
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+  build:
+    name: build (${{ matrix.name }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: linux-x64
+            os: ubuntu-24.04
+            target: ""
+          - name: linux-arm64
+            os: ubuntu-24.04-arm
+            target: ""
+          - name: windows-x64
+            os: windows-latest
+            target: ""
+          - name: windows-x64-gnu
+            os: ubuntu-24.04
+            target: x86_64-pc-windows-gnu
+          - name: macos-universal
+            os: macos-15
+            target: ""
+            targets: x86_64-apple-darwin,aarch64-apple-darwin
+            universal: true
+    steps:
+      - uses: actions/checkout@v7
+      - name: Fetch RTNeural submodule
+        shell: bash
+        run: git submodule update --init --depth 1 modules/rtneural
+      - name: Install Linux audio / cross-compilation packages
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          if [[ "${{ matrix.target }}" == "x86_64-pc-windows-gnu" ]]; then
+            sudo apt-get install -y --no-install-recommends \
+              gcc-mingw-w64-x86-64-posix g++-mingw-w64-x86-64-posix zip
+          else
+            sudo apt-get install -y --no-install-recommends \
+              libasound2-dev libvulkan1 mesa-vulkan-drivers zip
+          fi
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.targets || matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.name }}
+
+      - name: cargo test
+        if: matrix.target == ''
+        run: cargo test --workspace --locked
+
+      - name: Bundle standalone + plugin (Standalone + CLAP + VST3 + LV2 + AU)
+        if: matrix.universal != true
+        shell: bash
+        run: |
+          if [[ -n "${{ matrix.target }}" ]]; then
+            cargo xtask bundle aidadx_plugin --release --locked --target "${{ matrix.target }}"
+          else
+            cargo xtask bundle aidadx_plugin --release --locked
+          fi
+          ls -la target/bundled
+
+      - name: Bundle universal macOS plugin (Standalone + CLAP + VST3 + LV2 + AU)
+        if: matrix.universal == true
+        shell: bash
+        env:
+          MACOSX_DEPLOYMENT_TARGET: "10.15"
+        run: |
+          cargo xtask bundle-universal aidadx_plugin --release --locked
+          ls -la target/bundled
+
+      - name: Smoke-test bundled standalone binary & macOS universal AUv2 (lipo + auval)
+        if: matrix.target == ''
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "$RUNNER_OS" == "Windows" ]]; then
+            ./target/bundled/AIDA-X.exe --version
+          elif [[ "$RUNNER_OS" == "macOS" ]]; then
+            bins=(
+              "./target/bundled/AIDA-X.app/Contents/MacOS/AIDA-X"
+              "./target/bundled/AIDA-X.clap/Contents/MacOS/AIDA-X"
+              "./target/bundled/AIDA-X.vst3/Contents/MacOS/AIDA-X"
+              "./target/bundled/AIDA-X.component/Contents/MacOS/AIDA-X"
+              "./target/bundled/AIDA-X.lv2/AIDA-X_dsp.dylib"
+            )
+            if [[ -f "./target/bundled/AIDA-X.lv2/AIDA-X_ui.dylib" ]]; then
+              bins+=("./target/bundled/AIDA-X.lv2/AIDA-X_ui.dylib")
+            fi
+            for bin in "${bins[@]}"; do
+              info="$(lipo -info "$bin")"
+              echo "$info"
+              if [[ "$info" != *"x86_64"* || "$info" != *"arm64"* ]]; then
+                echo "ERROR: Expected universal (x86_64 + arm64) binary at '$bin', got: $info" >&2
+                exit 1
+              fi
+            done
+            ./target/bundled/AIDA-X.app/Contents/MacOS/AIDA-X --version
+            mkdir -p "$HOME/Library/Audio/Plug-Ins/Components"
+            rm -rf "$HOME/Library/Audio/Plug-Ins/Components/AIDA-X.component"
+            cp -R ./target/bundled/AIDA-X.component "$HOME/Library/Audio/Plug-Ins/Components/AIDA-X.component"
+            killall -9 AudioComponentRegistrar >/dev/null 2>&1 || true
+            auval -v aufx aida Aida
+          else
+            ./target/bundled/AIDA-X --version
+          fi
+
+      - name: Package bundles (zip + SHA-256)
+        shell: bash
+        run: |
+          set -euo pipefail
+          archive="AIDA-X-${{ matrix.name }}.zip"
+          mkdir -p dist
+          cd target/bundled
+          extra_bundles=()
+          if [[ "${{ matrix.target }}" == *windows* || "$RUNNER_OS" == "Windows" ]]; then
+            standalone_item="AIDA-X.exe"
+          elif [[ "$RUNNER_OS" == "macOS" ]]; then
+            standalone_item="AIDA-X.app"
+            extra_bundles+=("AIDA-X.component")
+          else
+            standalone_item="AIDA-X"
+          fi
+          if [[ "$RUNNER_OS" == "Windows" ]]; then
+            7z a -tzip "../../dist/$archive" "$standalone_item" AIDA-X.clap AIDA-X.vst3 AIDA-X.lv2 "${extra_bundles[@]}"
+          else
+            # -y keeps symlinks inside macOS bundles as symlinks.
+            zip -r -y "../../dist/$archive" "$standalone_item" AIDA-X.clap AIDA-X.vst3 AIDA-X.lv2 "${extra_bundles[@]}"
+          fi
+          cd ../../dist
+          if command -v sha256sum >/dev/null 2>&1; then
+            sha256sum "$archive" > "$archive.sha256"
+          else
+            shasum -a 256 "$archive" > "$archive.sha256"
+          fi
+          cat "$archive.sha256"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: AIDA-X-${{ matrix.name }}
+          path: |
+            dist/AIDA-X-${{ matrix.name }}.zip
+            dist/AIDA-X-${{ matrix.name }}.zip.sha256
+          if-no-files-found: error
+
+  # clap-validator + pluginval + LV2 validation on the bundles built above. Blocking since the
+  # first green run (42413331345) verified the pinned validator URLs in scripts/validate-plugin.*.
+  validate:
+    name: validate (${{ matrix.name }})
+    needs: build
+    # `needs: build` waits for the whole matrix, but only the linux-x64/windows-x64 artifacts are used.
+    # Run even if a macOS leg failed or was cancelled (runner capacity); a missing Linux/Windows
+    # artifact still fails this job in download-artifact. Skipped only when the run itself is cancelled.
+    if: ${{ !cancelled() }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: linux-x64
+            os: ubuntu-24.04
+          - name: windows-x64
+            os: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: AIDA-X-${{ matrix.name }}
+          path: dist
+
+      - name: Validate (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          set -euo pipefail
+          (cd dist && sha256sum -c "AIDA-X-${{ matrix.name }}.zip.sha256")
+          mkdir -p target/bundled
+          unzip -q -o "dist/AIDA-X-${{ matrix.name }}.zip" -d target/bundled
+          # pluginval needs an X display + Vulkan (Lavapipe); sord_validate + lv2info/lv2bench validate LV2.
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libvulkan1 lilv-utils lv2-dev mesa-vulkan-drivers sordi xvfb
+          xvfb-run -a bash scripts/validate-plugin.sh --skip-bundle
+
+      - name: Validate (Windows)
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory -Force target\bundled | Out-Null
+          Expand-Archive -Force "dist\AIDA-X-${{ matrix.name }}.zip" target\bundled
+          powershell -NoProfile -ExecutionPolicy Bypass -File scripts\validate-plugin.ps1 -SkipBundle
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+  ios:
+    name: ios (AUv3 + Standalone)
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v7
+      - name: Fetch RTNeural submodule
+        run: git submodule update --init --depth 1 modules/rtneural
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios,aarch64-apple-ios-sim,x86_64-apple-ios
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ios-universal
+      - name: Install XcodeGen & cargo-lipo
+        run: |
+          if ! command -v xcodegen >/dev/null 2>&1; then
+            brew install xcodegen
+          fi
+          cargo install cargo-lipo --locked || true
+      - name: Build universal Rust FFI, AUv3 (.appex) & Standalone (.ipa)
+        run: bash scripts/build-ios.sh
+      - uses: actions/upload-artifact@v7
+        with:
+          name: AIDA-X-ios-arm64
+          path: |
+            dist/AIDA-X-ios-arm64.ipa
+            dist/AIDA-X-ios-arm64.ipa.sha256
+          if-no-files-found: error
+
+  release:
+    name: release
+    needs: [build, ios]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: AIDA-X-*
+          path: dist
+          merge-multiple: true
+      - name: Verify checksums and write SHA256SUMS
+        working-directory: dist
+        run: |
+          set -euo pipefail
+          sha256sum -c ./*.sha256
+          cat ./*.sha256 > SHA256SUMS
+          ls -la
+      # No codesigning/notarization yet (needs Apple/Windows signing secrets).
+      # Coordinated with build.yml: both workflows upload distinct asset names to the same v* release.
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.ref_name }}
+          name: ${{ github.ref_name }}
+          files: |
+            dist/*.zip
+            dist/*.ipa
+            dist/SHA256SUMS
+          fail_on_unmatched_files: true
