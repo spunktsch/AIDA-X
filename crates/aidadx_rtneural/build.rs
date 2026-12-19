@@ -74,7 +74,8 @@ fn main() {
     }
     if target_arch == "wasm32" {
         // Mirrors CMakeLists.txt (EMSCRIPTEN): no Eigen vectorisation.
-        build.define("EIGEN_DONT_VECTORIZE", "1");
+        // -fPIC is required when linking into a `cdylib` (`aidadx_web_dsp.wasm`).
+        build.define("EIGEN_DONT_VECTORIZE", "1").pic(true);
     }
 
     build.compile("aidadx_rtneural_shim");

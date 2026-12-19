@@ -20,10 +20,14 @@
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+#[cfg(not(target_arch = "wasm32"))]
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
+#[cfg(not(target_arch = "wasm32"))]
 use std::thread::JoinHandle;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+#[cfg(not(target_arch = "wasm32"))]
+use std::time::Instant;
 
 use crate::convolver::TwoStageConvolver;
 use crate::handoff::Handoff;
@@ -150,10 +154,15 @@ impl Shared {
     }
 }
 
-/// Handle to the background loading thread. Dropping it stops and joins the thread.
+/// Handle to the background loading thread (runs synchronously on `wasm32`).
+/// Dropping it stops and joins the thread on native platforms.
 pub struct FileLoader {
+    #[cfg(not(target_arch = "wasm32"))]
     tx: Option<Sender<Request>>,
+    #[cfg(target_arch = "wasm32")]
+    worker: Mutex<Worker>,
     shared: Arc<Shared>,
+    #[cfg(not(target_arch = "wasm32"))]
     thread: Option<JoinHandle<()>>,
 }
 
@@ -181,6 +190,7 @@ impl FileLoader {
         model_loaded: bool,
         cabinet_loaded_rate: Option<f64>,
     ) -> Self {
+        #[cfg(not(target_arch = "wasm32"))]
         let (tx, rx) = mpsc::channel();
         let initial_sr_bits = cabinet_loaded_rate
             .filter(|sr| sr.is_finite() && *sr > 0.0)
@@ -201,18 +211,24 @@ impl FileLoader {
             cabinet_loaded_source: None,
             cabinet_loaded_rate,
         };
+        #[cfg(not(target_arch = "wasm32"))]
         let thread = std::thread::Builder::new()
             .name("aidax-loader".into())
             .spawn(move || worker.run(rx))
             .expect("failed to spawn the AIDA-X loader thread");
         Self {
+            #[cfg(not(target_arch = "wasm32"))]
             tx: Some(tx),
+            #[cfg(target_arch = "wasm32")]
+            worker: Mutex::new(worker),
             shared,
+            #[cfg(not(target_arch = "wasm32"))]
             thread: Some(thread),
         }
     }
 
     fn send(&self, req: Request) {
+        #[cfg(not(target_arch = "wasm32"))]
         if let Some(tx) = &self.tx {
             self.shared.outstanding.fetch_add(1, Ordering::AcqRel);
             if tx.send(req).is_err() {
@@ -220,6 +236,10 @@ impl FileLoader {
                 self.shared
                     .report("loader thread is gone; request dropped".into());
             }
+        }
+        #[cfg(target_arch = "wasm32")]
+        if let Ok(mut worker) = self.worker.lock() {
+            worker.handle_single(req);
         }
     }
 
@@ -275,14 +295,22 @@ impl FileLoader {
     /// Blocks (polling) until [`is_idle`](Self::is_idle) or `timeout`. For tests/tools;
     /// never call from the audio thread.
     pub fn wait_idle(&self, timeout: Duration) -> bool {
-        let start = Instant::now();
-        while !self.is_idle() {
-            if start.elapsed() > timeout {
-                return false;
-            }
-            std::thread::sleep(Duration::from_millis(1));
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = timeout;
+            true
         }
-        true
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let start = Instant::now();
+            while !self.is_idle() {
+                if start.elapsed() > timeout {
+                    return false;
+                }
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            true
+        }
     }
 
     /// The most recent load error, if any (for an editor to display).
@@ -293,9 +321,12 @@ impl FileLoader {
 
 impl Drop for FileLoader {
     fn drop(&mut self) {
-        self.tx = None; // disconnects the channel, the thread exits its loop
-        if let Some(t) = self.thread.take() {
-            let _ = t.join();
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.tx = None; // disconnects the channel, the thread exits its loop
+            if let Some(t) = self.thread.take() {
+                let _ = t.join();
+            }
         }
     }
 }
@@ -312,6 +343,7 @@ struct Worker {
 }
 
 impl Worker {
+    #[cfg(not(target_arch = "wasm32"))]
     fn run(mut self, rx: Receiver<Request>) {
         loop {
             let first = match rx.recv_timeout(GC_INTERVAL) {
@@ -376,6 +408,22 @@ impl Worker {
 
             self.collect_garbage();
             self.shared.outstanding.fetch_sub(handled, Ordering::AcqRel);
+        }
+        self.collect_garbage();
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn handle_single(&mut self, req: Request) {
+        match req {
+            Request::Model(r, force) => {
+                self.handle_model_burst(&[(r, force)]);
+            }
+            Request::Cabinet(r, force) => {
+                self.handle_cabinet_burst(&[(r.source, force)], r.sample_rate);
+            }
+            Request::ReloadCabinetRate(sr) => {
+                self.handle_cabinet_burst(&[], sr);
+            }
         }
         self.collect_garbage();
     }

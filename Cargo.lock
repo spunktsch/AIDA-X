@@ -148,6 +148,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "aidadx_web"
+version = "0.1.0"
+dependencies = [
+ "aidadx_core",
+ "aidadx_ui",
+ "egui",
+ "egui-wgpu",
+ "serde",
+ "serde_json",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
+ "wgpu",
+]
+
+[[package]]
+name = "aidadx_web_dsp"
+version = "0.1.0"
+dependencies = [
+ "aidadx_core",
+]
+
+[[package]]
 name = "alsa"
 version = "0.9.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
