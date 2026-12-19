@@ -304,8 +304,11 @@ mod tests {
         assert!(matches!(state.params.get("MTYPE"), Some(ParamValue::String(s)) if s == "bandpass"));
         assert!(matches!(state.params.get("dpf_bypass"), Some(ParamValue::Bool(true))));
         assert!(matches!(state.params.get("DCBLOCKER"), Some(ParamValue::Bool(false))));
-        assert!(matches!(state.params.get("MFREQ"), Some(ParamValue::F32(v)) if (*v - 1234.56789012_f32).abs() < 1e-4));
-        assert!(matches!(state.params.get("PARAM1"), Some(ParamValue::F32(v)) if (*v - 0.333333343267_f32).abs() < 1e-6));
+        #[allow(clippy::excessive_precision)]
+        {
+            assert!(matches!(state.params.get("MFREQ"), Some(ParamValue::F32(v)) if (*v - 1234.56789012_f32).abs() < 1e-4));
+            assert!(matches!(state.params.get("PARAM1"), Some(ParamValue::F32(v)) if (*v - 0.333333343267_f32).abs() < 1e-6));
+        }
     }
 
     #[test]
