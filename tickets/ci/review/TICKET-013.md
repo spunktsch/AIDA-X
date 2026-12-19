@@ -4,7 +4,7 @@ status: review
 assignee:
 priority: high
 created: 2026-11-01
-updated: 2026-12-17
+updated: 2026-12-19
 ---
 
 # Set up CI/CD GitHub Actions with multi-platform build matrix
@@ -126,3 +126,10 @@ run (blocking since 2026-11-07, green again here).
 Open rest: macos-x64 auval failure (pre-existing, needs its own investigation), release-job
 untested without a v* tag, build.yml replacement/riscv64/iOS-android-WASM/codesigning/
 standalone/Inno unchanged per acceptance-criteria status above.
+
+## CI result 2026-12-19 (`d9c335c`)
+- **`build.yml` (legacy C++)**: **100% green** (all 4 Linux targets, `win64`, `wasm` standalone + mod, `macos-universal-10.15`, `pluginval`, `source`).
+- **`rust.yml`**: **9/10 green** — `clippy`, `build (linux-x64)`, `build (linux-arm64)`, `build (windows-x64)`, `build (windows-x64-gnu)`, `build (macos-universal)` (incl. `lipo`, `auval` after `7553b4f` fix, `MACOSX_DEPLOYMENT_TARGET=10.15`), `validate (linux-x64)`, `validate (windows-x64)`.
+- **Only remaining failure**: `ios (AUv3 + Standalone)` — Swift now compiles cleanly (after `OpaquePointer` fix in `d9c335c`); only missing `AppIcon` asset set in `ios/AidaX/Shared/GeneratedAssets/Assets.xcassets`.
+- Still open: `release` job untested without a `v*` tag, codesigning/notarization (needs secrets), `linux-riscv64` / `android` / `wasm` (TICKET-012) in `rust.yml`, Windows Inno Setup installer.
+

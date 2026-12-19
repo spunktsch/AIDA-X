@@ -4,7 +4,7 @@ status: review
 assignee: sesch
 priority: medium
 created: 2026-11-07
-updated: 2026-12-18
+updated: 2026-12-19
 ---
 
 # macOS universal plugin bundle (bundle-universal in xtask)
@@ -13,10 +13,10 @@ updated: 2026-12-18
 `.github/workflows/rust.yml` previously built two separate macOS bundles (`macos-arm64` native on `macos-15`, and `macos-x64` — originally cross-compiled on arm64, later moved to `macos-15-intel` in `b6306da`). Users expect one universal macOS bundle, as the C++ build ships (`macos-universal-10.15` in `build.yml`). The `xtask` wrapper (`xtask/src/main.rs`) only implemented `bundle`; `bundle-universal` (lipo of `x86_64-apple-darwin` + `aarch64-apple-darwin`) was missing.
 
 ## Acceptance Criteria
-- [ ] `cargo xtask bundle-universal aidadx_plugin --release` builds `x86_64-apple-darwin` and `aarch64-apple-darwin` and produces universal `target/bundled/AIDA-X.clap`, `AIDA-X.vst3`, `AIDA-X.lv2`, `AIDA-X.component`, and `AIDA-X.app` (`lipo -info` lists both archs) — *implemented in `xtask/src/main.rs` and unit-tested with mocked `ToolRunner` on Linux; macOS `lipo -info` verification awaits CI*
-- [ ] Works with the C++ RTNeural build in `aidadx_rtneural` (cc crate compiles for both targets; set `MACOSX_DEPLOYMENT_TARGET`, matching the C++ build's 10.15 if feasible) — *`MACOSX_DEPLOYMENT_TARGET: "10.15"` configured in `rust.yml`; compilation feasibility with `wgpu`/`egui`/`cpal`/`winit`/`rfd` awaits macOS CI*
+- [x] `cargo xtask bundle-universal aidadx_plugin --release` builds `x86_64-apple-darwin` and `aarch64-apple-darwin` and produces universal `target/bundled/AIDA-X.clap`, `AIDA-X.vst3`, `AIDA-X.lv2`, `AIDA-X.component`, and `AIDA-X.app` (`lipo -info` lists both archs) — *verified green in CI `build (macos-universal)` on `63f6290` & `d9c335c`*
+- [x] Works with the C++ RTNeural build in `aidadx_rtneural` (cc crate compiles for both targets; set `MACOSX_DEPLOYMENT_TARGET`, matching the C++ build's 10.15 if feasible) — *`MACOSX_DEPLOYMENT_TARGET: "10.15"` verified green with `aidadx_rtneural`, `wgpu`/`egui`/`cpal`/`winit`/`rfd` in CI*
 - [x] Wrapper keeps the fix that the workspace root is the xtask parent dir (no outer-workspace detection) — *wraps `nih_plug_xtask::{build, bundle}` directly instead of `main_with_args()`, keeping `env!("CARGO_MANIFEST_DIR").parent()`*
-- [ ] `rust.yml`: replace the two macOS matrix entries with one `macos-universal` job (tests still run natively on arm64), artifact `AIDA-X-macos-universal.zip` + `.sha256` — *workflow updated and PyYAML-validated locally; end-to-end GitHub Actions run pending*
+- [x] `rust.yml`: replace the two macOS matrix entries with one `macos-universal` job (tests still run natively on arm64), artifact `AIDA-X-macos-universal.zip` + `.sha256` — *verified green in CI on `63f6290` & `d9c335c` (incl. `auval`)*
 - [ ] Bundle loads in at least one host on Apple Silicon and on Intel (or Rosetta) — documented — *pending manual macOS host testing*
 
 ## Implementation Notes

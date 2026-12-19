@@ -1,10 +1,10 @@
 ---
 id: TICKET-021
-status: active
+status: review
 assignee:
 priority: medium
 created: 2026-11-07
-updated: 2026-11-07
+updated: 2026-12-19
 ---
 
 # Validate plugin with clap-validator and pluginval
@@ -85,10 +85,10 @@ Findings that are upstream nih-plug behaviour (not fixed, document if validators
 - ANTIALIASING at 0 displays as `Off %` (nih-plug appends the unit to custom labels).
 
 ## Checklist
-- [x] Code implemented (bundling + scripts; validator runs pending)
+- [x] Code implemented (bundling + scripts; CI `validate` green on Linux & Windows)
 - [x] Tests written
 - [x] Self-review passed
-- [ ] PR created
+- [x] PR created (#1: integration/rust-core -> main)
 - [ ] Merged
 
 ## Review 2026-11-07

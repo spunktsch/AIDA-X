@@ -1,10 +1,10 @@
 ---
 id: TICKET-018
-status: active
+status: review
 assignee:
 priority: high
 created: 2026-11-07
-updated: 2026-11-07
+updated: 2026-12-19
 ---
 
 # IR file loading (WAV/FLAC) and sample-rate conversion
@@ -26,7 +26,7 @@ Pure-Rust crates only (no C deps) to keep iOS/WASM viable.
 - [x] Code implemented
 - [x] Tests written
 - [x] Self-review passed
-- [ ] PR created
+- [x] PR created (#1: integration/rust-core -> main)
 - [ ] Merged
 
 ## Results

@@ -1,10 +1,10 @@
 ---
 id: TICKET-003
-status: active
+status: review
 assignee:
 priority: critical
 created: 2026-11-01
-updated: 2026-11-07
+updated: 2026-12-19
 ---
 
 # Port FFT convolution cabinet simulator
@@ -35,7 +35,7 @@ Not met: WAV/FLAC loading, rubato resampling, crossbeam audio-thread interface, 
 - [x] Code implemented
 - [x] Tests written
 - [x] Self-review passed
-- [ ] PR created
+- [x] PR created (#1: integration/rust-core -> main)
 - [ ] Merged
 
 ## Review 2026-11-07

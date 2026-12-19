@@ -1,10 +1,10 @@
 ---
 id: TICKET-020
-status: active
+status: review
 assignee:
 priority: medium
 created: 2026-11-07
-updated: 2026-11-07
+updated: 2026-12-19
 ---
 
 # DPF compatibility: plugin IDs, parameter IDs, state
@@ -93,5 +93,5 @@ nih-plug is a single-component plugin.
 - [x] Code implemented
 - [x] Tests written
 - [x] Self-review passed
-- [ ] PR created
+- [x] PR created (#1: integration/rust-core -> main)
 - [ ] Merged
