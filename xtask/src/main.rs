@@ -1355,13 +1355,13 @@ mod tests {
         let single_runner = MockRunner::default();
         bundle_macos_au_component(&[x64.as_path()], &component_dir, &single_runner).unwrap();
         assert!(!component_dir.join("stale.txt").exists());
-        assert!(component_dir.join("Contents/Info.plist").is_file());
+        assert!(component_dir.join("Contents").join("Info.plist").is_file());
         assert_eq!(
-            fs::read(component_dir.join("Contents/PkgInfo")).unwrap(),
+            fs::read(component_dir.join("Contents").join("PkgInfo")).unwrap(),
             b"BNDL????"
         );
         assert_eq!(
-            fs::read(component_dir.join("Contents/MacOS/AIDA-X")).unwrap(),
+            fs::read(component_dir.join("Contents").join("MacOS").join("AIDA-X")).unwrap(),
             b"x64-bin"
         );
         assert!(single_runner
@@ -1391,7 +1391,9 @@ mod tests {
                 "-create".to_owned(),
                 "-output".to_owned(),
                 component_dir
-                    .join("Contents/MacOS/AIDA-X")
+                    .join("Contents")
+                    .join("MacOS")
+                    .join("AIDA-X")
                     .to_string_lossy()
                     .into_owned(),
                 x64.to_string_lossy().into_owned(),

@@ -15,7 +15,7 @@ public final class AidaAudioUnit: AUAudioUnit {
 
     public static let appGroupIdentifier = "group.cc.aidadsp.rt-neural-loader"
 
-    private let graphPtr: UnsafeMutablePointer<AidaIosGraph>
+    private let graphPtr: OpaquePointer
     private var renderScratch = AidaRenderScratch(
         input_left: nil,
         input_right: nil,

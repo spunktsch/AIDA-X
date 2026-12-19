@@ -70,7 +70,7 @@ public enum AidaParameterTreeBuilder {
     }
 
     public static func buildParameterTree(
-        graph: UnsafeMutablePointer<AidaIosGraph>
+        graph: OpaquePointer
     ) -> (tree: AUParameterTree, specs: [AidaBridgedParamSpec]) {
         let specs = introspectAllParameters()
         var auParams: [AUParameter] = []
