@@ -76,7 +76,10 @@ xcodebuild \
     CODE_SIGN_IDENTITY="" \
     build
 
-DEVICE_APP="$BUILD_DIR/DerivedDataDevice/Build/Products/Release-iphoneos/AIDA-X.app"
+DEVICE_APP="$BUILD_DIR/DerivedDataDevice/Build/Products/Release-iphoneos/AidaXApp.app"
+if [[ ! -d "$DEVICE_APP" && -d "$BUILD_DIR/DerivedDataDevice/Build/Products/Release-iphoneos/AIDA-X.app" ]]; then
+    DEVICE_APP="$BUILD_DIR/DerivedDataDevice/Build/Products/Release-iphoneos/AIDA-X.app"
+fi
 DEVICE_APPEX="$DEVICE_APP/PlugIns/AidaXAUv3.appex"
 [[ -d "$DEVICE_APP" ]] || { echo "ERROR: Missing $DEVICE_APP" >&2; exit 1; }
 [[ -d "$DEVICE_APPEX" ]] || { echo "ERROR: Missing embedded AUv3 $DEVICE_APPEX" >&2; exit 1; }
