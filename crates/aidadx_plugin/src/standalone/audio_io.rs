@@ -49,16 +49,29 @@ impl SpscSampleRing {
     /// Pops up to `dst.len()` samples into `dst`, zero-filling any trailing underrun frames.
     #[inline]
     pub fn pop_into(&self, dst: &mut [f32]) -> usize {
+        self.pop_into_bounded(dst, usize::MAX)
+    }
+
+    /// Pops up to `dst.len()` samples into `dst`, dropping the oldest excess samples whenever
+    /// queued backlog exceeds `max_queued` (bounds live latency across separate CoreAudio clocks).
+    #[inline]
+    pub fn pop_into_bounded(&self, dst: &mut [f32], max_queued: usize) -> usize {
         let w = self.write_pos.load(Ordering::Acquire);
         let mut r = self.read_pos.load(Ordering::Relaxed);
-        let avail = w.wrapping_sub(r);
+        let mut avail = w.wrapping_sub(r);
+        let cap = max_queued.max(dst.len());
+        if avail > cap {
+            let drop_n = avail - cap;
+            r = r.wrapping_add(drop_n);
+            avail = cap;
+        }
         let count = avail.min(dst.len());
         for slot in dst.iter_mut().take(count) {
             let bits = self.storage[r & self.mask].load(Ordering::Relaxed);
             *slot = f32::from_bits(bits);
             r = r.wrapping_add(1);
         }
-        if count > 0 {
+        if count > 0 || avail == cap {
             self.read_pos.store(r, Ordering::Release);
         }
         if count < dst.len() {
@@ -251,10 +264,7 @@ impl AudioBackend for CpalAudioBackend {
                     if default_in_name.as_deref() == Some(name.as_str()) {
                         default_input = input_devices.len();
                     }
-                    let channels = dev
-                        .default_input_config()
-                        .map(|c| (c.channels() as usize).max(1))
-                        .unwrap_or(1);
+                    let channels = query_input_channel_count(&dev);
                     input_devices.push(name);
                     input_channel_counts.push(channels);
                 }
@@ -263,10 +273,7 @@ impl AudioBackend for CpalAudioBackend {
         if input_devices.is_empty() {
             if let Some(dev) = host.default_input_device() {
                 if let Ok(name) = dev.name() {
-                    let channels = dev
-                        .default_input_config()
-                        .map(|c| (c.channels() as usize).max(1))
-                        .unwrap_or(1);
+                    let channels = query_input_channel_count(&dev);
                     input_devices.push(name);
                     input_channel_counts.push(channels);
                 }
@@ -319,7 +326,7 @@ impl AudioBackend for CpalAudioBackend {
             )));
         };
 
-        let out_supported = match out_device.default_output_config() {
+        let out_supported = match resolve_output_config(&out_device) {
             Ok(cfg) => cfg,
             Err(e) => {
                 return Err(Box::new((
@@ -348,50 +355,7 @@ impl AudioBackend for CpalAudioBackend {
         let ring = Arc::new(SpscSampleRing::with_capacity_pow2(
             (max_subblock * 16).max(16_384),
         ));
-        self.input_gate
-            .store(request.input_enabled, Ordering::Release);
-
-        // Build optional input stream WITHOUT starting it yet so the output stream is built
-        // first and the ring buffer is flushed right before both streams start (H4).
-        let mut pending_input_stream: Option<Stream> = None;
-        let mut input_rate_hz: Option<u32> = None;
-        let mut input_desc = String::new();
-        let mut input_note = String::new();
-        if request.input_enabled {
-            let in_device = match request.input_device_name.as_deref() {
-                Some(name) => find_input_device(&host, Some(name)),
-                None => host.default_input_device(),
-            };
-            if let Some(in_dev) = in_device {
-                let actual_in_name = in_dev
-                    .name()
-                    .unwrap_or_else(|_| "unknown".to_owned());
-                match build_cpal_input_stream(
-                    &in_dev,
-                    sample_rate_hz,
-                    request.buffer_size_samples,
-                    request.input_channel,
-                    Arc::clone(&ring),
-                    Arc::clone(&self.input_gate),
-                ) {
-                    Ok((stream, in_rate, in_ch, in_fmt)) => {
-                        let used_ch = request.input_channel.min(in_ch.saturating_sub(1)) + 1;
-                        input_desc = format!(
-                            "{actual_in_name} CH {used_ch}/{in_ch} {in_fmt:?}"
-                        );
-                        pending_input_stream = Some(stream);
-                        input_rate_hz = Some(in_rate);
-                    }
-                    Err(e) => {
-                        input_note = format!(" (input '{actual_in_name}' unavailable: {e})");
-                    }
-                }
-            } else if let Some(name) = request.input_device_name.as_deref() {
-                input_note = format!(" (input device '{name}' not found)");
-            } else {
-                input_note = " (no input device found)".to_owned();
-            }
-        }
+        self.input_gate.store(false, Ordering::Release);
 
         let return_slot = Arc::new(Mutex::new(None));
         self.return_slot = Arc::clone(&return_slot);
@@ -400,6 +364,8 @@ impl AudioBackend for CpalAudioBackend {
             return_slot: Arc::clone(&return_slot),
         };
 
+        // Build and start the output stream FIRST: on macOS CoreAudio, `cpal` immediately starts
+        // streaming inside `build_input_stream`, so starting output first prevents pre-fill latency.
         let out_stream_res = build_cpal_output_stream(
             &out_device,
             &out_config,
@@ -485,9 +451,6 @@ impl AudioBackend for CpalAudioBackend {
             }
         };
 
-        // Flush any stale frames and start output before input to minimize startup latency (H4).
-        ring.flush();
-
         if let Err(e) = out_stream.play() {
             drop(out_stream);
             let reclaimed = self
@@ -501,18 +464,53 @@ impl AudioBackend for CpalAudioBackend {
                 format!("Failed to start output stream: {e}"),
             )));
         }
+        self.output_stream = Some(out_stream);
+
+        ring.flush();
+        self.input_gate
+            .store(request.input_enabled, Ordering::Release);
 
         let mut input_active = false;
-        if let Some(in_stream) = pending_input_stream {
-            if let Err(e) = in_stream.play() {
-                input_note = format!(" (input play failed: {e})");
+        let mut input_rate_hz: Option<u32> = None;
+        let mut input_desc = String::new();
+        let mut input_note = String::new();
+        if request.input_enabled {
+            let in_device = match request.input_device_name.as_deref() {
+                Some(name) => find_input_device(&host, Some(name)),
+                None => host.default_input_device(),
+            };
+            if let Some(in_dev) = in_device {
+                let actual_in_name = in_dev.name().unwrap_or_else(|_| "unknown".to_owned());
+                match build_cpal_input_stream(
+                    &in_dev,
+                    sample_rate_hz,
+                    request.buffer_size_samples,
+                    request.input_channel,
+                    Arc::clone(&ring),
+                    Arc::clone(&self.input_gate),
+                ) {
+                    Ok((in_stream, in_rate, in_ch, in_fmt)) => {
+                        if let Err(e) = in_stream.play() {
+                            input_note = format!(" (input '{actual_in_name}' play failed: {e})");
+                        } else {
+                            let used_ch = request.input_channel.min(in_ch.saturating_sub(1)) + 1;
+                            input_desc =
+                                format!("{actual_in_name} CH {used_ch}/{in_ch} {in_fmt:?}");
+                            self.input_stream = Some(in_stream);
+                            input_rate_hz = Some(in_rate);
+                            input_active = true;
+                        }
+                    }
+                    Err(e) => {
+                        input_note = format!(" (input '{actual_in_name}' unavailable: {e})");
+                    }
+                }
+            } else if let Some(name) = request.input_device_name.as_deref() {
+                input_note = format!(" (input device '{name}' not found)");
             } else {
-                self.input_stream = Some(in_stream);
-                input_active = true;
+                input_note = " (no input device found)".to_owned();
             }
         }
-
-        self.output_stream = Some(out_stream);
 
         let rate_warning = match input_rate_hz {
             Some(in_rate) if input_active && in_rate != sample_rate_hz => {
@@ -586,15 +584,87 @@ fn negotiate_buffer_size(supported: &SupportedBufferSize, desired: u32) -> Buffe
     }
 }
 
+fn query_input_channel_count(dev: &cpal::Device) -> usize {
+    let from_default = dev
+        .default_input_config()
+        .map(|c| c.channels() as usize)
+        .unwrap_or(0);
+    let from_supported = dev
+        .supported_input_configs()
+        .ok()
+        .and_then(|cfgs| cfgs.map(|r| r.channels() as usize).max())
+        .unwrap_or(0);
+    from_default.max(from_supported).max(1)
+}
+
+fn is_supported_output_format(fmt: SampleFormat) -> bool {
+    matches!(
+        fmt,
+        SampleFormat::F32
+            | SampleFormat::F64
+            | SampleFormat::I32
+            | SampleFormat::I16
+            | SampleFormat::U16
+    )
+}
+
+fn resolve_output_config(device: &cpal::Device) -> Result<cpal::SupportedStreamConfig, String> {
+    if let Ok(cfg) = device.default_output_config() {
+        if is_supported_output_format(cfg.sample_format()) {
+            return Ok(cfg);
+        }
+    }
+
+    // On macOS CoreAudio, `cpal` 0.15 `default_output_config()` returns `StreamTypeNotSupported`
+    // for 24-bit/32-bit integer USB interfaces, while `supported_output_configs()` advertises
+    // AUHAL-converted `F32` cleanly.
+    let configs = device
+        .supported_output_configs()
+        .map_err(|e| format!("supported_output_configs: {e}"))?;
+    let mut best: Option<((bool, bool, bool), cpal::SupportedStreamConfig)> = None;
+    for range in configs {
+        let fmt = range.sample_format();
+        if !is_supported_output_format(fmt) {
+            continue;
+        }
+        let target_rate = if range.min_sample_rate().0 <= 48_000 && 48_000 <= range.max_sample_rate().0
+        {
+            cpal::SampleRate(48_000)
+        } else if range.min_sample_rate().0 <= 44_100 && 44_100 <= range.max_sample_rate().0 {
+            cpal::SampleRate(44_100)
+        } else {
+            range.max_sample_rate()
+        };
+        let cfg = range.with_sample_rate(target_rate);
+        let score = (
+            cfg.sample_rate().0 == 48_000,
+            cfg.sample_format() == SampleFormat::F32,
+            cfg.channels() >= 2,
+        );
+        if best
+            .as_ref()
+            .map_or(true, |(best_score, _)| score > *best_score)
+        {
+            best = Some((score, cfg));
+        }
+    }
+    best.map(|(_, cfg)| cfg)
+        .ok_or_else(|| "No supported output stream configuration found".to_owned())
+}
+
 fn is_supported_input_format(fmt: SampleFormat) -> bool {
     matches!(
         fmt,
-        SampleFormat::F32 | SampleFormat::I32 | SampleFormat::I16 | SampleFormat::U16
+        SampleFormat::F32
+            | SampleFormat::F64
+            | SampleFormat::I32
+            | SampleFormat::I16
+            | SampleFormat::U16
     )
 }
 
 struct InputCandidate {
-    score: (bool, bool),
+    score: (bool, bool, bool, bool),
     sample_format: SampleFormat,
     channels: u16,
     sample_rate: cpal::SampleRate,
@@ -651,52 +721,55 @@ fn build_cpal_input_stream(
     ring: Arc<SpscSampleRing>,
     gate: Arc<AtomicBool>,
 ) -> Result<(Stream, u32, usize, SampleFormat), String> {
-    let default_cfg = device
-        .default_input_config()
-        .map_err(|e| format!("default_input_config: {e}"))?;
+    // On macOS CoreAudio, `cpal` 0.15 `default_input_config()` fails with `StreamTypeNotSupported`
+    // for 24-bit/32-bit integer USB interfaces (e.g. Audient EVO 8, Focusrite, MOTU), whereas
+    // `supported_input_configs()` returns AUHAL-converted `F32` with the full summed channel count.
+    let default_cfg = device.default_input_config().ok();
+    let default_channels = default_cfg.as_ref().map(|c| c.channels());
 
-    // Prefer matching the output device's sample rate using a supported format and sufficient
-    // channel count (preferring matching default channels and F32) (H3).
     let mut best_match: Option<InputCandidate> = None;
-
-    if default_cfg.sample_rate().0 != preferred_rate_hz {
-        if let Ok(configs) = device.supported_input_configs() {
-            for range in configs {
-                let fmt = range.sample_format();
-                if !is_supported_input_format(fmt) {
-                    continue;
-                }
-                if (range.channels() as usize) < input_channel.saturating_add(1) {
-                    continue;
-                }
-                if range.min_sample_rate().0 <= preferred_rate_hz
-                    && preferred_rate_hz <= range.max_sample_rate().0
-                {
-                    let matched = range.with_sample_rate(cpal::SampleRate(preferred_rate_hz));
-                    let score = (
-                        matched.channels() == default_cfg.channels(),
-                        matched.sample_format() == SampleFormat::F32,
-                    );
-                    let is_better = match &best_match {
-                        None => true,
-                        Some(best) => score > best.score,
-                    };
-                    if is_better {
-                        best_match = Some(InputCandidate {
-                            score,
-                            sample_format: matched.sample_format(),
-                            channels: matched.channels(),
-                            sample_rate: matched.sample_rate(),
-                            supported_buf: *matched.buffer_size(),
-                        });
-                    }
-                }
+    if let Ok(configs) = device.supported_input_configs() {
+        for range in configs {
+            let fmt = range.sample_format();
+            if !is_supported_input_format(fmt) {
+                continue;
+            }
+            let has_requested_ch = (range.channels() as usize) >= input_channel.saturating_add(1);
+            let matches_pref_rate = range.min_sample_rate().0 <= preferred_rate_hz
+                && preferred_rate_hz <= range.max_sample_rate().0;
+            let chosen_rate = if matches_pref_rate {
+                cpal::SampleRate(preferred_rate_hz)
+            } else if range.min_sample_rate().0 <= 48_000 && 48_000 <= range.max_sample_rate().0 {
+                cpal::SampleRate(48_000)
+            } else {
+                range.max_sample_rate()
+            };
+            let matched = range.with_sample_rate(chosen_rate);
+            let score = (
+                has_requested_ch,
+                matches_pref_rate,
+                matched.sample_format() == SampleFormat::F32,
+                default_channels.map_or(true, |dc| matched.channels() >= dc),
+            );
+            let is_better = match &best_match {
+                None => true,
+                Some(best) => score > best.score,
+            };
+            if is_better {
+                best_match = Some(InputCandidate {
+                    score,
+                    sample_format: matched.sample_format(),
+                    channels: matched.channels(),
+                    sample_rate: matched.sample_rate(),
+                    supported_buf: *matched.buffer_size(),
+                });
             }
         }
     }
 
+    let mut last_err = String::new();
     if let Some(candidate) = best_match {
-        if let Ok(stream) = open_input_with_buffer_fallback(
+        match open_input_with_buffer_fallback(
             device,
             &candidate,
             desired_buffer,
@@ -704,36 +777,49 @@ fn build_cpal_input_stream(
             Arc::clone(&ring),
             Arc::clone(&gate),
         ) {
-            return Ok((
-                stream,
-                candidate.sample_rate.0,
-                candidate.channels as usize,
-                candidate.sample_format,
-            ));
+            Ok(stream) => {
+                return Ok((
+                    stream,
+                    candidate.sample_rate.0,
+                    candidate.channels as usize,
+                    candidate.sample_format,
+                ));
+            }
+            Err(e) => {
+                last_err = e;
+            }
         }
     }
 
-    let default_candidate = InputCandidate {
-        score: (true, true),
-        sample_format: default_cfg.sample_format(),
-        channels: default_cfg.channels(),
-        sample_rate: default_cfg.sample_rate(),
-        supported_buf: *default_cfg.buffer_size(),
-    };
-    let stream = open_input_with_buffer_fallback(
-        device,
-        &default_candidate,
-        desired_buffer,
-        input_channel,
-        ring,
-        gate,
-    )?;
-    Ok((
-        stream,
-        default_candidate.sample_rate.0,
-        default_candidate.channels as usize,
-        default_candidate.sample_format,
-    ))
+    if let Some(default_cfg) = default_cfg {
+        let default_candidate = InputCandidate {
+            score: (true, true, true, true),
+            sample_format: default_cfg.sample_format(),
+            channels: default_cfg.channels(),
+            sample_rate: default_cfg.sample_rate(),
+            supported_buf: *default_cfg.buffer_size(),
+        };
+        let stream = open_input_with_buffer_fallback(
+            device,
+            &default_candidate,
+            desired_buffer,
+            input_channel,
+            ring,
+            gate,
+        )?;
+        return Ok((
+            stream,
+            default_candidate.sample_rate.0,
+            default_candidate.channels as usize,
+            default_candidate.sample_format,
+        ));
+    }
+
+    Err(if last_err.is_empty() {
+        "No supported input stream configuration found".to_owned()
+    } else {
+        last_err
+    })
 }
 
 fn open_input_stream_with_config(
@@ -759,6 +845,23 @@ fn open_input_stream_with_config(
                     for frame in data.chunks(channels) {
                         if let Some(&s) = frame.get(ch) {
                             let _ = ring.push_sample(s);
+                        }
+                    }
+                },
+                err_fn,
+                None,
+            )
+            .map_err(|e| e.to_string()),
+        SampleFormat::F64 => device
+            .build_input_stream(
+                config,
+                move |data: &[f64], _| {
+                    if !gate.load(Ordering::Relaxed) {
+                        return;
+                    }
+                    for frame in data.chunks(channels) {
+                        if let Some(&s) = frame.get(ch) {
+                            let _ = ring.push_sample(s as f32);
                         }
                     }
                 },
@@ -858,12 +961,13 @@ fn build_cpal_output_stream(
         }
 
         let armed = input_gate.load(Ordering::Relaxed);
+        let max_ring_latency = (max_subblock * 4).max(512);
         let mut offset = 0usize;
         while offset < total_frames {
             let chunk = (total_frames - offset).min(max_subblock);
             let buf = &mut mono_scratch[..chunk];
             if armed {
-                ring.pop_into(buf);
+                ring.pop_into_bounded(buf, max_ring_latency);
             } else {
                 buf.fill(0.0);
             }

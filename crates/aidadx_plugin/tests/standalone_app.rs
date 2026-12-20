@@ -84,6 +84,17 @@ fn spsc_ring_buffer_transfers_samples_and_zero_fills_underruns_lock_free() {
     let popped = ring.pop_into(&mut out);
     assert_eq!(popped, 2);
     assert_eq!(out, [0.25, -0.5, 0.0, 0.0]);
+
+    // Latency-bounded pop drops oldest excess frames when input outruns output.
+    let ring2 = SpscSampleRing::with_capacity_pow2(16);
+    for i in 1..=10 {
+        assert!(ring2.push_sample(i as f32));
+    }
+    let mut bounded = [0.0_f32; 2];
+    let n = ring2.pop_into_bounded(&mut bounded, 4);
+    assert_eq!(n, 2);
+    // 10 queued -> capped to newest 4 ([7, 8, 9, 10]) -> pops [7, 8].
+    assert_eq!(bounded, [7.0, 8.0]);
 }
 
 #[test]
