@@ -3316,6 +3316,18 @@ mod macos_cocoa_ui {
                 }
             }
         }
+
+        fn last_model_error(&self) -> Option<String> {
+            self.in_process_bridge
+                .as_ref()
+                .and_then(|bridge| bridge.loader.last_model_error())
+        }
+
+        fn last_cabinet_error(&self) -> Option<String> {
+            self.in_process_bridge
+                .as_ref()
+                .and_then(|bridge| bridge.loader.last_cabinet_error())
+        }
     }
 
     unsafe extern "C" fn container_view_is_flipped(_this: Id, _cmd: Sel) -> i8 {

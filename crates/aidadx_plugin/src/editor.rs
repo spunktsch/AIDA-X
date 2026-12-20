@@ -132,10 +132,18 @@ pub trait DirectEditorHost: Send + Sync + 'static {
     fn set_parameter(&self, index: ParameterIndex, plain_value: f32);
     /// Signals the end of an interactive automation gesture on `index`.
     fn end_edit(&self, _index: ParameterIndex) {}
-    /// Requests loading a neural `.json` model (`"default"` or filesystem path).
+    /// Requests loading a neural `.json` / `.aidax` model (`"default"` or filesystem path).
     fn select_model(&self, source: &str);
     /// Requests loading a `.wav` / `.flac` cabinet IR (`"default"` or filesystem path).
     fn select_cabinet(&self, source: &str);
+    /// Latest neural model load error, if any.
+    fn last_model_error(&self) -> Option<String> {
+        None
+    }
+    /// Latest cabinet IR load error, if any.
+    fn last_cabinet_error(&self) -> Option<String> {
+        None
+    }
 }
 
 /// Embeds the Comp 3 `wgpu` + `egui` editor inside `parent` (`X11Window`, `Win32Hwnd`, or
@@ -634,13 +642,17 @@ impl EditorSession {
 
         self.poll_completed_file_dialogs();
         match &self.backend {
-            EditorBackend::NihPlug { params, .. } => sync_full_ui_model(
-                &mut self.ui_model,
-                params,
-                &self.telemetry,
-                &mut self.last_model_state,
-                &mut self.last_cabinet_state,
-            ),
+            EditorBackend::NihPlug { params, loader, .. } => {
+                sync_full_ui_model(
+                    &mut self.ui_model,
+                    params,
+                    &self.telemetry,
+                    &mut self.last_model_state,
+                    &mut self.last_cabinet_state,
+                );
+                self.ui_model.model_error = loader.last_model_error();
+                self.ui_model.cabinet_error = loader.last_cabinet_error();
+            }
             EditorBackend::Direct { host } => sync_direct_ui_model(
                 &mut self.ui_model,
                 host.as_ref(),
@@ -732,6 +744,8 @@ fn sync_direct_ui_model(
         last_model_state,
         last_cabinet_state,
     );
+    ui_model.model_error = host.last_model_error();
+    ui_model.cabinet_error = host.last_cabinet_error();
 }
 
 fn sync_full_ui_model(
