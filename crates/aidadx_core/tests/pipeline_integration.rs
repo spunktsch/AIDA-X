@@ -14,7 +14,8 @@ use std::time::Duration;
 use aidadx_core::pipeline::loader::{load_cabinet, load_model, FileSource};
 use aidadx_core::pipeline::{
     AudioGraph, BypassMode, EqPosition, FrequencySmoothing, MeterBallistics, MidType,
-    ModelInputSize, ParamSnapshot, ParameterIndex, INPUT_PARAMETER_COUNT, PARAMETERS,
+    ModelInputSize, ParamSnapshot, ParameterIndex, INPUT_PARAMETER_COUNT, MINIMUM_METER_DB,
+    PARAMETERS,
 };
 
 const WAIT: Duration = Duration::from_secs(30);
@@ -381,5 +382,399 @@ fn mid_stream_toggles_and_frequency_sweeps_have_no_discontinuities() {
     assert!(
         max_step < 0.25,
         "unexpected click/discontinuity across mid-stream toggles: max_step = {max_step}"
+    );
+}
+
+fn peak(buf: &[f32]) -> f32 {
+    buf.iter().map(|s| s.abs()).fold(0.0f32, f32::max)
+}
+
+fn rms_diff(a: &[f32], b: &[f32]) -> f32 {
+    assert_eq!(a.len(), b.len());
+    if a.is_empty() {
+        return 0.0;
+    }
+    let mean_sq = a
+        .iter()
+        .zip(b.iter())
+        .map(|(&x, &y)| {
+            let d = f64::from(x) - f64::from(y);
+            d * d
+        })
+        .sum::<f64>()
+        / a.len() as f64;
+    mean_sq.sqrt() as f32
+}
+
+fn linear_to_db(x: f32) -> f64 {
+    if x <= 0.0 {
+        f64::NEG_INFINITY
+    } else {
+        20.0 * f64::from(x).log10()
+    }
+}
+
+fn run_static_chain(
+    label: &str,
+    model_src: FileSource,
+    cab_src: FileSource,
+    sr: f64,
+    params: ParamSnapshot,
+    input: &[f32],
+) -> (Vec<f32>, f32, f32) {
+    let mut graph = AudioGraph::builder()
+        .sample_rate(sr)
+        .max_block_size(256)
+        .params(params)
+        .model_source(model_src)
+        .cabinet_source(cab_src)
+        .build();
+
+    let loader = graph.loader().unwrap();
+    assert!(loader.wait_idle(WAIT), "{label}: loader timed out");
+    assert_eq!(
+        loader.last_error(),
+        None,
+        "{label}: unexpected loader last_error"
+    );
+    assert_eq!(
+        loader.last_model_error(),
+        None,
+        "{label}: unexpected last_model_error"
+    );
+    assert_eq!(
+        loader.last_cabinet_error(),
+        None,
+        "{label}: unexpected last_cabinet_error"
+    );
+
+    graph.process(&mut []);
+    assert_eq!(
+        graph.outputs().model_input_size(),
+        ModelInputSize::Snapshot,
+        "{label}: expected 1-input Snapshot model"
+    );
+    assert!(
+        graph.engine().model().is_some(),
+        "{label}: model not installed"
+    );
+    assert!(
+        graph.engine().cabinet().is_some(),
+        "{label}: cabinet not installed"
+    );
+
+    let mut out = input.to_vec();
+    let mut max_in = 0.0f32;
+    let mut max_out = 0.0f32;
+
+    for chunk in out.chunks_mut(256) {
+        graph.process(chunk);
+        let (m_in, m_out) = graph.outputs().meters();
+        max_in = max_in.max(m_in);
+        max_out = max_out.max(m_out);
+    }
+
+    let (tail_in, tail_out) = graph.outputs().take_meters();
+    max_in = max_in.max(tail_in);
+    max_out = max_out.max(tail_out);
+
+    assert!(
+        out.iter().all(|s| s.is_finite()),
+        "{label}: non-finite sample in output"
+    );
+
+    (out, max_in, max_out)
+}
+
+#[test]
+fn differential_amp_and_ir_processing_across_sources_and_rates() {
+    let model_path = PathBuf::from(FILES_DIR).join("tw40_california_clean_deerinkstudios.json");
+    let wav_ir_path = PathBuf::from(FILES_DIR).join("V30-P2-audix-i5-deerinkstudios.wav");
+
+    let tmp_dir = tempfile::tempdir().unwrap();
+    let aidax_path = tmp_dir.path().join("tw40_california_clean_copy.aidax");
+    std::fs::copy(&model_path, &aidax_path).unwrap();
+
+    let cases: Vec<(&str, FileSource, FileSource, f64)> = vec![
+        (
+            "path@44100",
+            FileSource::Path(model_path.clone()),
+            FileSource::Path(wav_ir_path.clone()),
+            44_100.0,
+        ),
+        (
+            "path@48000",
+            FileSource::Path(model_path.clone()),
+            FileSource::Path(wav_ir_path.clone()),
+            48_000.0,
+        ),
+        (
+            "path@96000",
+            FileSource::Path(model_path),
+            FileSource::Path(wav_ir_path.clone()),
+            96_000.0,
+        ),
+        (
+            "default@48000",
+            FileSource::Default,
+            FileSource::Default,
+            48_000.0,
+        ),
+        (
+            "aidax@48000",
+            FileSource::Path(aidax_path),
+            FileSource::Path(wav_ir_path),
+            48_000.0,
+        ),
+    ];
+
+    for (label, model_src, cab_src, sr) in cases {
+        let len = (sr * 0.25) as usize;
+        let input = deterministic_guitar_like_signal(len, sr);
+
+        let defaults = ParamSnapshot::default();
+        let ir_only_params = ParamSnapshot {
+            net_bypass: true,
+            ..defaults
+        };
+        let amp_only_params = ParamSnapshot {
+            cabsim_bypass: true,
+            ..defaults
+        };
+        let dry_params = ParamSnapshot {
+            bypass: true,
+            ..defaults
+        };
+
+        let (full, m_in, m_out) = run_static_chain(
+            label,
+            model_src.clone(),
+            cab_src.clone(),
+            sr,
+            defaults,
+            &input,
+        );
+        let (ir_only, _, _) = run_static_chain(
+            label,
+            model_src.clone(),
+            cab_src.clone(),
+            sr,
+            ir_only_params,
+            &input,
+        );
+        let (amp_only, _, _) = run_static_chain(
+            label,
+            model_src.clone(),
+            cab_src.clone(),
+            sr,
+            amp_only_params,
+            &input,
+        );
+        let (dry, _, _) = run_static_chain(label, model_src, cab_src, sr, dry_params, &input);
+
+        let full_rms = rms(&full);
+        let full_peak = peak(&full);
+        let ir_only_rms = rms(&ir_only);
+        let amp_only_rms = rms(&amp_only);
+        let dry_rms = rms(&dry);
+        let diff_vs_ir_only = rms_diff(&full, &ir_only);
+        let diff_vs_amp_only = rms_diff(&full, &amp_only);
+        let diff_vs_dry = rms_diff(&full, &dry);
+        let meter_in_db = linear_to_db(m_in);
+        let meter_out_db = linear_to_db(m_out);
+
+        println!(
+            "[{label}] full rms={full_rms:.5} peak={full_peak:.5} | \
+             ir_only rms={ir_only_rms:.5} | amp_only rms={amp_only_rms:.5} | dry rms={dry_rms:.5} | \
+             diff(full,ir_only)={diff_vs_ir_only:.5} diff(full,amp_only)={diff_vs_amp_only:.5} \
+             diff(full,dry)={diff_vs_dry:.5} | meter_in={meter_in_db:.2} dB meter_out={meter_out_db:.2} dB"
+        );
+
+        assert!(
+            full_rms > 1e-3,
+            "{label}: full chain output is silent/too quiet: rms={full_rms}"
+        );
+        assert!(
+            meter_in_db > MINIMUM_METER_DB,
+            "{label}: meter_in {meter_in_db:.2} dB did not exceed floor {MINIMUM_METER_DB} dB"
+        );
+        assert!(
+            meter_out_db > MINIMUM_METER_DB,
+            "{label}: meter_out {meter_out_db:.2} dB did not exceed floor {MINIMUM_METER_DB} dB"
+        );
+        assert!(
+            diff_vs_ir_only > 1e-3,
+            "{label}: amp model did not meaningfully alter signal: diff={diff_vs_ir_only}"
+        );
+        assert!(
+            diff_vs_amp_only > 1e-3,
+            "{label}: cabinet IR did not meaningfully alter signal: diff={diff_vs_amp_only}"
+        );
+        assert!(
+            diff_vs_dry > 1e-3,
+            "{label}: output matches dry bypass: diff={diff_vs_dry}"
+        );
+    }
+}
+
+#[test]
+fn eq_pre_vs_post_and_dc_blocker_behavior() {
+    let sr = 48_000.0;
+    let len = (sr * 0.25) as usize;
+    let input = deterministic_guitar_like_signal(len, sr);
+
+    let eq_pre = ParamSnapshot {
+        eq_bypass: false,
+        eq_pos: EqPosition::Pre,
+        bass_db: 9.0,
+        mid_db: -6.0,
+        treble_db: 8.0,
+        ..ParamSnapshot::default()
+    };
+    let eq_post = ParamSnapshot {
+        eq_pos: EqPosition::Post,
+        ..eq_pre
+    };
+
+    let (pre_out, _, _) = run_static_chain(
+        "eq_pre",
+        FileSource::Default,
+        FileSource::Default,
+        sr,
+        eq_pre,
+        &input,
+    );
+    let (post_out, _, _) = run_static_chain(
+        "eq_post",
+        FileSource::Default,
+        FileSource::Default,
+        sr,
+        eq_post,
+        &input,
+    );
+    let eq_diff = rms_diff(&pre_out, &post_out);
+    println!(
+        "[eq_pre_vs_post] pre_rms={:.5} post_rms={:.5} rms_diff={eq_diff:.5}",
+        rms(&pre_out),
+        rms(&post_out)
+    );
+    assert!(rms(&pre_out) > 1e-3 && rms(&post_out) > 1e-3);
+    assert!(
+        eq_diff > 1e-3,
+        "EQ Pre vs Post did not differ around nonlinear model: rms_diff={eq_diff}"
+    );
+
+    // DC blocker verification with an explicit DC offset superimposed on a 110 Hz tone.
+    let dc_len = (sr * 0.5) as usize;
+    let dc_input: Vec<f32> = (0..dc_len)
+        .map(|i| {
+            let t = i as f64 / sr;
+            (0.25 + 0.05 * (2.0 * std::f64::consts::PI * 110.0 * t).sin()) as f32
+        })
+        .collect();
+
+    let dc_on_params = ParamSnapshot {
+        cabsim_bypass: true,
+        dc_blocker: true,
+        ..ParamSnapshot::default()
+    };
+    let dc_off_params = ParamSnapshot {
+        dc_blocker: false,
+        ..dc_on_params
+    };
+
+    let (dc_on, _, _) = run_static_chain(
+        "dc_on",
+        FileSource::Default,
+        FileSource::Default,
+        sr,
+        dc_on_params,
+        &dc_input,
+    );
+    let (dc_off, _, _) = run_static_chain(
+        "dc_off",
+        FileSource::Default,
+        FileSource::Default,
+        sr,
+        dc_off_params,
+        &dc_input,
+    );
+
+    let steady = dc_len / 2;
+    let mean_abs = |buf: &[f32]| -> f64 {
+        (buf.iter().map(|&s| f64::from(s)).sum::<f64>() / buf.len() as f64).abs()
+    };
+    let dc_on_mean = mean_abs(&dc_on[steady..]);
+    let dc_off_mean = mean_abs(&dc_off[steady..]);
+    println!(
+        "[dc_blocker] steady_mean_abs on={dc_on_mean:.6} off={dc_off_mean:.6} \
+         rms_diff={:.5}",
+        rms_diff(&dc_on[steady..], &dc_off[steady..])
+    );
+    assert!(
+        dc_on_mean < dc_off_mean * 0.2,
+        "expected DC blocker to strongly attenuate DC offset: on={dc_on_mean}, off={dc_off_mean}"
+    );
+}
+
+#[test]
+fn embedded_model_batches_produce_finite_non_silent_output() {
+    let model_path = PathBuf::from(FILES_DIR).join("tw40_california_clean_deerinkstudios.json");
+    let raw = std::fs::read_to_string(&model_path).unwrap();
+    let json: serde_json::Value = serde_json::from_str(&raw).unwrap();
+
+    let input_batch: Vec<f32> = json["input_batch"]
+        .as_array()
+        .expect("input_batch missing")
+        .iter()
+        .map(|v| v.as_f64().unwrap() as f32)
+        .collect();
+    let expected_batch: Vec<f32> = json["output_batch"]
+        .as_array()
+        .expect("output_batch missing")
+        .iter()
+        .map(|v| v.as_f64().unwrap() as f32)
+        .collect();
+    assert_eq!(input_batch.len(), expected_batch.len());
+
+    let mut model = load_model(&FileSource::Path(model_path)).unwrap();
+    let mut actual_batch = input_batch.clone();
+    model.process(&mut actual_batch, 0.0, 0.0).unwrap();
+
+    assert!(
+        actual_batch.iter().all(|s| s.is_finite()),
+        "non-finite output on embedded input_batch"
+    );
+
+    let input_rms = rms(&input_batch);
+    let actual_rms = rms(&actual_batch);
+    let expected_rms = rms(&expected_batch);
+    let err_energy: f64 = actual_batch
+        .iter()
+        .zip(expected_batch.iter())
+        .map(|(&a, &e)| {
+            let d = f64::from(a) - f64::from(e);
+            d * d
+        })
+        .sum();
+    let ref_energy: f64 = expected_batch
+        .iter()
+        .map(|&e| f64::from(e) * f64::from(e))
+        .sum();
+    let esr = err_energy / ref_energy.max(1e-12);
+    let max_abs_err = actual_batch
+        .iter()
+        .zip(expected_batch.iter())
+        .map(|(&a, &e)| (a - e).abs())
+        .fold(0.0f32, f32::max);
+
+    println!(
+        "[embedded_batch] len={} input_rms={input_rms:.6} actual_rms={actual_rms:.6} \
+         expected_rms={expected_rms:.6} esr={esr:.6} max_abs_err={max_abs_err:.6}",
+        input_batch.len()
+    );
+    assert!(
+        actual_rms > 1e-5,
+        "embedded input_batch produced silent output: rms={actual_rms}"
     );
 }

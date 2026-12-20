@@ -193,12 +193,46 @@ jobs:
           fi
           cat "$archive.sha256"
 
+      - name: Package macOS DMG (dmg + SHA-256)
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          set -euo pipefail
+          dmg_name="AIDA-X-${{ matrix.name }}.dmg"
+          stage="target/dmg-stage"
+          rm -rf "$stage"
+          mkdir -p "$stage/Plugins" dist
+          cp -R target/bundled/AIDA-X.app "$stage/AIDA-X.app"
+          ln -s /Applications "$stage/Applications"
+          for plugin in AIDA-X.clap AIDA-X.vst3 AIDA-X.lv2 AIDA-X.component; do
+            cp -R "target/bundled/$plugin" "$stage/Plugins/$plugin"
+          done
+          hdiutil create \
+            -volname "AIDA-X" \
+            -srcfolder "$stage" \
+            -ov \
+            -format UDZO \
+            "dist/$dmg_name"
+          rm -rf "$stage"
+          cd dist
+          shasum -a 256 "$dmg_name" > "$dmg_name.sha256"
+          cat "$dmg_name.sha256"
+
       - uses: actions/upload-artifact@v7
         with:
           name: AIDA-X-${{ matrix.name }}
           path: |
             dist/AIDA-X-${{ matrix.name }}.zip
             dist/AIDA-X-${{ matrix.name }}.zip.sha256
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@v7
+        if: runner.os == 'macOS'
+        with:
+          name: AIDA-X-${{ matrix.name }}-dmg
+          path: |
+            dist/AIDA-X-${{ matrix.name }}.dmg
+            dist/AIDA-X-${{ matrix.name }}.dmg.sha256
           if-no-files-found: error
 
   # clap-validator + pluginval + LV2 validation on the bundles built above. Blocking since the
@@ -409,6 +443,7 @@ jobs:
           name: ${{ github.ref_name }}
           files: |
             dist/*.zip
+            dist/*.dmg
             dist/*.ipa
             dist/SHA256SUMS
           fail_on_unmatched_files: true

@@ -355,11 +355,17 @@ impl AudioBackend for CpalAudioBackend {
         // first and the ring buffer is flushed right before both streams start (H4).
         let mut pending_input_stream: Option<Stream> = None;
         let mut input_rate_hz: Option<u32> = None;
+        let mut input_desc = String::new();
         let mut input_note = String::new();
         if request.input_enabled {
-            let in_device = find_input_device(&host, request.input_device_name.as_deref())
-                .or_else(|| host.default_input_device());
+            let in_device = match request.input_device_name.as_deref() {
+                Some(name) => find_input_device(&host, Some(name)),
+                None => host.default_input_device(),
+            };
             if let Some(in_dev) = in_device {
+                let actual_in_name = in_dev
+                    .name()
+                    .unwrap_or_else(|_| "unknown".to_owned());
                 match build_cpal_input_stream(
                     &in_dev,
                     sample_rate_hz,
@@ -368,14 +374,20 @@ impl AudioBackend for CpalAudioBackend {
                     Arc::clone(&ring),
                     Arc::clone(&self.input_gate),
                 ) {
-                    Ok((stream, in_rate)) => {
+                    Ok((stream, in_rate, in_ch, in_fmt)) => {
+                        let used_ch = request.input_channel.min(in_ch.saturating_sub(1)) + 1;
+                        input_desc = format!(
+                            "{actual_in_name} CH {used_ch}/{in_ch} {in_fmt:?}"
+                        );
                         pending_input_stream = Some(stream);
                         input_rate_hz = Some(in_rate);
                     }
                     Err(e) => {
-                        input_note = format!(" (input unavailable: {e})");
+                        input_note = format!(" (input '{actual_in_name}' unavailable: {e})");
                     }
                 }
+            } else if let Some(name) = request.input_device_name.as_deref() {
+                input_note = format!(" (input device '{name}' not found)");
             } else {
                 input_note = " (no input device found)".to_owned();
             }
@@ -407,12 +419,19 @@ impl AudioBackend for CpalAudioBackend {
             Err(first_err) if !matches!(out_buffer_size, BufferSize::Default) => {
                 // Retry with BufferSize::Default (mirroring input fallback) when CoreAudio USB
                 // interfaces reject Fixed(desired) buffer sizes (H2).
-                let recovered_graph = self
+                let Some(recovered_graph) = self
                     .return_slot
                     .lock()
                     .ok()
                     .and_then(|mut s| s.take())
-                    .unwrap_or_default();
+                else {
+                    return Err(Box::new((
+                        AudioGraph::default(),
+                        format!(
+                            "Failed to open output stream: {first_err} (graph could not be recovered for retry)"
+                        ),
+                    )));
+                };
                 let fallback_config = StreamConfig {
                     channels: out_supported.channels(),
                     sample_rate: out_supported.sample_rate(),
@@ -508,7 +527,7 @@ impl AudioBackend for CpalAudioBackend {
 
         let status_message = if input_active {
             format!(
-                "Streaming {:.1} kHz / {} spl (Input Armed){rate_warning}",
+                "Streaming {input_desc} · {:.1} kHz / {} spl{rate_warning}",
                 sample_rate_hz as f64 / 1000.0,
                 request.buffer_size_samples
             )
@@ -525,6 +544,7 @@ impl AudioBackend for CpalAudioBackend {
                 request.buffer_size_samples
             )
         };
+        eprintln!("AIDA-X audio: {status_message}");
 
         Ok(ActiveStreamInfo {
             sample_rate_hz,
@@ -630,7 +650,7 @@ fn build_cpal_input_stream(
     input_channel: usize,
     ring: Arc<SpscSampleRing>,
     gate: Arc<AtomicBool>,
-) -> Result<(Stream, u32), String> {
+) -> Result<(Stream, u32, usize, SampleFormat), String> {
     let default_cfg = device
         .default_input_config()
         .map_err(|e| format!("default_input_config: {e}"))?;
@@ -684,7 +704,12 @@ fn build_cpal_input_stream(
             Arc::clone(&ring),
             Arc::clone(&gate),
         ) {
-            return Ok((stream, candidate.sample_rate.0));
+            return Ok((
+                stream,
+                candidate.sample_rate.0,
+                candidate.channels as usize,
+                candidate.sample_format,
+            ));
         }
     }
 
@@ -703,7 +728,12 @@ fn build_cpal_input_stream(
         ring,
         gate,
     )?;
-    Ok((stream, default_candidate.sample_rate.0))
+    Ok((
+        stream,
+        default_candidate.sample_rate.0,
+        default_candidate.channels as usize,
+        default_candidate.sample_format,
+    ))
 }
 
 fn open_input_stream_with_config(
