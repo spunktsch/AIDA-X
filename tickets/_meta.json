@@ -1,0 +1,13 @@
+{
+  "ticket_counter": 26,
+  "last_updated": "2026-12-07T06:50:00Z",
+  "folders": [
+    "dsp",
+    "ui",
+    "plugin",
+    "mobile",
+    "web",
+    "ci",
+    "misc"
+  ]
+}

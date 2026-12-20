@@ -1,0 +1,74 @@
+//! Structural & FFI symbol integrity tests for the native SwiftUI iOS AUv3 + Standalone project
+//! (`ios/AidaX/` and `scripts/build-ios.sh`, `TICKET-011`).
+
+use std::fs;
+use std::path::Path;
+
+#[test]
+fn ios_xcodegen_plists_and_swift_sources_match_auv3_and_ffi_contracts() {
+    let repo_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let ios_root = repo_root.join("ios/AidaX");
+    let header_src =
+        fs::read_to_string(repo_root.join("crates/aidadx_ios/include/aidadx_ios.h")).unwrap();
+
+    // 1. Standalone Info.plist (ported from utils/Info.plist + iOS background audio & orientations)
+    let app_plist = fs::read_to_string(ios_root.join("AidaXApp/Info.plist")).unwrap();
+    assert!(app_plist.contains("<key>NSMicrophoneUsageDescription</key>"));
+    assert!(app_plist.contains("<string>audio</string>"));
+    assert!(app_plist.contains("UIInterfaceOrientationPortrait"));
+    assert!(app_plist.contains("UIInterfaceOrientationLandscapeLeft"));
+    assert!(app_plist.contains("UIInterfaceOrientationLandscapeRight"));
+
+    // 2. AUv3 Extension Info.plist (`com.apple.AudioUnit-UI`, `aufx` / `aida` / `AIDA`)
+    let auv3_plist = fs::read_to_string(ios_root.join("AidaXAUv3/Info.plist")).unwrap();
+    assert!(auv3_plist.contains("<string>com.apple.AudioUnit-UI</string>"));
+    assert!(auv3_plist.contains("<string>AidaAudioUnitViewController</string>"));
+    assert!(auv3_plist.contains("<string>aufx</string>"));
+    assert!(auv3_plist.contains("<string>aida</string>"));
+    assert!(auv3_plist.contains("<string>AIDA</string>"));
+    assert!(auv3_plist.contains("<integer>66048</integer>"));
+
+    // 3. `AUParameterTree` builder uses single-source Rust introspection (`aidadx_ios_param_descriptor`).
+    let tree_swift =
+        fs::read_to_string(ios_root.join("Shared/Audio/AidaParameterTreeBuilder.swift")).unwrap();
+    assert!(tree_swift.contains("aidadx_ios_param_count()"));
+    assert!(tree_swift.contains("aidadx_ios_param_descriptor("));
+    assert!(tree_swift.contains("AUParameterTree.createParameter("));
+
+    // 4. Every `aidadx_ios_*` C-ABI call in Swift/ObjC sources is declared in `aidadx_ios.h`.
+    for rel in [
+        "Shared/Bridging/AidaRealtimeKernel.m",
+        "Shared/Audio/AidaParameterTreeBuilder.swift",
+        "Shared/Audio/AidaAudioUnit.swift",
+        "Shared/UI/AidaTheme.swift",
+        "Shared/UI/AidaViewModel.swift",
+    ] {
+        let content = fs::read_to_string(ios_root.join(rel)).unwrap();
+        for token in content.split(|c: char| !c.is_ascii_alphanumeric() && c != '_') {
+            if token.starts_with("aidadx_ios_") && token != "aidadx_ios_h" {
+                assert!(
+                    header_src.contains(token),
+                    "{rel} references undeclared FFI symbol '{token}'"
+                );
+            }
+        }
+    }
+
+    // 5. Touch ergonomics & UIDocumentPickerViewController presence
+    let picker_swift =
+        fs::read_to_string(ios_root.join("Shared/UI/AidaDocumentPicker.swift")).unwrap();
+    assert!(picker_swift.contains("UIDocumentPickerViewController"));
+
+    let widgets_swift =
+        fs::read_to_string(ios_root.join("Shared/UI/AidaTouchWidgets.swift")).unwrap();
+    assert!(widgets_swift.contains("minHeight: 44"));
+    assert!(widgets_swift.contains("minWidth: 64, minHeight: 92"));
+
+    let session_swift =
+        fs::read_to_string(ios_root.join("Shared/Audio/AidaStandaloneAudioManager.swift")).unwrap();
+    assert!(session_swift.contains(".playAndRecord"));
+    assert!(session_swift.contains("setPreferredIOBufferDuration"));
+
+    assert!(repo_root.join("scripts/build-ios.sh").is_file());
+    assert!(ios_root.join("project.yml").is_file());
+}

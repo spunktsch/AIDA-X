@@ -1,0 +1,13 @@
+[package]
+name = "aidadx_web_dsp"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "Emscripten WASM DSP bridge (aidadx_core + RTNeural) for AIDA-X AudioWorklet"
+license = "GPL-3.0-or-later"
+
+[lib]
+crate-type = ["staticlib", "rlib"]
+
+[dependencies]
+aidadx_core = { path = "../aidadx_core" }

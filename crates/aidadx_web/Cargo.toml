@@ -1,0 +1,31 @@
+[package]
+name = "aidadx_web"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "WebAssembly Comp 3 egui+wgpu (WebGPU/WebGL2) UI frontend for AIDA-X"
+license = "GPL-3.0-or-later"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[features]
+default = ["standalone"]
+# Full interactive standalone web app.
+standalone = []
+# MOD platform variant: disables keyboard & mouse-wheel input (legacy PUGL parity).
+mod = []
+
+[dependencies]
+aidadx_core = { path = "../aidadx_core", default-features = false }
+aidadx_ui = { path = "../aidadx_ui", features = ["gpu"] }
+egui = { version = "0.30", default-features = false }
+egui-wgpu = { version = "0.30", default-features = false }
+wgpu = { version = "23", features = ["webgpu", "webgl"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wasm-bindgen = "0.2"
+wasm-bindgen-futures = "0.4"
+web-sys = { version = "0.3", features = ["HtmlCanvasElement", "Window", "console"] }
