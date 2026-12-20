@@ -295,12 +295,12 @@ mod gpu_widget_event_tests {
         );
         assert_eq!(model.params.param2, p2_before);
 
-        // 4. Click `PRE/POST` bat switch (`x_frac = 0.4560`) and `PEAK/BP` bat switch (`x_frac = 0.5980`).
-        let sw_pre_pos = Pos2::new(cab.x + cab.w * 0.4560, layout.faceplate_y(0.77));
+        // 4. Click `PRE/POST` bat switch (`x_frac = 0.4602`) and `PEAK/BP` bat switch (`x_frac = 0.5939`).
+        let sw_pre_pos = Pos2::new(cab.x + cab.w * 0.4602, layout.faceplate_y(0.77));
         click_at(&ctx, &mut app, &mut model, &mut sink, sw_pre_pos);
         assert_eq!(model.params.eq_pos, EqPosition::Pre);
 
-        let sw_mtype_pos = Pos2::new(cab.x + cab.w * 0.5980, layout.faceplate_y(0.77));
+        let sw_mtype_pos = Pos2::new(cab.x + cab.w * 0.5939, layout.faceplate_y(0.77));
         click_at(&ctx, &mut app, &mut model, &mut sink, sw_mtype_pos);
         assert_eq!(model.params.mid_type, MidType::Bandpass);
 
@@ -316,14 +316,14 @@ mod gpu_widget_event_tests {
         );
         assert!(model.params.eq_bypass);
 
-        // 6. Click top-bar Neural Model `LOAD` folder button (right end of `0.165..0.400` slot)
-        //    and Cabinet IR `>` next-preset button.
+        // 6. Click top-bar Neural Model `LOAD` folder button (right end of `0.188..0.425` slot)
+        //    and Cabinet IR `>` next-preset button (in `0.505..0.740` slot).
         let top_cy = layout.top_bar.y + layout.top_bar.h * 0.5;
-        let model_load_pos = Pos2::new(1280.0 * (0.165 + 0.235) - 10.0, top_cy);
+        let model_load_pos = Pos2::new(1280.0 * (0.188 + 0.237) - 10.0, top_cy);
         click_at(&ctx, &mut app, &mut model, &mut sink, model_load_pos);
         assert!(sink.dialogs.contains(&FileSlotKind::NeuralModel));
 
-        let cab_next_pos = Pos2::new(1280.0 * (0.515 + 0.225) - 36.0, top_cy);
+        let cab_next_pos = Pos2::new(1280.0 * (0.505 + 0.235) - 36.0, top_cy);
         click_at(&ctx, &mut app, &mut model, &mut sink, cab_next_pos);
         assert_eq!(model.selected_cabinet, 1);
         assert_eq!(
@@ -404,14 +404,15 @@ mod gpu_widget_event_tests {
             }
         }
 
-        let find_text_center = |shapes: &[egui::epaint::ClippedShape], needle: &str| -> Option<Pos2> {
-            for clipped in shapes {
-                if let Some(pos) = find_in_shape(&clipped.shape, needle) {
-                    return Some(pos);
+        let find_text_center =
+            |shapes: &[egui::epaint::ClippedShape], needle: &str| -> Option<Pos2> {
+                for clipped in shapes {
+                    if let Some(pos) = find_in_shape(&clipped.shape, needle) {
+                        return Some(pos);
+                    }
                 }
-            }
-            None
-        };
+                None
+            };
 
         // Warm-up + Frame 1: verify CH 6 button renders dynamically for a 6-channel interface.
         let _ = run_audio_frame(&ctx, &mut app, &mut model, &mut sink, vec![]);
@@ -449,7 +450,11 @@ mod gpu_widget_event_tests {
         );
         assert_eq!(sink.input_channels.last().copied(), Some(5));
         assert_eq!(
-            model.standalone_audio.as_ref().unwrap().selected_input_channel,
+            model
+                .standalone_audio
+                .as_ref()
+                .unwrap()
+                .selected_input_channel,
             5
         );
 

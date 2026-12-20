@@ -78,8 +78,8 @@ impl<'a> AidaKnob<'a> {
             Vec2::new(hit_w, total_h),
         );
 
-        let dial_size = self.layout.stage.w * 0.044;
-        let dial_center = Pos2::new(cx, top_y + dial_size * 0.52);
+        let dial_size = self.layout.stage.w * 0.043;
+        let dial_center = Pos2::new(cx, top_y + dial_size * 0.53);
         let locked = model.is_knob_locked(self.spec.param);
 
         let sense = if locked {
@@ -582,6 +582,20 @@ impl<'a> AidaSignalChainStrip<'a> {
         let n2_x = n1_x + stage_btn_w + gap;
         let n3_x = n2_x + stage_btn_w + gap;
 
+        let chevron_col = if model.params.bypass {
+            SILKSCREEN_MUTED.to_color32()
+        } else {
+            ACID_LIME.to_color32()
+        };
+        for cx in [
+            in_rect.right() + gap * 0.5,
+            n1_x + stage_btn_w + gap * 0.5,
+            n2_x + stage_btn_w + gap * 0.5,
+            n3_x + stage_btn_w + gap * 0.5,
+        ] {
+            draw_chevron(ui.painter(), Pos2::new(cx, wire_y), 3.6, 1, chevron_col);
+        }
+
         AidaMeter::new(self.layout, in_rect, "IN", &model.in_meter, true).paint(ui.painter());
         AidaMeter::new(self.layout, out_rect, "OUT", &model.out_meter, false).paint(ui.painter());
 
@@ -1005,8 +1019,8 @@ impl<'a> AidaFineTuneBar<'a> {
             |row_ui| {
                 row_ui.spacing_mut().item_spacing.x = (self.layout.stage.w * 0.011).max(10.0);
 
-                let est_total_w = self.layout.stage.w * 0.72;
-                let lead_pad = ((row_rect.width() - est_total_w) * 0.5).max(0.0);
+                let est_total_w = self.layout.stage.w * 0.78;
+                let lead_pad = ((row_rect.width() - est_total_w) * 0.36).max(0.0);
                 row_ui.add_space(lead_pad);
 
                 draw_finetune_led_toggle(
@@ -1866,6 +1880,21 @@ fn draw_finetune_trim_slider(
         Rounding::same(2.0),
         Color32::from_rgb(0x2B, 0x2B, 0x27),
     );
+
+    let norm = model.normalized_value(param);
+    if norm > 0.01 {
+        let fill_color = if model.params.bypass {
+            SILKSCREEN_MUTED.to_color32()
+        } else {
+            SIGNAL_WIRE_OLIVE.to_color32()
+        };
+        let fill_rect = Rect::from_min_size(
+            bar_rect.min,
+            Vec2::new(bar_rect.width() * norm, bar_rect.height()),
+        );
+        ui.painter()
+            .rect_filled(fill_rect, Rounding::same(2.0), fill_color);
+    }
     if resp.has_focus() {
         ui.painter().rect_stroke(
             track_hit.expand(2.0),
@@ -1874,7 +1903,6 @@ fn draw_finetune_trim_slider(
         );
     }
 
-    let norm = model.normalized_value(param);
     let thumb_x = track_hit.left() + norm * track_hit.width();
     let thumb_rect = Rect::from_center_size(Pos2::new(thumb_x, cy), Vec2::new(8.0, 14.0));
     ui.painter().rect_filled(

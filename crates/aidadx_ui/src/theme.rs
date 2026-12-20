@@ -194,6 +194,12 @@ pub const FACEPLATE_HEADERS: [(&str, f32); 5] = [
 pub const CHASSIS_BAFFLE_TOP_UV: f32 = 0.12718;
 /// Original `amp-head-chassis.png` vertical UV split where the bronze faceplate begins.
 pub const CHASSIS_FACEPLATE_TOP_UV: f32 = 0.62892;
+/// `lime-triangle-baffle.png` vertical UV bounds for distortion-free 3-slice rendering.
+pub const BAFFLE_TOP_BEVEL_START_UV: f32 = 0.048;
+pub const BAFFLE_TOP_BEVEL_END_UV: f32 = 0.108;
+pub const BAFFLE_INNER_TOP_UV: f32 = 0.180;
+pub const BAFFLE_INNER_BOT_UV: f32 = 0.820;
+pub const BAFFLE_BOT_BEVEL_START_UV: f32 = 0.950;
 
 /// Computed 4-zone Comp 3 stage geometry fitted inside an arbitrary host viewport.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -206,17 +212,17 @@ pub struct StageLayout {
     pub scale: f32,
     /// Zone 1: Top Studio Utility Header (`6.667%` of stage height, ~48 px at 720p).
     pub top_bar: LogicalRect,
-    /// Zone 2: Centered Signal-Chain Strip (`left: 21.4%, top: 8.889%, width: 57.2%, height: 6.944%`).
+    /// Zone 2: Centered Signal-Chain Strip (`left: 21.4%, top: 8.056%, width: 57.2%, height: 6.944%`).
     pub signal_chain_strip: LogicalRect,
-    /// Zone 3: Physical Black-Tolex Amp-Head Cabinet (`left: 2.381%, top: 18.611%, width: 95.238%, height: 64.722%`).
+    /// Zone 3: Physical Black-Tolex Amp-Head Cabinet (`left: 2.381%, top: 16.389%, width: 95.238%, height: 70.0%`).
     pub amp_head_unit: LogicalRect,
-    /// Upper Recessed Acid-Lime Triangle-Mosaic Baffle inside `amp_head_unit` (~166 px at 720p).
+    /// Upper Recessed Acid-Lime Triangle-Mosaic Baffle inside `amp_head_unit` (~200 px at 720p, 1:1 unstretched).
     pub baffle_stage: LogicalRect,
     /// Lower Bronze Faceplate & Bottom Tolex band (`v: CHASSIS_FACEPLATE_TOP_UV..1.0`).
     pub faceplate_band: LogicalRect,
     /// Faceted Emerald Pilot Jewel bounds inside `amp_head_unit`.
     pub pilot_jewel: LogicalRect,
-    /// Zone 4: Bottom `FINE-TUNE` Studio Trim Bar (`bottom 12.22%` of stage height, ~88 px at 720p).
+    /// Zone 4: Bottom `FINE-TUNE` Studio Trim Bar (`bottom 11.389%` of stage height, ~82 px at 720p).
     pub bottom_bar: LogicalRect,
 }
 
@@ -240,14 +246,14 @@ impl StageLayout {
         let scale = stage.w / DEFAULT_STAGE_WIDTH;
 
         let top_bar = stage.sub_rect(0.0, 0.0, 1.0, 0.06667);
-        let signal_chain_strip = stage.sub_rect(0.214, 0.08889, 0.572, 0.06944);
-        let amp_head_unit = stage.sub_rect(0.02381, 0.18611, 0.95238, 0.64722);
-        // 3-slice vertical split inside `amp_head_unit`:
-        // - top tolex + handle: `0.00000..0.15021` (~70 px at 720p)
-        // - acid-lime baffle:   `0.15021..0.50644` (~166 px at 720p, shortened from ~274 px)
-        // - bronze faceplate:   `0.50644..1.00000` (~230 px at 720p, preserves crisp hardware ratio)
-        let baffle_stage = amp_head_unit.sub_rect(0.03203, 0.15021, 0.93594, 0.35622);
-        let faceplate_band = amp_head_unit.sub_rect(0.0, 0.50644, 1.0, 0.49356);
+        let signal_chain_strip = stage.sub_rect(0.214, 0.08056, 0.572, 0.06944);
+        let amp_head_unit = stage.sub_rect(0.02381, 0.16389, 0.95238, 0.70000);
+        // 3-slice vertical split inside `amp_head_unit` (504 px total at 720p):
+        // - top tolex + handle: `0.00000..0.13690` (69 px at 720p, natural 1:1)
+        // - acid-lime baffle:   `0.13690..0.53373` (200 px at 720p, 1:1 center-cropped 3-slice)
+        // - bronze faceplate:   `0.53373..1.00000` (235 px at 720p, crisp hardware ratio)
+        let baffle_stage = amp_head_unit.sub_rect(0.03203, 0.13690, 0.93594, 0.39683);
+        let faceplate_band = amp_head_unit.sub_rect(0.0, 0.53373, 1.0, 0.46627);
 
         let orig_span = 1.0 - CHASSIS_FACEPLATE_TOP_UV;
         let map_y = |orig_y: f32| {
@@ -261,7 +267,7 @@ impl StageLayout {
             amp_head_unit.w * 0.04375,
             map_h(0.09756),
         );
-        let bottom_bar = stage.sub_rect(0.0, 1.0 - 0.12222, 1.0, 0.12222);
+        let bottom_bar = stage.sub_rect(0.0, 1.0 - 0.11389, 1.0, 0.11389);
 
         Self {
             viewport,

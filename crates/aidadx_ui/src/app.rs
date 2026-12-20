@@ -13,14 +13,15 @@ use egui::{
 use crate::assets::{decode_plate, FontAssetId, PlateAssetId};
 use crate::model::{FileSlotKind, ParamEditSink, UiModel, FACEPLATE_KNOBS, FACEPLATE_SWITCHES};
 use crate::theme::{
-    StageLayout, ACID_LIME_BRIGHT, BAFFLE_INK, BAFFLE_SUB_INK, BAR_BORDER, CHASSIS_BAFFLE_TOP_UV,
-    CHASSIS_FACEPLATE_TOP_UV, FACEPLATE_HEADERS, HEADER_CHARCOAL, METER_GREEN, SILKSCREEN_BRASS,
-    SILKSCREEN_IVORY, SILKSCREEN_MUTED, STAGE_OBSIDIAN,
+    StageLayout, ACID_LIME_BRIGHT, BAFFLE_BOT_BEVEL_START_UV, BAFFLE_INK, BAFFLE_INNER_BOT_UV,
+    BAFFLE_INNER_TOP_UV, BAFFLE_SUB_INK, BAFFLE_TOP_BEVEL_END_UV, BAFFLE_TOP_BEVEL_START_UV,
+    BAR_BORDER, CHASSIS_BAFFLE_TOP_UV, CHASSIS_FACEPLATE_TOP_UV, FACEPLATE_HEADERS,
+    HEADER_CHARCOAL, METER_GREEN, SILKSCREEN_BRASS, SILKSCREEN_IVORY, SILKSCREEN_MUTED,
+    STAGE_OBSIDIAN,
 };
 use crate::widgets::{
-    draw_gear_icon, paint_textured_rect, paint_textured_rect_uv, AidaBatSwitch, AidaFineTuneBar,
-    AidaHeaderFileSlot, AidaKnob, AidaPowerJewel, AidaSignalChainStrip,
-    AidaStandaloneSettingsModal,
+    draw_gear_icon, paint_textured_rect_uv, AidaBatSwitch, AidaFineTuneBar, AidaHeaderFileSlot,
+    AidaKnob, AidaPowerJewel, AidaSignalChainStrip, AidaStandaloneSettingsModal,
 };
 
 /// Named `egui::FontFamily` key for `Lexend` display lettering.
@@ -300,16 +301,31 @@ fn draw_top_header_bar(
 
     let slot_h = (rect.height() * 0.72).max(24.0);
     let slot_y = rect.center().y - slot_h * 0.5;
+    let slot_lbl_font = font_ui(layout.ui_font_px(0.0074));
     let model_slot_rect = Rect::from_min_size(
-        Pos2::new(rect.left() + rect.width() * 0.165, slot_y),
-        Vec2::new(rect.width() * 0.235, slot_h),
+        Pos2::new(rect.left() + rect.width() * 0.188, slot_y),
+        Vec2::new(rect.width() * 0.237, slot_h),
+    );
+    painter.text(
+        Pos2::new(model_slot_rect.left() - 8.0, rect.center().y),
+        Align2::RIGHT_CENTER,
+        "AMP",
+        slot_lbl_font.clone(),
+        SILKSCREEN_BRASS.to_color32(),
     );
     AidaHeaderFileSlot::new(layout, model_slot_rect, FileSlotKind::NeuralModel, false)
         .show(ui, model, sink);
 
     let cab_slot_rect = Rect::from_min_size(
-        Pos2::new(rect.left() + rect.width() * 0.515, slot_y),
-        Vec2::new(rect.width() * 0.225, slot_h),
+        Pos2::new(rect.left() + rect.width() * 0.505, slot_y),
+        Vec2::new(rect.width() * 0.235, slot_h),
+    );
+    ui.painter().text(
+        Pos2::new(cab_slot_rect.left() - 8.0, rect.center().y),
+        Align2::RIGHT_CENTER,
+        "CAB",
+        slot_lbl_font,
+        SILKSCREEN_BRASS.to_color32(),
     );
     AidaHeaderFileSlot::new(layout, cab_slot_rect, FileSlotKind::CabinetIr, true)
         .show(ui, model, sink);
@@ -475,16 +491,56 @@ fn draw_amp_head_cabinet(
     } else {
         Color32::WHITE
     };
-    paint_textured_rect(
+    // 3-slice vertical rendering keeps the AX logo and triangle mosaic at exact 1:1 square
+    // pixel aspect ratio while retaining the sleek 200 px baffle height and 3D beveled frame.
+    let baffle_tex = plates.id(PlateAssetId::LimeTriangleBaffle);
+    let bevel_h = (baffle_rect.height() * 0.06).max(8.0);
+    let baffle_top = Rect::from_min_max(
+        baffle_rect.min,
+        Pos2::new(baffle_rect.right(), baffle_rect.top() + bevel_h),
+    );
+    let baffle_mid = Rect::from_min_max(
+        Pos2::new(baffle_rect.left(), baffle_rect.top() + bevel_h),
+        Pos2::new(baffle_rect.right(), baffle_rect.bottom() - bevel_h),
+    );
+    let baffle_bot = Rect::from_min_max(
+        Pos2::new(baffle_rect.left(), baffle_rect.bottom() - bevel_h),
+        baffle_rect.max,
+    );
+    paint_textured_rect_uv(
         ui.painter(),
-        plates.id(PlateAssetId::LimeTriangleBaffle),
-        baffle_rect,
+        baffle_tex,
+        baffle_top,
+        Rect::from_min_max(
+            Pos2::new(0.0, BAFFLE_TOP_BEVEL_START_UV),
+            Pos2::new(1.0, BAFFLE_TOP_BEVEL_END_UV),
+        ),
+        baffle_tint,
+    );
+    paint_textured_rect_uv(
+        ui.painter(),
+        baffle_tex,
+        baffle_mid,
+        Rect::from_min_max(
+            Pos2::new(0.0, BAFFLE_INNER_TOP_UV),
+            Pos2::new(1.0, BAFFLE_INNER_BOT_UV),
+        ),
+        baffle_tint,
+    );
+    paint_textured_rect_uv(
+        ui.painter(),
+        baffle_tex,
+        baffle_bot,
+        Rect::from_min_max(
+            Pos2::new(0.0, BAFFLE_BOT_BEVEL_START_UV),
+            Pos2::new(1.0, 1.0),
+        ),
         baffle_tint,
     );
 
-    // Scale and position baffle wordmark cleanly inside the shorter ~166 px baffle.
-    let brand_y = baffle_rect.top() + baffle_rect.height() * 0.66;
-    let tagline_y = baffle_rect.top() + baffle_rect.height() * 0.84;
+    // Position crisp wordmark cleanly below the unstretched AX logo inside the green band.
+    let brand_y = baffle_rect.top() + baffle_rect.height() * 0.725;
+    let tagline_y = baffle_rect.top() + baffle_rect.height() * 0.870;
     ui.painter().text(
         Pos2::new(baffle_rect.center().x, brand_y),
         Align2::CENTER_CENTER,
@@ -496,7 +552,7 @@ fn draw_amp_head_cabinet(
         Pos2::new(baffle_rect.center().x, tagline_y),
         Align2::CENTER_CENTER,
         "AI CRAFTED TONE",
-        font_ui(layout.display_font_px(0.0108)),
+        font_ui(layout.display_font_px(0.0102)),
         BAFFLE_SUB_INK.to_color32(),
     );
 

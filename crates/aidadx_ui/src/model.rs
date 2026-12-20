@@ -217,14 +217,14 @@ pub const FACEPLATE_KNOBS: [FaceplateKnobSpec; 9] = [
     FaceplateKnobSpec {
         param: ParameterIndex::MIDGAIN,
         label: "MID",
-        x_frac: 0.5560,
+        x_frac: 0.5529,
         scale: DialScaleStyle::CenterZero,
         min_model_input_dim: None,
     },
     FaceplateKnobSpec {
         param: ParameterIndex::TREBLEGAIN,
         label: "TREBLE",
-        x_frac: 0.6400,
+        x_frac: 0.6349,
         scale: DialScaleStyle::CenterZero,
         min_model_input_dim: None,
     },
@@ -276,13 +276,13 @@ pub const FACEPLATE_SWITCHES: [FaceplateSwitchSpec; 3] = [
         param: ParameterIndex::EQPOS,
         top_pole_label: "PRE",
         bottom_pole_label: "POST",
-        x_frac: 0.4560,
+        x_frac: 0.4602,
     },
     FaceplateSwitchSpec {
         param: ParameterIndex::MTYPE,
         top_pole_label: "PEAK",
         bottom_pole_label: "BP",
-        x_frac: 0.5980,
+        x_frac: 0.5939,
     },
 ];
 
