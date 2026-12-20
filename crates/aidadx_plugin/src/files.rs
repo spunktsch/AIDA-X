@@ -140,3 +140,38 @@ pub fn build_preset_entries_for_path(
 
     (entries, selected_idx)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn is_matching_preset_file_accepts_expected_extensions_case_insensitively() {
+        for name in ["amp.json", "amp.JSON", "amp.aidax", "amp.AIDAX"] {
+            assert!(
+                is_matching_preset_file(Path::new(name), FileSlotKind::NeuralModel),
+                "expected {name} to match NeuralModel"
+            );
+            assert!(
+                !is_matching_preset_file(Path::new(name), FileSlotKind::CabinetIr),
+                "expected {name} NOT to match CabinetIr"
+            );
+        }
+
+        for name in ["cab.wav", "cab.WAV", "cab.flac", "cab.FLAC"] {
+            assert!(
+                is_matching_preset_file(Path::new(name), FileSlotKind::CabinetIr),
+                "expected {name} to match CabinetIr"
+            );
+            assert!(
+                !is_matching_preset_file(Path::new(name), FileSlotKind::NeuralModel),
+                "expected {name} NOT to match NeuralModel"
+            );
+        }
+
+        for name in ["notes.txt", "no_ext", "model.bin"] {
+            assert!(!is_matching_preset_file(Path::new(name), FileSlotKind::NeuralModel));
+            assert!(!is_matching_preset_file(Path::new(name), FileSlotKind::CabinetIr));
+        }
+    }
+}

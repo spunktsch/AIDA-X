@@ -55,8 +55,20 @@ pub struct StandaloneController {
     audio_backend: Box<dyn AudioBackend>,
     permission_backend: Box<dyn MicrophonePermissionBackend>,
     file_dialog_backend: Box<dyn FileDialogBackend>,
+    last_mic_permission: MicrophonePermissionState,
     last_model_dir: Option<PathBuf>,
     last_cabinet_dir: Option<PathBuf>,
+    pre_frame_audio_snapshot: Option<AudioSelectionSnapshot>,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct AudioSelectionSnapshot {
+    selected_input_device: usize,
+    selected_output_device: usize,
+    selected_input_channel: usize,
+    input_channel_count: usize,
+    buffer_size_samples: u32,
+    block_size: u32,
 }
 
 impl StandaloneController {
@@ -97,7 +109,16 @@ impl StandaloneController {
 
         let outputs = graph.outputs();
         let initial_params = graph.params();
-        let loader = FileLoader::spawn(graph.engine().model_slot(), graph.engine().cabinet_slot());
+        let logger: aidadx_core::pipeline::LogFn = Arc::new(|level, msg| {
+            if level == aidadx_core::pipeline::LogLevel::Error {
+                eprintln!("AIDA-X loader error: {msg}");
+            }
+        });
+        let loader = FileLoader::spawn_with_logger(
+            graph.engine().model_slot(),
+            graph.engine().cabinet_slot(),
+            Some(logger),
+        );
         loader.request_model(
             FileSource::Default,
             initial_params.param1,
@@ -110,6 +131,12 @@ impl StandaloneController {
 
         let devices = audio_backend.enumerate_devices();
         let initial_perm = permission_backend.query();
+        let initial_channel_count = devices
+            .input_channel_counts
+            .get(devices.default_input)
+            .copied()
+            .filter(|&c| c > 0)
+            .unwrap_or(1);
 
         let mut ui_model = UiModel::new(Arc::clone(&outputs));
         ui_model.sample_rate_hz = 48_000;
@@ -121,6 +148,8 @@ impl StandaloneController {
             output_devices: devices.output_devices,
             selected_output_device: devices.default_output,
             selected_input_channel: 0,
+            input_channel_count: initial_channel_count,
+            input_channel_counts: devices.input_channel_counts,
             buffer_size_samples: buffer_size,
             input_enabled: false,
             mic_permission: initial_perm,
@@ -138,8 +167,10 @@ impl StandaloneController {
             audio_backend,
             permission_backend,
             file_dialog_backend,
+            last_mic_permission: initial_perm,
             last_model_dir: None,
             last_cabinet_dir: None,
+            pre_frame_audio_snapshot: None,
         };
 
         if let Some(model_path) = &options.initial_model_path {
@@ -164,23 +195,62 @@ impl StandaloneController {
         let cpu = f32::from_bits(self.cpu_load_bits.load(Ordering::Relaxed));
         self.ui_model.cpu_load_norm = cpu.clamp(0.0, 1.0);
         let live_perm = self.permission_backend.query();
+        let prev_perm = self.last_mic_permission;
+        self.last_mic_permission = live_perm;
+
+        let mut should_refresh = false;
+        let mut should_restart = false;
+        let mut set_denied_msg = false;
+        let mut set_granted_ready_msg = false;
+
         if let Some(audio) = &mut self.ui_model.standalone_audio {
             audio.mic_permission = live_perm;
-            if live_perm == MicrophonePermissionState::Denied && audio.input_enabled {
+            if prev_perm != MicrophonePermissionState::Granted
+                && live_perm == MicrophonePermissionState::Granted
+            {
+                should_refresh = true;
+                if audio.input_enabled {
+                    should_restart = true;
+                } else if prev_perm == MicrophonePermissionState::Denied
+                    || audio
+                        .status_message
+                        .starts_with("Microphone permission denied")
+                {
+                    set_granted_ready_msg = true;
+                }
+            } else if live_perm == MicrophonePermissionState::Denied
+                && (audio.input_enabled || prev_perm != MicrophonePermissionState::Denied)
+            {
+                let was_enabled = audio.input_enabled;
                 audio.input_enabled = false;
+                set_denied_msg = true;
+                if was_enabled {
+                    should_restart = true;
+                }
+            }
+        }
+
+        if should_refresh {
+            self.refresh_enumerated_devices();
+        }
+        if should_restart {
+            self.restart_audio_streams();
+        }
+        if set_denied_msg {
+            if let Some(audio) = &mut self.ui_model.standalone_audio {
                 audio.status_message =
                     "Microphone permission denied — enable access in OS Privacy Settings"
                         .to_owned();
             }
-        }
-        if let Some(err) = self.loader.last_error() {
-            let lower = err.to_ascii_lowercase();
-            if lower.contains("cabinet") || lower.contains("ir") {
-                self.ui_model.cabinet_error = Some(err);
-            } else {
-                self.ui_model.model_error = Some(err);
+        } else if set_granted_ready_msg {
+            if let Some(audio) = &mut self.ui_model.standalone_audio {
+                audio.status_message =
+                    "Microphone permission granted — enable input when ready".to_owned();
             }
         }
+
+        self.ui_model.model_error = self.loader.last_model_error();
+        self.ui_model.cabinet_error = self.loader.last_cabinet_error();
     }
 
     /// Returns a reference to the shared [`EngineOutputs`] (`ModelInputSize`, `MeterIn`, `MeterOut`).
@@ -238,46 +308,146 @@ impl StandaloneController {
         (&mut self.ui_model, sink)
     }
 
+    fn capture_audio_selection_snapshot(&self) -> Option<AudioSelectionSnapshot> {
+        let audio = self.ui_model.standalone_audio.as_ref()?;
+        Some(AudioSelectionSnapshot {
+            selected_input_device: audio.selected_input_device,
+            selected_output_device: audio.selected_output_device,
+            selected_input_channel: audio.selected_input_channel,
+            input_channel_count: audio.input_channel_count,
+            buffer_size_samples: audio.buffer_size_samples,
+            block_size: self.ui_model.block_size,
+        })
+    }
+
+    fn restore_audio_selection_snapshot(&mut self, snapshot: AudioSelectionSnapshot) {
+        if let Some(audio) = &mut self.ui_model.standalone_audio {
+            audio.selected_input_device = snapshot.selected_input_device;
+            audio.selected_output_device = snapshot.selected_output_device;
+            audio.selected_input_channel = snapshot.selected_input_channel;
+            audio.input_channel_count = snapshot.input_channel_count;
+            audio.buffer_size_samples = snapshot.buffer_size_samples;
+        }
+        self.ui_model.block_size = snapshot.block_size;
+    }
+
     /// Applies any deferred device/file actions queued during an `egui` frame pass.
     pub fn finish_frame(&mut self, actions: Vec<DeferredStandaloneAction>) {
+        let mut frame_snapshot = self.pre_frame_audio_snapshot.take();
+        if let Some(snapshot) = frame_snapshot {
+            self.restore_audio_selection_snapshot(snapshot);
+        }
         for action in actions {
             match action {
                 DeferredStandaloneAction::SetInputEnabled(enabled) => {
                     self.set_audio_input_state(enabled);
+                    frame_snapshot = self.capture_audio_selection_snapshot();
                 }
                 DeferredStandaloneAction::SelectInputDevice(name) => {
+                    let prev = frame_snapshot
+                        .map(|s| {
+                            (
+                                s.selected_input_device,
+                                s.selected_input_channel,
+                                s.input_channel_count,
+                            )
+                        })
+                        .or_else(|| {
+                            self.ui_model.standalone_audio.as_ref().map(|a| {
+                                (
+                                    a.selected_input_device,
+                                    a.selected_input_channel,
+                                    a.input_channel_count,
+                                )
+                            })
+                        });
                     if let Some(audio) = &mut self.ui_model.standalone_audio {
                         if let Some(pos) = audio.input_devices.iter().position(|d| d == &name) {
                             audio.selected_input_device = pos;
+                            let count = audio.active_input_channel_count();
+                            audio.input_channel_count = count;
+                            audio.selected_input_channel =
+                                audio.selected_input_channel.min(count - 1);
                         }
                     }
-                    self.restart_audio_streams();
+                    if self.restart_audio_streams() {
+                        frame_snapshot = self.capture_audio_selection_snapshot();
+                    } else if let (Some(audio), Some((prev_dev, prev_ch, prev_count))) =
+                        (&mut self.ui_model.standalone_audio, prev)
+                    {
+                        audio.selected_input_device = prev_dev;
+                        audio.selected_input_channel = prev_ch;
+                        audio.input_channel_count = prev_count;
+                    }
                 }
                 DeferredStandaloneAction::SelectOutputDevice(name) => {
+                    let prev_out = frame_snapshot.map(|s| s.selected_output_device).or_else(|| {
+                        self.ui_model
+                            .standalone_audio
+                            .as_ref()
+                            .map(|a| a.selected_output_device)
+                    });
                     if let Some(audio) = &mut self.ui_model.standalone_audio {
                         if let Some(pos) = audio.output_devices.iter().position(|d| d == &name) {
                             audio.selected_output_device = pos;
                         }
                     }
-                    self.restart_audio_streams();
+                    if self.restart_audio_streams() {
+                        frame_snapshot = self.capture_audio_selection_snapshot();
+                    } else if let (Some(audio), Some(prev_dev)) =
+                        (&mut self.ui_model.standalone_audio, prev_out)
+                    {
+                        audio.selected_output_device = prev_dev;
+                    }
                 }
                 DeferredStandaloneAction::SelectInputChannel(channel) => {
+                    let prev_ch = frame_snapshot.map(|s| s.selected_input_channel).or_else(|| {
+                        self.ui_model
+                            .standalone_audio
+                            .as_ref()
+                            .map(|a| a.selected_input_channel)
+                    });
                     if let Some(audio) = &mut self.ui_model.standalone_audio {
-                        audio.selected_input_channel = channel;
+                        let max_ch = audio.active_input_channel_count().saturating_sub(1);
+                        audio.selected_input_channel = channel.min(max_ch);
                     }
-                    self.restart_audio_streams();
+                    if self.restart_audio_streams() {
+                        frame_snapshot = self.capture_audio_selection_snapshot();
+                    } else if let (Some(audio), Some(ch)) =
+                        (&mut self.ui_model.standalone_audio, prev_ch)
+                    {
+                        audio.selected_input_channel = ch;
+                    }
                 }
                 DeferredStandaloneAction::SelectBufferSize(size) => {
                     if STANDALONE_BUFFER_SIZES.contains(&size) {
+                        let prev_buf = frame_snapshot
+                            .map(|s| (s.buffer_size_samples, s.block_size))
+                            .unwrap_or_else(|| {
+                                let buf_samples = self
+                                    .ui_model
+                                    .standalone_audio
+                                    .as_ref()
+                                    .map_or(self.ui_model.block_size, |a| a.buffer_size_samples);
+                                (buf_samples, self.ui_model.block_size)
+                            });
                         if let Some(audio) = &mut self.ui_model.standalone_audio {
                             audio.buffer_size_samples = size;
                         }
                         self.ui_model.block_size = size;
-                        self.restart_audio_streams();
+                        if self.restart_audio_streams() {
+                            frame_snapshot = self.capture_audio_selection_snapshot();
+                        } else {
+                            if let Some(audio) = &mut self.ui_model.standalone_audio {
+                                audio.buffer_size_samples = prev_buf.0;
+                            }
+                            self.ui_model.block_size = prev_buf.1;
+                        }
                     }
                 }
                 DeferredStandaloneAction::RefreshDevices => {
                     self.refresh_enumerated_devices();
+                    frame_snapshot = self.capture_audio_selection_snapshot();
                 }
                 DeferredStandaloneAction::OpenFileDialog(slot) => {
                     let initial_dir = match slot {
@@ -313,6 +483,7 @@ impl StandaloneController {
         f: impl FnOnce(&mut UiModel, &mut dyn ParamEditSink) -> R,
     ) -> R {
         self.poll_telemetry();
+        self.pre_frame_audio_snapshot = self.capture_audio_selection_snapshot();
         let (out, actions) = {
             let (model, mut sink) = self.split_ui_and_sink();
             let res = f(model, &mut sink);
@@ -325,6 +496,7 @@ impl StandaloneController {
     pub fn set_audio_input_state(&mut self, enabled: bool) {
         if enabled {
             let perm = self.permission_backend.request_on_enable();
+            self.last_mic_permission = perm;
             if let Some(audio) = &mut self.ui_model.standalone_audio {
                 audio.mic_permission = perm;
             }
@@ -349,10 +521,24 @@ impl StandaloneController {
 
         // Re-poll OS permission after opening the CoreAudio input stream on macOS.
         let post_perm = self.permission_backend.query();
-        if let Some(audio) = &mut self.ui_model.standalone_audio {
+        self.last_mic_permission = post_perm;
+        let denied_after_open = if let Some(audio) = &mut self.ui_model.standalone_audio {
             audio.mic_permission = post_perm;
             if post_perm == MicrophonePermissionState::Denied {
+                let was_enabled = audio.input_enabled;
                 audio.input_enabled = false;
+                was_enabled
+            } else {
+                false
+            }
+        } else {
+            false
+        };
+        if denied_after_open {
+            self.restart_audio_streams();
+        }
+        if post_perm == MicrophonePermissionState::Denied {
+            if let Some(audio) = &mut self.ui_model.standalone_audio {
                 audio.status_message =
                     "Microphone permission denied — enable access in OS Privacy Settings"
                         .to_owned();
@@ -373,9 +559,13 @@ impl StandaloneController {
                 .cloned();
 
             audio.input_devices = devs.input_devices;
+            audio.input_channel_counts = devs.input_channel_counts;
             audio.selected_input_device = prev_in
                 .and_then(|name| audio.input_devices.iter().position(|d| d == &name))
                 .unwrap_or(devs.default_input);
+            let count = audio.active_input_channel_count();
+            audio.input_channel_count = count;
+            audio.selected_input_channel = audio.selected_input_channel.min(count - 1);
 
             audio.output_devices = devs.output_devices;
             audio.selected_output_device = prev_out
@@ -402,6 +592,7 @@ impl StandaloneController {
             FileSlotKind::NeuralModel => {
                 self.ui_model.models = entries;
                 self.ui_model.selected_model = selected_idx;
+                self.ui_model.model_error = None;
                 let p = self.ui_model.params;
                 self.loader.request_model(
                     FileSource::from_state(&state_value),
@@ -413,6 +604,7 @@ impl StandaloneController {
             FileSlotKind::CabinetIr => {
                 self.ui_model.cabinets = entries;
                 self.ui_model.selected_cabinet = selected_idx;
+                self.ui_model.cabinet_error = None;
                 let sr = (self.ui_model.sample_rate_hz.max(8_000)) as f64;
                 self.loader
                     .request_cabinet(FileSource::from_state(&state_value), sr, true);
@@ -420,7 +612,7 @@ impl StandaloneController {
         }
     }
 
-    fn restart_audio_streams(&mut self) {
+    fn restart_audio_streams(&mut self) -> bool {
         let graph = self
             .offline_graph
             .take()
@@ -436,7 +628,7 @@ impl StandaloneController {
 
         let Some(audio) = &self.ui_model.standalone_audio else {
             self.offline_graph = Some(graph);
-            return;
+            return false;
         };
 
         let req = AudioStreamRequest {
@@ -468,8 +660,12 @@ impl StandaloneController {
                         .reload_cabinet_for_sample_rate(info.sample_rate_hz as f64);
                 }
                 if let Some(audio) = &mut self.ui_model.standalone_audio {
+                    if audio.input_enabled && !info.input_active {
+                        audio.input_enabled = false;
+                    }
                     audio.status_message = info.status_message;
                 }
+                true
             }
             Err(boxed) => {
                 let (returned_graph, err_msg) = *boxed;
@@ -477,6 +673,7 @@ impl StandaloneController {
                 if let Some(audio) = &mut self.ui_model.standalone_audio {
                     audio.status_message = err_msg;
                 }
+                false
             }
         }
     }

@@ -134,6 +134,8 @@ struct Shared {
     /// Sample rate of the most recent cabinet request (`f64` bits; 0 = unknown).
     sample_rate: AtomicU64,
     last_error: Mutex<Option<String>>,
+    last_model_error: Mutex<Option<String>>,
+    last_cabinet_error: Mutex<Option<String>>,
     logger: Option<LogFn>,
 }
 
@@ -150,6 +152,32 @@ impl Shared {
         }
         if let Ok(mut e) = self.last_error.lock() {
             *e = Some(msg);
+        }
+    }
+
+    fn report_model(&self, msg: String) {
+        if let Ok(mut e) = self.last_model_error.lock() {
+            *e = Some(msg.clone());
+        }
+        self.report(msg);
+    }
+
+    fn report_cabinet(&self, msg: String) {
+        if let Ok(mut e) = self.last_cabinet_error.lock() {
+            *e = Some(msg.clone());
+        }
+        self.report(msg);
+    }
+
+    fn clear_model_error(&self) {
+        if let Ok(mut e) = self.last_model_error.lock() {
+            *e = None;
+        }
+    }
+
+    fn clear_cabinet_error(&self) {
+        if let Ok(mut e) = self.last_cabinet_error.lock() {
+            *e = None;
         }
     }
 }
@@ -317,6 +345,24 @@ impl FileLoader {
     pub fn last_error(&self) -> Option<String> {
         self.shared.last_error.lock().ok().and_then(|e| e.clone())
     }
+
+    /// The most recent neural model load error, cleared when a requested model load succeeds.
+    pub fn last_model_error(&self) -> Option<String> {
+        self.shared
+            .last_model_error
+            .lock()
+            .ok()
+            .and_then(|e| e.clone())
+    }
+
+    /// The most recent cabinet IR load error, cleared when a requested cabinet load succeeds.
+    pub fn last_cabinet_error(&self) -> Option<String> {
+        self.shared
+            .last_cabinet_error
+            .lock()
+            .ok()
+            .and_then(|e| e.clone())
+    }
 }
 
 impl Drop for FileLoader {
@@ -438,14 +484,18 @@ impl Worker {
         let mut resolved = false;
 
         for (i, (req, force)) in models.iter().enumerate().rev() {
-            if i + 1 == models.len() {
+            let is_newest = i + 1 == models.len();
+            if is_newest {
                 fallback_params = (req.param1, req.param2);
             }
             if !force && self.model_requested.as_ref() == Some(&req.source) {
+                if is_newest {
+                    self.shared.clear_model_error();
+                }
                 resolved = true;
                 break;
             }
-            if self.load_model(&req.source, req.param1, req.param2) {
+            if self.load_model(&req.source, req.param1, req.param2, is_newest) {
                 resolved = true;
                 break;
             }
@@ -458,7 +508,12 @@ impl Worker {
             if !attempted_default {
                 self.shared
                     .log_info("falling back to the bundled default model");
-                self.load_model(&FileSource::Default, fallback_params.0, fallback_params.1);
+                self.load_model(
+                    &FileSource::Default,
+                    fallback_params.0,
+                    fallback_params.1,
+                    false,
+                );
             }
         }
     }
@@ -466,16 +521,20 @@ impl Worker {
     fn handle_cabinet_burst(&mut self, cabinets: &[(FileSource, bool)], target_sr: f64) {
         let mut resolved = false;
 
-        for (source, force) in cabinets.iter().rev() {
+        for (i, (source, force)) in cabinets.iter().enumerate().rev() {
+            let is_newest = i + 1 == cabinets.len();
             let req = CabinetRequest {
                 source: source.clone(),
                 sample_rate: target_sr,
             };
             if !force && self.cabinet_requested.as_ref() == Some(&req) {
+                if is_newest {
+                    self.shared.clear_cabinet_error();
+                }
                 resolved = true;
                 break;
             }
-            if self.load_cabinet(source, target_sr) {
+            if self.load_cabinet(source, target_sr, is_newest) {
                 resolved = true;
                 break;
             }
@@ -498,7 +557,7 @@ impl Worker {
             if prev_source != FileSource::Default {
                 let already_attempted = cabinets.iter().any(|(src, _)| *src == prev_source);
                 if !already_attempted {
-                    if self.load_cabinet(&prev_source, target_sr) {
+                    if self.load_cabinet(&prev_source, target_sr, !had_failure) {
                         return;
                     }
                     had_failure = true;
@@ -512,11 +571,17 @@ impl Worker {
                 self.shared
                     .log_info("falling back to the bundled default cabinet IR");
             }
-            self.load_cabinet(&FileSource::Default, target_sr);
+            self.load_cabinet(&FileSource::Default, target_sr, !had_failure);
         }
     }
 
-    fn load_model(&mut self, source: &FileSource, param1: f32, param2: f32) -> bool {
+    fn load_model(
+        &mut self,
+        source: &FileSource,
+        param1: f32,
+        param2: f32,
+        clear_error_on_ok: bool,
+    ) -> bool {
         let result = load_model(source).and_then(|mut model| {
             // Pre-buffer to avoid clicks: reset + 2048 zeros (`loadModelFromStream`).
             model.prewarm(param1, param2).map_err(|e| e.to_string())?;
@@ -530,6 +595,9 @@ impl Worker {
                     model.arch,
                     model.input_size()
                 ));
+                if clear_error_on_ok {
+                    self.shared.clear_model_error();
+                }
                 publish(&self.model_slot, model);
                 self.model_requested = Some(source.clone());
                 self.model_loaded = true;
@@ -540,13 +608,18 @@ impl Worker {
                     self.model_requested = None;
                 }
                 self.shared
-                    .report(format!("unable to load model {}: {e}", source.describe()));
+                    .report_model(format!("unable to load model {}: {e}", source.describe()));
                 false
             }
         }
     }
 
-    fn load_cabinet(&mut self, source: &FileSource, sample_rate: f64) -> bool {
+    fn load_cabinet(
+        &mut self,
+        source: &FileSource,
+        sample_rate: f64,
+        clear_error_on_ok: bool,
+    ) -> bool {
         let result = load_cabinet_ir(source, sample_rate).and_then(|ir| {
             self.shared.log_info(&format!(
                 "cabinet IR: {} channel(s), {} Hz, {} frames -> {} frames at {} Hz",
@@ -562,6 +635,9 @@ impl Worker {
             Ok(conv) => {
                 self.shared
                     .log_info(&format!("loaded cabinet IR {}", source.describe()));
+                if clear_error_on_ok {
+                    self.shared.clear_cabinet_error();
+                }
                 publish(&self.cabinet_slot, conv);
                 self.cabinet_requested = Some(CabinetRequest {
                     source: source.clone(),
@@ -578,7 +654,7 @@ impl Worker {
                 ) {
                     self.cabinet_requested = None;
                 }
-                self.shared.report(format!(
+                self.shared.report_cabinet(format!(
                     "unable to load cabinet IR {}: {e}",
                     source.describe()
                 ));
@@ -876,5 +952,88 @@ mod tests {
         engine.process(&mut impulse, &out);
         assert_eq!(out.model_input_size(), ModelInputSize::WithOneParam);
         assert!((impulse[0] - 0.75 * CABINET_MAX_GAIN_F32).abs() < 1e-5);
+    }
+
+    #[test]
+    fn per_slot_errors_track_and_clear_independently() {
+        let (mut engine, out, loader) = setup();
+        loader.request_model(FileSource::Default, 0.0, 0.0, false);
+        loader.request_cabinet(FileSource::Default, 48_000.0, false);
+        assert!(loader.wait_idle(WAIT));
+        engine.process(&mut [0.0; 256], &out);
+        assert_eq!(loader.last_model_error(), None);
+        assert_eq!(loader.last_cabinet_error(), None);
+
+        // Fail both slots (model path intentionally contains "ir" to verify no substring bleed).
+        let dir = tempfile::tempdir().unwrap();
+        let bad_model = dir.path().join("first_dirty_amp.aidax");
+        let bad_cab = dir.path().join("missing_cab.wav");
+        loader.request_model(FileSource::Path(bad_model), 0.0, 0.0, true);
+        loader.request_cabinet(FileSource::Path(bad_cab), 48_000.0, true);
+        assert!(loader.wait_idle(WAIT));
+        assert!(loader
+            .last_model_error()
+            .expect("model error")
+            .contains("first_dirty_amp.aidax"));
+        assert!(loader
+            .last_cabinet_error()
+            .expect("cabinet error")
+            .contains("missing_cab.wav"));
+
+        // Successful model load clears only model error; cabinet error remains.
+        loader.request_model(FileSource::Default, 0.0, 0.0, true);
+        assert!(loader.wait_idle(WAIT));
+        assert_eq!(loader.last_model_error(), None);
+        assert!(loader.last_cabinet_error().is_some());
+        assert!(loader.last_error().is_some());
+
+        // Successful cabinet load clears cabinet error too.
+        loader.request_cabinet(FileSource::Default, 48_000.0, true);
+        assert!(loader.wait_idle(WAIT));
+        assert_eq!(loader.last_cabinet_error(), None);
+    }
+
+    #[test]
+    fn load_model_strips_utf8_bom_and_supports_aidax_extension() {
+        use crate::pipeline::test_models::lstm_json;
+
+        let dir = tempfile::tempdir().unwrap();
+        let aidax_path = dir.path().join("bom_prefixed.aidax");
+        let bom_json = format!("\u{FEFF}{}", lstm_json(2, 8, 7));
+        std::fs::write(&aidax_path, bom_json).unwrap();
+
+        let model = load_model(&FileSource::Path(aidax_path))
+            .expect("UTF-8 BOM-prefixed .aidax JSON must parse cleanly");
+        assert_eq!(model.input_size(), 2);
+    }
+
+    #[test]
+    fn unforced_dedup_request_clears_stale_slot_errors() {
+        let (_engine, _out, loader) = setup();
+        loader.request_model(FileSource::Default, 0.0, 0.0, false);
+        loader.request_cabinet(FileSource::Default, 48_000.0, false);
+        assert!(loader.wait_idle(WAIT));
+
+        let dir = tempfile::tempdir().unwrap();
+        loader.request_model(
+            FileSource::Path(dir.path().join("bad_model.aidax")),
+            0.0,
+            0.0,
+            true,
+        );
+        loader.request_cabinet(
+            FileSource::Path(dir.path().join("bad_cab.wav")),
+            48_000.0,
+            true,
+        );
+        assert!(loader.wait_idle(WAIT));
+        assert!(loader.last_model_error().is_some());
+        assert!(loader.last_cabinet_error().is_some());
+
+        loader.request_model(FileSource::Default, 0.0, 0.0, false);
+        loader.request_cabinet(FileSource::Default, 48_000.0, false);
+        assert!(loader.wait_idle(WAIT));
+        assert_eq!(loader.last_model_error(), None);
+        assert_eq!(loader.last_cabinet_error(), None);
     }
 }

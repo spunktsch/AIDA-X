@@ -954,10 +954,49 @@ fn macos_standalone_info_plist() -> &'static str {
     <string>1.2.0</string>
     <key>CFBundleVersion</key>
     <string>1.2.0</string>
+    <key>LSMinimumSystemVersion</key>
+    <string>10.15</string>
     <key>NSHighResolutionCapable</key>
     <true/>
     <key>NSMicrophoneUsageDescription</key>
     <string>AIDA-X requires audio input access to process live guitar and audio interface signals through the neural amplifier.</string>
+    <key>CFBundleDocumentTypes</key>
+    <array>
+      <dict>
+        <key>CFBundleTypeName</key>
+        <string>AIDA-X Neural Model</string>
+        <key>CFBundleTypeRole</key>
+        <string>Viewer</string>
+        <key>LSHandlerRank</key>
+        <string>Alternate</string>
+        <key>LSItemContentTypes</key>
+        <array>
+          <string>cc.aidadsp.aidax-model</string>
+          <string>public.json</string>
+        </array>
+      </dict>
+    </array>
+    <key>UTImportedTypeDeclarations</key>
+    <array>
+      <dict>
+        <key>UTTypeIdentifier</key>
+        <string>cc.aidadsp.aidax-model</string>
+        <key>UTTypeDescription</key>
+        <string>AIDA-X Neural Amp Model</string>
+        <key>UTTypeConformsTo</key>
+        <array>
+          <string>public.json</string>
+          <string>public.data</string>
+        </array>
+        <key>UTTypeTagSpecification</key>
+        <dict>
+          <key>public.filename-extension</key>
+          <array>
+            <string>aidax</string>
+          </array>
+        </dict>
+      </dict>
+    </array>
   </dict>
 </plist>
 "#

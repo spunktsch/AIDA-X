@@ -560,16 +560,66 @@ impl EditorSession {
         };
         let tx = self.dialog_tx.clone();
         let flag = Arc::clone(&self.dialog_open);
-        let _ = std::thread::Builder::new()
-            .name("aidadx-file-dialog".to_owned())
-            .spawn(move || {
-                let mut dialog = NativeFileDialog;
-                let picked = dialog.pick_file(slot, initial_dir.as_deref());
-                if let Some(path) = picked {
-                    let _ = tx.send((slot, path));
-                }
-                flag.store(false, Ordering::Release);
+        #[cfg(target_os = "macos")]
+        {
+            struct MacFileDialogContext {
+                slot: FileSlotKind,
+                initial_dir: Option<PathBuf>,
+                tx: Sender<(FileSlotKind, PathBuf)>,
+                flag: Arc<AtomicBool>,
+            }
+
+            extern "C" {
+                #[link_name = "_dispatch_main_q"]
+                static DISPATCH_MAIN_Q: std::ffi::c_void;
+                fn dispatch_async_f(
+                    queue: *const std::ffi::c_void,
+                    context: *mut std::ffi::c_void,
+                    work: extern "C" fn(*mut std::ffi::c_void),
+                );
+            }
+
+            extern "C" fn run_dialog_on_main_thread(raw_ctx: *mut std::ffi::c_void) {
+                // SAFETY: `raw_ctx` was created by `Box::into_raw` below and is invoked once.
+                let ctx = unsafe { Box::from_raw(raw_ctx as *mut MacFileDialogContext) };
+                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    let mut dialog = NativeFileDialog;
+                    if let Some(path) = dialog.pick_file(ctx.slot, ctx.initial_dir.as_deref()) {
+                        let _ = ctx.tx.send((ctx.slot, path));
+                    }
+                }));
+                ctx.flag.store(false, Ordering::Release);
+            }
+
+            let ctx = Box::new(MacFileDialogContext {
+                slot,
+                initial_dir,
+                tx,
+                flag,
             });
+            // SAFETY: AppKit requires `NSOpenPanel` (`rfd::FileDialog::pick_file`) on the main
+            // thread. `_dispatch_main_q` is a process-lifetime libSystem symbol.
+            unsafe {
+                dispatch_async_f(
+                    &DISPATCH_MAIN_Q,
+                    Box::into_raw(ctx) as *mut std::ffi::c_void,
+                    run_dialog_on_main_thread,
+                );
+            }
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = std::thread::Builder::new()
+                .name("aidadx-file-dialog".to_owned())
+                .spawn(move || {
+                    let mut dialog = NativeFileDialog;
+                    let picked = dialog.pick_file(slot, initial_dir.as_deref());
+                    if let Some(path) = picked {
+                        let _ = tx.send((slot, path));
+                    }
+                    flag.store(false, Ordering::Release);
+                });
+        }
     }
 
     pub(crate) fn render_frame(

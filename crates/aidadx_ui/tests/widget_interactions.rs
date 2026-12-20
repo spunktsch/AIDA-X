@@ -331,4 +331,201 @@ mod gpu_widget_event_tests {
             Some("/irs/4x12-ribbon.flac")
         );
     }
+
+    #[derive(Default)]
+    struct AudioSink {
+        input_devices: Vec<String>,
+        input_channels: Vec<usize>,
+    }
+
+    impl ParamEditSink for AudioSink {
+        fn begin_edit(&mut self, _index: ParameterIndex) {}
+        fn set_parameter(&mut self, _index: ParameterIndex, _plain_value: f32) {}
+        fn end_edit(&mut self, _index: ParameterIndex) {}
+        fn select_input_device(&mut self, device_name: &str) {
+            self.input_devices.push(device_name.to_owned());
+        }
+        fn select_input_channel(&mut self, channel: usize) {
+            self.input_channels.push(channel);
+        }
+    }
+
+    #[test]
+    fn standalone_settings_modal_combobox_selection_and_dynamic_channel_buttons() {
+        let ctx = Context::default();
+        aidadx_ui::app::install_aida_fonts(&ctx);
+        let mut app = AidaUiApp::new();
+        let outputs = Arc::new(EngineOutputs::new());
+        let mut model = UiModel::new(outputs);
+        model.standalone_audio = Some(aidadx_ui::model::StandaloneAudioUiState {
+            input_devices: vec!["Scarlett 6ch".to_owned(), "Volt 2ch".to_owned()],
+            selected_input_device: 0,
+            output_devices: vec!["Monitors".to_owned()],
+            selected_output_device: 0,
+            selected_input_channel: 0,
+            input_channel_count: 6,
+            input_channel_counts: vec![6, 2],
+            settings_open: true,
+            ..Default::default()
+        });
+        let mut sink = AudioSink::default();
+
+        let run_audio_frame = |ctx: &Context,
+                               app: &mut AidaUiApp,
+                               model: &mut UiModel,
+                               sink: &mut AudioSink,
+                               events: Vec<Event>| {
+            let input = RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 720.0))),
+                events,
+                ..Default::default()
+            };
+            ctx.run(input, |c| app.draw(c, model, sink))
+        };
+
+        fn find_in_shape(shape: &egui::epaint::Shape, needle: &str) -> Option<Pos2> {
+            match shape {
+                egui::epaint::Shape::Text(text_shape) => {
+                    if text_shape.galley.job.text == needle {
+                        let rect = text_shape.galley.rect.translate(text_shape.pos.to_vec2());
+                        return Some(rect.center());
+                    }
+                    None
+                }
+                egui::epaint::Shape::Vec(children) => {
+                    for child in children {
+                        if let Some(pos) = find_in_shape(child, needle) {
+                            return Some(pos);
+                        }
+                    }
+                    None
+                }
+                _ => None,
+            }
+        }
+
+        let find_text_center = |shapes: &[egui::epaint::ClippedShape], needle: &str| -> Option<Pos2> {
+            for clipped in shapes {
+                if let Some(pos) = find_in_shape(&clipped.shape, needle) {
+                    return Some(pos);
+                }
+            }
+            None
+        };
+
+        // Warm-up + Frame 1: verify CH 6 button renders dynamically for a 6-channel interface.
+        let _ = run_audio_frame(&ctx, &mut app, &mut model, &mut sink, vec![]);
+        let out = run_audio_frame(&ctx, &mut app, &mut model, &mut sink, vec![]);
+        let ch6_pos = find_text_center(&out.shapes, "CH 6")
+            .expect("expected CH 6 button for 6-channel input device");
+
+        // Click CH 6.
+        let _ = run_audio_frame(
+            &ctx,
+            &mut app,
+            &mut model,
+            &mut sink,
+            vec![
+                Event::PointerMoved(ch6_pos),
+                Event::PointerButton {
+                    pos: ch6_pos,
+                    button: PointerButton::Primary,
+                    pressed: true,
+                    modifiers: Modifiers::NONE,
+                },
+            ],
+        );
+        let out = run_audio_frame(
+            &ctx,
+            &mut app,
+            &mut model,
+            &mut sink,
+            vec![Event::PointerButton {
+                pos: ch6_pos,
+                button: PointerButton::Primary,
+                pressed: false,
+                modifiers: Modifiers::NONE,
+            }],
+        );
+        assert_eq!(sink.input_channels.last().copied(), Some(5));
+        assert_eq!(
+            model.standalone_audio.as_ref().unwrap().selected_input_channel,
+            5
+        );
+
+        // Click the input device ComboBox and select "Volt 2ch".
+        let combo_pos = find_text_center(&out.shapes, "Scarlett 6ch")
+            .expect("expected Scarlett 6ch ComboBox label");
+        let _ = run_audio_frame(
+            &ctx,
+            &mut app,
+            &mut model,
+            &mut sink,
+            vec![
+                Event::PointerMoved(combo_pos),
+                Event::PointerButton {
+                    pos: combo_pos,
+                    button: PointerButton::Primary,
+                    pressed: true,
+                    modifiers: Modifiers::NONE,
+                },
+            ],
+        );
+        let _ = run_audio_frame(
+            &ctx,
+            &mut app,
+            &mut model,
+            &mut sink,
+            vec![Event::PointerButton {
+                pos: combo_pos,
+                button: PointerButton::Primary,
+                pressed: false,
+                modifiers: Modifiers::NONE,
+            }],
+        );
+        let out = run_audio_frame(&ctx, &mut app, &mut model, &mut sink, vec![]);
+        let item_pos = find_text_center(&out.shapes, "Volt 2ch")
+            .expect("expected Volt 2ch popup item above modal");
+        let _ = run_audio_frame(
+            &ctx,
+            &mut app,
+            &mut model,
+            &mut sink,
+            vec![
+                Event::PointerMoved(item_pos),
+                Event::PointerButton {
+                    pos: item_pos,
+                    button: PointerButton::Primary,
+                    pressed: true,
+                    modifiers: Modifiers::NONE,
+                },
+            ],
+        );
+        let _ = run_audio_frame(
+            &ctx,
+            &mut app,
+            &mut model,
+            &mut sink,
+            vec![Event::PointerButton {
+                pos: item_pos,
+                button: PointerButton::Primary,
+                pressed: false,
+                modifiers: Modifiers::NONE,
+            }],
+        );
+        let out = run_audio_frame(&ctx, &mut app, &mut model, &mut sink, vec![]);
+
+        assert_eq!(
+            sink.input_devices.last().map(String::as_str),
+            Some("Volt 2ch")
+        );
+        let audio = model.standalone_audio.as_ref().unwrap();
+        assert_eq!(audio.selected_input_device, 1);
+        assert_eq!(audio.input_channel_count, 2);
+        assert_eq!(audio.selected_input_channel, 1);
+        assert!(
+            find_text_center(&out.shapes, "CH 6").is_none(),
+            "CH 6 must disappear when switching to a 2-channel device"
+        );
+    }
 }

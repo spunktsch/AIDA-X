@@ -348,3 +348,533 @@ fn standalone_egui_ui_toggles_enable_audio_input_pill_and_renders_headless_wgpu_
         &img_stage.pixels,
     );
 }
+
+struct ControllableAudioBackend {
+    devices: aidadx_plugin::standalone::audio_io::EnumeratedDevices,
+    held_graph: Option<aidadx_core::pipeline::AudioGraph>,
+    fail_next_start: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    force_input_inactive: bool,
+    enumerate_calls: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    start_calls: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    last_input_enabled: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl aidadx_plugin::standalone::audio_io::AudioBackend for ControllableAudioBackend {
+    fn enumerate_devices(&self) -> aidadx_plugin::standalone::audio_io::EnumeratedDevices {
+        self.enumerate_calls
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.devices.clone()
+    }
+
+    fn start_streams(
+        &mut self,
+        request: &aidadx_plugin::standalone::audio_io::AudioStreamRequest,
+        graph: aidadx_core::pipeline::AudioGraph,
+        _param_bridge: std::sync::Arc<aidadx_plugin::standalone::audio_io::AtomicParamBridge>,
+        _cpu_load_bits: std::sync::Arc<std::sync::atomic::AtomicU32>,
+    ) -> Result<
+        aidadx_plugin::standalone::audio_io::ActiveStreamInfo,
+        aidadx_plugin::standalone::audio_io::StreamStartError,
+    > {
+        self.start_calls
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.last_input_enabled
+            .store(request.input_enabled, std::sync::atomic::Ordering::SeqCst);
+        if self
+            .fail_next_start
+            .swap(false, std::sync::atomic::Ordering::SeqCst)
+        {
+            return Err(Box::new((graph, "Simulated stream open error".to_owned())));
+        }
+        self.held_graph = Some(graph);
+        let input_active = request.input_enabled && !self.force_input_inactive;
+        Ok(aidadx_plugin::standalone::audio_io::ActiveStreamInfo {
+            sample_rate_hz: 48_000,
+            buffer_size_samples: request.buffer_size_samples,
+            input_active,
+            status_message: if input_active {
+                "Mock active".to_owned()
+            } else {
+                "Mock output only".to_owned()
+            },
+        })
+    }
+
+    fn stop_and_reclaim_graph(&mut self) -> Option<aidadx_core::pipeline::AudioGraph> {
+        self.held_graph.take()
+    }
+}
+
+#[test]
+fn tcc_transitions_refresh_devices_restart_and_stop_capture() {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::Arc;
+
+    let enum_calls = Arc::new(AtomicUsize::new(0));
+    let start_calls = Arc::new(AtomicUsize::new(0));
+    let last_in = Arc::new(AtomicBool::new(false));
+    let backend = ControllableAudioBackend {
+        devices: aidadx_plugin::standalone::audio_io::EnumeratedDevices {
+            input_devices: vec!["Interface A".to_owned(), "Interface B".to_owned()],
+            input_channel_counts: vec![6, 2],
+            default_input: 0,
+            output_devices: vec!["Out A".to_owned(), "Out B".to_owned()],
+            default_output: 0,
+        },
+        held_graph: None,
+        fail_next_start: Arc::new(AtomicBool::new(false)),
+        force_input_inactive: false,
+        enumerate_calls: Arc::clone(&enum_calls),
+        start_calls: Arc::clone(&start_calls),
+        last_input_enabled: Arc::clone(&last_in),
+    };
+    let perm = MockMicrophonePermission::new(
+        MicrophonePermissionState::Undetermined,
+        MicrophonePermissionState::Undetermined,
+    );
+    let perm_ctrl = perm.clone();
+
+    let mut controller = StandaloneController::with_backends(
+        StandaloneInitOptions::default(),
+        Box::new(backend),
+        Box::new(perm),
+        Box::new(CannedFileDialog {
+            next_model: None,
+            next_cabinet: None,
+        }),
+    );
+
+    // Enable input while permission is still Undetermined (async macOS prompt).
+    controller.with_ui_frame(|model, sink| model.toggle_standalone_audio_input(sink));
+    assert!(controller
+        .ui_model
+        .standalone_audio
+        .as_ref()
+        .unwrap()
+        .input_enabled);
+
+    let enum_before = enum_calls.load(Ordering::SeqCst);
+    let starts_before = start_calls.load(Ordering::SeqCst);
+
+    // Async TCC grant arrives: poll_telemetry() must refresh devices and restart streams.
+    perm_ctrl.set_current(MicrophonePermissionState::Granted);
+    controller.poll_telemetry();
+    assert!(enum_calls.load(Ordering::SeqCst) > enum_before);
+    assert!(start_calls.load(Ordering::SeqCst) > starts_before);
+    assert!(last_in.load(Ordering::SeqCst));
+
+    // Permission revoked -> Denied: poll_telemetry() must disarm AND restart stream with input=false.
+    let starts_before_deny = start_calls.load(Ordering::SeqCst);
+    perm_ctrl.set_current(MicrophonePermissionState::Denied);
+    controller.poll_telemetry();
+    let audio = controller.ui_model.standalone_audio.as_ref().unwrap();
+    assert!(!audio.input_enabled);
+    assert!(audio.status_message.contains("denied"));
+    assert!(start_calls.load(Ordering::SeqCst) > starts_before_deny);
+    assert!(!last_in.load(Ordering::SeqCst));
+}
+
+#[test]
+fn input_active_false_syncs_back_and_failed_restart_reverts_selection() {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::Arc;
+
+    // 1. Verify input_active=false from backend clears input_enabled in UI state.
+    let backend = ControllableAudioBackend {
+        devices: aidadx_plugin::standalone::audio_io::EnumeratedDevices {
+            input_devices: vec!["Interface 6ch".to_owned(), "Interface 2ch".to_owned()],
+            input_channel_counts: vec![6, 2],
+            default_input: 0,
+            output_devices: vec!["Out 1".to_owned(), "Out 2".to_owned()],
+            default_output: 0,
+        },
+        held_graph: None,
+        fail_next_start: Arc::new(AtomicBool::new(false)),
+        force_input_inactive: true,
+        enumerate_calls: Arc::new(AtomicUsize::new(0)),
+        start_calls: Arc::new(AtomicUsize::new(0)),
+        last_input_enabled: Arc::new(AtomicBool::new(false)),
+    };
+    let perm = MockMicrophonePermission::new(
+        MicrophonePermissionState::Granted,
+        MicrophonePermissionState::Granted,
+    );
+    let mut controller = StandaloneController::with_backends(
+        StandaloneInitOptions::default(),
+        Box::new(backend),
+        Box::new(perm),
+        Box::new(CannedFileDialog {
+            next_model: None,
+            next_cabinet: None,
+        }),
+    );
+
+    controller.set_audio_input_state(true);
+    assert!(
+        !controller
+            .ui_model
+            .standalone_audio
+            .as_ref()
+            .unwrap()
+            .input_enabled,
+        "input_enabled must sync to false when backend reports input_active=false"
+    );
+
+    // 2. Channel clamping on device switch (6ch CH 5 -> 2ch clamps to CH 2 = index 1).
+    controller.with_ui_frame(|model, sink| {
+        model.select_standalone_input_channel(4, sink);
+    });
+    assert_eq!(
+        controller
+            .ui_model
+            .standalone_audio
+            .as_ref()
+            .unwrap()
+            .selected_input_channel,
+        4
+    );
+    controller.with_ui_frame(|model, sink| {
+        model.select_standalone_input_device(1, sink);
+    });
+    let audio = controller.ui_model.standalone_audio.as_ref().unwrap();
+    assert_eq!(audio.selected_input_device, 1);
+    assert_eq!(audio.input_channel_count, 2);
+    assert_eq!(audio.selected_input_channel, 1);
+
+    // 3. Optimistic rollback via real UI path (`with_ui_frame` + `UiModel::select_standalone_*`)
+    //    when `restart_audio_streams()` returns Err.
+    let fail_flag = Arc::new(AtomicBool::new(false));
+    let rollback_backend = ControllableAudioBackend {
+        devices: aidadx_plugin::standalone::audio_io::EnumeratedDevices {
+            input_devices: vec!["In A".to_owned(), "In B".to_owned()],
+            input_channel_counts: vec![4, 2],
+            default_input: 0,
+            output_devices: vec!["Out A".to_owned(), "Out B".to_owned()],
+            default_output: 0,
+        },
+        held_graph: None,
+        fail_next_start: Arc::clone(&fail_flag),
+        force_input_inactive: false,
+        enumerate_calls: Arc::new(AtomicUsize::new(0)),
+        start_calls: Arc::new(AtomicUsize::new(0)),
+        last_input_enabled: Arc::new(AtomicBool::new(false)),
+    };
+    let mut rb_controller = StandaloneController::with_backends(
+        StandaloneInitOptions::default(),
+        Box::new(rollback_backend),
+        Box::new(MockMicrophonePermission::new(
+            MicrophonePermissionState::Granted,
+            MicrophonePermissionState::Granted,
+        )),
+        Box::new(CannedFileDialog {
+            next_model: None,
+            next_cabinet: None,
+        }),
+    );
+
+    rb_controller.with_ui_frame(|model, sink| {
+        model.select_standalone_input_channel(2, sink);
+    });
+    assert_eq!(
+        rb_controller
+            .ui_model
+            .standalone_audio
+            .as_ref()
+            .unwrap()
+            .selected_input_channel,
+        2
+    );
+
+    // Fail select_standalone_input_device -> reverts device, channel, and channel_count.
+    fail_flag.store(true, Ordering::SeqCst);
+    rb_controller.with_ui_frame(|model, sink| {
+        model.select_standalone_input_device(1, sink);
+    });
+    let audio = rb_controller.ui_model.standalone_audio.as_ref().unwrap();
+    assert_eq!(audio.selected_input_device, 0);
+    assert_eq!(audio.selected_input_channel, 2);
+    assert_eq!(audio.input_channel_count, 4);
+    assert!(audio.status_message.contains("Simulated stream open error"));
+
+    // Fail select_standalone_output_device -> reverts output device.
+    fail_flag.store(true, Ordering::SeqCst);
+    rb_controller.with_ui_frame(|model, sink| {
+        model.select_standalone_output_device(1, sink);
+    });
+    assert_eq!(
+        rb_controller
+            .ui_model
+            .standalone_audio
+            .as_ref()
+            .unwrap()
+            .selected_output_device,
+        0
+    );
+
+    // Fail select_standalone_input_channel -> reverts input channel.
+    fail_flag.store(true, Ordering::SeqCst);
+    rb_controller.with_ui_frame(|model, sink| {
+        model.select_standalone_input_channel(0, sink);
+    });
+    assert_eq!(
+        rb_controller
+            .ui_model
+            .standalone_audio
+            .as_ref()
+            .unwrap()
+            .selected_input_channel,
+        2
+    );
+
+    // Fail select_standalone_buffer_size -> reverts buffer_size_samples and block_size.
+    let prev_buf = rb_controller
+        .ui_model
+        .standalone_audio
+        .as_ref()
+        .unwrap()
+        .buffer_size_samples;
+    let prev_block = rb_controller.ui_model.block_size;
+    let next_buf = if prev_buf == 512 { 256 } else { 512 };
+    fail_flag.store(true, Ordering::SeqCst);
+    rb_controller.with_ui_frame(|model, sink| {
+        model.select_standalone_buffer_size(next_buf, sink);
+    });
+    assert_eq!(
+        rb_controller
+            .ui_model
+            .standalone_audio
+            .as_ref()
+            .unwrap()
+            .buffer_size_samples,
+        prev_buf
+    );
+    assert_eq!(rb_controller.ui_model.block_size, prev_block);
+}
+
+#[test]
+fn tcc_denied_to_granted_with_input_disabled_clears_stale_denied_message() {
+    let mock_audio = MockAudioBackend::new(vec!["Mic In"], vec!["Line Out"], 48_000);
+    let perm = MockMicrophonePermission::new(
+        MicrophonePermissionState::Granted,
+        MicrophonePermissionState::Granted,
+    );
+    let perm_ctrl = perm.clone();
+    let mut controller = StandaloneController::with_backends(
+        StandaloneInitOptions::default(),
+        Box::new(mock_audio),
+        Box::new(perm),
+        Box::new(CannedFileDialog {
+            next_model: None,
+            next_cabinet: None,
+        }),
+    );
+
+    // Granted -> Denied while input is disabled.
+    perm_ctrl.set_current(MicrophonePermissionState::Denied);
+    controller.poll_telemetry();
+    let audio = controller.ui_model.standalone_audio.as_ref().unwrap();
+    assert!(!audio.input_enabled);
+    assert!(audio
+        .status_message
+        .starts_with("Microphone permission denied"));
+
+    // Denied -> Granted while input remains disabled must clear the stale denied message.
+    perm_ctrl.set_current(MicrophonePermissionState::Granted);
+    controller.poll_telemetry();
+    let audio = controller.ui_model.standalone_audio.as_ref().unwrap();
+    assert!(!audio.input_enabled);
+    assert!(!audio
+        .status_message
+        .starts_with("Microphone permission denied"));
+    assert!(audio
+        .status_message
+        .contains("Microphone permission granted"));
+}
+
+#[test]
+fn loader_errors_route_by_slot_without_ir_substring_bleed() {
+    let dir = tempfile::tempdir().unwrap();
+    let bad_model = dir.path().join("first_dirty_amp.aidax");
+    let mock_audio = MockAudioBackend::new(vec!["Mic In"], vec!["Line Out"], 48_000);
+    let mut controller = StandaloneController::with_backends(
+        StandaloneInitOptions::default(),
+        Box::new(mock_audio),
+        Box::new(MockMicrophonePermission::new(
+            MicrophonePermissionState::Granted,
+            MicrophonePermissionState::Granted,
+        )),
+        Box::new(CannedFileDialog {
+            next_model: None,
+            next_cabinet: None,
+        }),
+    );
+
+    controller.apply_picked_file(FileSlotKind::NeuralModel, &bad_model);
+    assert!(controller.loader().wait_idle(Duration::from_secs(10)));
+    controller.poll_telemetry();
+    assert!(
+        controller
+            .ui_model
+            .model_error
+            .as_deref()
+            .is_some_and(|e| e.contains("first_dirty_amp.aidax")),
+        "model error containing 'ir' must stay on model_error"
+    );
+    assert_eq!(controller.ui_model.cabinet_error, None);
+
+    // Loading a valid default model clears model_error cleanly.
+    controller.loader().request_model(
+        aidadx_core::pipeline::FileSource::Default,
+        0.0,
+        0.0,
+        true,
+    );
+    assert!(controller.loader().wait_idle(Duration::from_secs(10)));
+    controller.poll_telemetry();
+    assert_eq!(controller.ui_model.model_error, None);
+}
+
+type RecordedStreamReq = (Option<String>, Option<String>, usize, u32);
+
+struct RecordingFailOnNthBackend {
+    devices: aidadx_plugin::standalone::audio_io::EnumeratedDevices,
+    held_graph: Option<aidadx_core::pipeline::AudioGraph>,
+    fail_on_call: usize,
+    call_count: usize,
+    requests: std::sync::Arc<std::sync::Mutex<Vec<RecordedStreamReq>>>,
+}
+
+impl aidadx_plugin::standalone::audio_io::AudioBackend for RecordingFailOnNthBackend {
+    fn enumerate_devices(&self) -> aidadx_plugin::standalone::audio_io::EnumeratedDevices {
+        self.devices.clone()
+    }
+
+    fn start_streams(
+        &mut self,
+        request: &aidadx_plugin::standalone::audio_io::AudioStreamRequest,
+        graph: aidadx_core::pipeline::AudioGraph,
+        _param_bridge: std::sync::Arc<aidadx_plugin::standalone::audio_io::AtomicParamBridge>,
+        _cpu_load_bits: std::sync::Arc<std::sync::atomic::AtomicU32>,
+    ) -> Result<
+        aidadx_plugin::standalone::audio_io::ActiveStreamInfo,
+        aidadx_plugin::standalone::audio_io::StreamStartError,
+    > {
+        self.call_count += 1;
+        self.requests.lock().unwrap().push((
+            request.input_device_name.clone(),
+            request.output_device_name.clone(),
+            request.input_channel,
+            request.buffer_size_samples,
+        ));
+        if self.call_count == self.fail_on_call {
+            return Err(Box::new((
+                graph,
+                format!("Simulated failure on call #{}", self.call_count),
+            )));
+        }
+        self.held_graph = Some(graph);
+        Ok(aidadx_plugin::standalone::audio_io::ActiveStreamInfo {
+            sample_rate_hz: 48_000,
+            buffer_size_samples: request.buffer_size_samples,
+            input_active: request.input_enabled,
+            status_message: "OK".to_owned(),
+        })
+    }
+
+    fn stop_and_reclaim_graph(&mut self) -> Option<aidadx_core::pipeline::AudioGraph> {
+        self.held_graph.take()
+    }
+}
+
+fn make_probe_controller(
+    fail_on_call: usize,
+) -> (
+    StandaloneController,
+    std::sync::Arc<std::sync::Mutex<Vec<RecordedStreamReq>>>,
+) {
+    let requests = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let backend = RecordingFailOnNthBackend {
+        devices: aidadx_plugin::standalone::audio_io::EnumeratedDevices {
+            input_devices: vec!["In A".to_owned(), "In B".to_owned()],
+            input_channel_counts: vec![4, 2],
+            default_input: 0,
+            output_devices: vec!["Out A".to_owned(), "Out B".to_owned()],
+            default_output: 0,
+        },
+        held_graph: None,
+        fail_on_call,
+        call_count: 0,
+        requests: std::sync::Arc::clone(&requests),
+    };
+    let controller = StandaloneController::with_backends(
+        StandaloneInitOptions::default(),
+        Box::new(backend),
+        Box::new(MockMicrophonePermission::new(
+            MicrophonePermissionState::Granted,
+            MicrophonePermissionState::Granted,
+        )),
+        Box::new(CannedFileDialog {
+            next_model: None,
+            next_cabinet: None,
+        }),
+    );
+    (controller, requests)
+}
+
+#[test]
+fn multi_action_frame_probe1_in_dev_succeeds_out_dev_fails_rolls_back_only_out_dev() {
+    let (mut controller, requests) = make_probe_controller(3);
+
+    controller.with_ui_frame(|model, sink| {
+        model.select_standalone_input_device(1, sink);
+        model.select_standalone_output_device(1, sink);
+    });
+
+    let audio = controller.ui_model.standalone_audio.as_ref().unwrap();
+    assert_eq!(audio.selected_input_device, 1);
+    assert_eq!(audio.selected_output_device, 0);
+    assert_eq!(audio.selected_input_channel, 0);
+    assert_eq!(audio.input_channel_count, 2);
+    assert_eq!(audio.buffer_size_samples, 128);
+    assert_eq!(controller.ui_model.block_size, 128);
+    assert!(audio.status_message.contains("Simulated failure on call #3"));
+
+    let recorded = requests.lock().unwrap().clone();
+    assert_eq!(
+        recorded,
+        vec![
+            (Some("In A".to_owned()), Some("Out A".to_owned()), 0, 128),
+            (Some("In B".to_owned()), Some("Out A".to_owned()), 0, 128),
+            (Some("In B".to_owned()), Some("Out B".to_owned()), 0, 128),
+        ]
+    );
+}
+
+#[test]
+fn multi_action_frame_probe2_in_dev_succeeds_buf_size_fails_rolls_back_only_buf_size() {
+    let (mut controller, requests) = make_probe_controller(3);
+
+    controller.with_ui_frame(|model, sink| {
+        model.select_standalone_input_device(1, sink);
+        model.select_standalone_buffer_size(512, sink);
+    });
+
+    let audio = controller.ui_model.standalone_audio.as_ref().unwrap();
+    assert_eq!(audio.selected_input_device, 1);
+    assert_eq!(audio.selected_output_device, 0);
+    assert_eq!(audio.selected_input_channel, 0);
+    assert_eq!(audio.input_channel_count, 2);
+    assert_eq!(audio.buffer_size_samples, 128);
+    assert_eq!(controller.ui_model.block_size, 128);
+    assert!(audio.status_message.contains("Simulated failure on call #3"));
+
+    let recorded = requests.lock().unwrap().clone();
+    assert_eq!(
+        recorded,
+        vec![
+            (Some("In A".to_owned()), Some("Out A".to_owned()), 0, 128),
+            (Some("In B".to_owned()), Some("Out A".to_owned()), 0, 128),
+            (Some("In B".to_owned()), Some("Out A".to_owned()), 0, 512),
+        ]
+    );
+}

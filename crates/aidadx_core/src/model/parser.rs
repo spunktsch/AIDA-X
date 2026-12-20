@@ -119,7 +119,9 @@ fn parse_layer(v: &Value) -> ModelResult<LayerConfig> {
 /// Parses a model JSON document. Optional fields follow the C++ loader:
 /// a non-numeric or missing `in_skip`/`in_gain`/`out_gain` falls back to 0 / 0 dB / 0 dB.
 pub fn parse_model(json_str: &str) -> ModelResult<ModelConfig> {
-    let root: Value = serde_json::from_str(json_str).map_err(|e| parse_err(format!("invalid JSON: {e}")))?;
+    let trimmed = json_str.strip_prefix('\u{FEFF}').unwrap_or(json_str);
+    let root: Value =
+        serde_json::from_str(trimmed).map_err(|e| parse_err(format!("invalid JSON: {e}")))?;
     parse_model_value(&root)
 }
 

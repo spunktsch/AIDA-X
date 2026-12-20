@@ -73,6 +73,10 @@ pub struct StandaloneAudioUiState {
     pub selected_output_device: usize,
     /// Selected 0-based mono input channel index on the active input device (`0` = Ch 1, `1` = Ch 2, ...).
     pub selected_input_channel: usize,
+    /// Detected input channel count for the currently selected input device (`>= 1`).
+    pub input_channel_count: usize,
+    /// Per-device input channel counts aligned with `input_devices`.
+    pub input_channel_counts: Vec<usize>,
     /// Active configured buffer size (`64`, `128`, `256`, `512`, or `1024` samples).
     pub buffer_size_samples: u32,
     /// Whether live audio input capture into the neural amp chain is enabled.
@@ -85,6 +89,16 @@ pub struct StandaloneAudioUiState {
     pub status_message: String,
 }
 
+impl StandaloneAudioUiState {
+    /// Returns the effective input channel count for the currently selected input device (`>= 1`).
+    pub fn active_input_channel_count(&self) -> usize {
+        match self.input_channel_counts.get(self.selected_input_device) {
+            Some(&c) => c.max(1),
+            None => self.input_channel_count.max(1),
+        }
+    }
+}
+
 impl Default for StandaloneAudioUiState {
     fn default() -> Self {
         Self {
@@ -93,6 +107,8 @@ impl Default for StandaloneAudioUiState {
             output_devices: Vec::new(),
             selected_output_device: 0,
             selected_input_channel: 0,
+            input_channel_count: 1,
+            input_channel_counts: Vec::new(),
             buffer_size_samples: 128,
             input_enabled: false,
             mic_permission: MicrophonePermissionState::NotRequired,
@@ -423,6 +439,9 @@ impl UiModel {
         };
         if let Some(audio) = &mut self.standalone_audio {
             audio.selected_input_device = index;
+            let count = audio.active_input_channel_count();
+            audio.input_channel_count = count;
+            audio.selected_input_channel = audio.selected_input_channel.min(count - 1);
         }
         sink.select_input_device(&name);
     }
@@ -448,10 +467,15 @@ impl UiModel {
         channel: usize,
         sink: &mut dyn ParamEditSink,
     ) {
-        if let Some(audio) = &mut self.standalone_audio {
-            audio.selected_input_channel = channel;
-        }
-        sink.select_input_channel(channel);
+        let clamped = if let Some(audio) = &mut self.standalone_audio {
+            let max_ch = audio.active_input_channel_count().saturating_sub(1);
+            let ch = channel.min(max_ch);
+            audio.selected_input_channel = ch;
+            ch
+        } else {
+            channel
+        };
+        sink.select_input_channel(clamped);
     }
 
     /// Consumes the latest 60 fps peak amplitudes from [`EngineOutputs::take_meters`]
@@ -615,6 +639,7 @@ impl UiModel {
                 let len = self.models.len() as isize;
                 self.selected_model =
                     (((self.selected_model as isize) + delta).rem_euclid(len)) as usize;
+                self.model_error = None;
                 let src = self.models[self.selected_model].state_value.clone();
                 sink.select_model(&src);
             }
@@ -622,6 +647,7 @@ impl UiModel {
                 let len = self.cabinets.len() as isize;
                 self.selected_cabinet =
                     (((self.selected_cabinet as isize) + delta).rem_euclid(len)) as usize;
+                self.cabinet_error = None;
                 let src = self.cabinets[self.selected_cabinet].state_value.clone();
                 sink.select_cabinet(&src);
             }
@@ -814,4 +840,27 @@ pub fn is_dial_tick_lit(
     }
     let tick_norm = (tick_index as f32) / 10.0;
     tick_norm <= normalized_value.clamp(0.0, 1.0) + 1e-4
+}
+
+#[cfg(test)]
+mod tests {
+    use super::StandaloneAudioUiState;
+
+    #[test]
+    fn active_input_channel_count_clamps_explicit_zero_without_stale_fallback() {
+        let mut audio = StandaloneAudioUiState {
+            input_devices: vec!["6ch".to_owned(), "0ch".to_owned()],
+            input_channel_counts: vec![6, 0],
+            selected_input_device: 0,
+            input_channel_count: 6,
+            ..Default::default()
+        };
+        assert_eq!(audio.active_input_channel_count(), 6);
+
+        audio.selected_input_device = 1;
+        assert_eq!(audio.active_input_channel_count(), 1);
+
+        audio.selected_input_device = 5;
+        assert_eq!(audio.active_input_channel_count(), 6);
+    }
 }
