@@ -190,6 +190,11 @@ pub const FACEPLATE_HEADERS: [(&str, f32); 5] = [
     ("MASTER", 0.8818),
 ];
 
+/// Original `amp-head-chassis.png` vertical UV split where the recessed baffle begins.
+pub const CHASSIS_BAFFLE_TOP_UV: f32 = 0.12718;
+/// Original `amp-head-chassis.png` vertical UV split where the bronze faceplate begins.
+pub const CHASSIS_FACEPLATE_TOP_UV: f32 = 0.62892;
+
 /// Computed 4-zone Comp 3 stage geometry fitted inside an arbitrary host viewport.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct StageLayout {
@@ -199,17 +204,19 @@ pub struct StageLayout {
     pub stage: LogicalRect,
     /// Proportional horizontal scale relative to [`DEFAULT_STAGE_WIDTH`] (`1280.0`).
     pub scale: f32,
-    /// Zone 1: Top Studio Utility Header (`6.085%` of stage height).
+    /// Zone 1: Top Studio Utility Header (`6.667%` of stage height, ~48 px at 720p).
     pub top_bar: LogicalRect,
-    /// Zone 2: Centered Signal-Chain Strip (`left: 21.4%, top: 8.15%, width: 57.2%, height: 6.1%`).
+    /// Zone 2: Centered Signal-Chain Strip (`left: 21.4%, top: 8.889%, width: 57.2%, height: 6.944%`).
     pub signal_chain_strip: LogicalRect,
-    /// Zone 3: Physical Black-Tolex Amp-Head Cabinet (`left: 2.381%, top: 16.138%, width: 95.238%, height: 75.926%`).
+    /// Zone 3: Physical Black-Tolex Amp-Head Cabinet (`left: 2.381%, top: 18.611%, width: 95.238%, height: 64.722%`).
     pub amp_head_unit: LogicalRect,
-    /// Upper Recessed Acid-Lime Triangle-Mosaic Baffle inside `amp_head_unit`.
+    /// Upper Recessed Acid-Lime Triangle-Mosaic Baffle inside `amp_head_unit` (~166 px at 720p).
     pub baffle_stage: LogicalRect,
+    /// Lower Bronze Faceplate & Bottom Tolex band (`v: CHASSIS_FACEPLATE_TOP_UV..1.0`).
+    pub faceplate_band: LogicalRect,
     /// Faceted Emerald Pilot Jewel bounds inside `amp_head_unit`.
     pub pilot_jewel: LogicalRect,
-    /// Zone 4: Bottom `FINE-TUNE` Studio Trim Bar (`bottom 7.67%` of stage height).
+    /// Zone 4: Bottom `FINE-TUNE` Studio Trim Bar (`bottom 12.22%` of stage height, ~88 px at 720p).
     pub bottom_bar: LogicalRect,
 }
 
@@ -232,12 +239,29 @@ impl StageLayout {
         let stage = LogicalRect::new((vw - stage_w) * 0.5, (vh - stage_h) * 0.5, stage_w, stage_h);
         let scale = stage.w / DEFAULT_STAGE_WIDTH;
 
-        let top_bar = stage.sub_rect(0.0, 0.0, 1.0, 0.06085);
-        let signal_chain_strip = stage.sub_rect(0.214, 0.0815, 0.572, 0.061);
-        let amp_head_unit = stage.sub_rect(0.02381, 0.16138, 0.95238, 0.75926);
-        let baffle_stage = amp_head_unit.sub_rect(0.03203, 0.12718, 0.93594, 0.50174);
-        let pilot_jewel = amp_head_unit.sub_rect(0.06719, 0.7108, 0.04375, 0.09756);
-        let bottom_bar = stage.sub_rect(0.0, 1.0 - 0.0767, 1.0, 0.0767);
+        let top_bar = stage.sub_rect(0.0, 0.0, 1.0, 0.06667);
+        let signal_chain_strip = stage.sub_rect(0.214, 0.08889, 0.572, 0.06944);
+        let amp_head_unit = stage.sub_rect(0.02381, 0.18611, 0.95238, 0.64722);
+        // 3-slice vertical split inside `amp_head_unit`:
+        // - top tolex + handle: `0.00000..0.15021` (~70 px at 720p)
+        // - acid-lime baffle:   `0.15021..0.50644` (~166 px at 720p, shortened from ~274 px)
+        // - bronze faceplate:   `0.50644..1.00000` (~230 px at 720p, preserves crisp hardware ratio)
+        let baffle_stage = amp_head_unit.sub_rect(0.03203, 0.15021, 0.93594, 0.35622);
+        let faceplate_band = amp_head_unit.sub_rect(0.0, 0.50644, 1.0, 0.49356);
+
+        let orig_span = 1.0 - CHASSIS_FACEPLATE_TOP_UV;
+        let map_y = |orig_y: f32| {
+            faceplate_band.y + ((orig_y - CHASSIS_FACEPLATE_TOP_UV) / orig_span) * faceplate_band.h
+        };
+        let map_h = |orig_h: f32| (orig_h / orig_span) * faceplate_band.h;
+
+        let pilot_jewel = LogicalRect::new(
+            amp_head_unit.x + amp_head_unit.w * 0.06719,
+            map_y(0.7108),
+            amp_head_unit.w * 0.04375,
+            map_h(0.09756),
+        );
+        let bottom_bar = stage.sub_rect(0.0, 1.0 - 0.12222, 1.0, 0.12222);
 
         Self {
             viewport,
@@ -247,9 +271,25 @@ impl StageLayout {
             signal_chain_strip,
             amp_head_unit,
             baffle_stage,
+            faceplate_band,
             pilot_jewel,
             bottom_bar,
         }
+    }
+
+    /// Maps an original `amp-head-chassis.png` vertical fraction (`CHASSIS_FACEPLATE_TOP_UV..=1.0`)
+    /// into screen-space `y` inside the 3-slice [`Self::faceplate_band`].
+    pub fn faceplate_y(&self, orig_chassis_y_frac: f32) -> f32 {
+        let orig_span = 1.0 - CHASSIS_FACEPLATE_TOP_UV;
+        self.faceplate_band.y
+            + ((orig_chassis_y_frac - CHASSIS_FACEPLATE_TOP_UV) / orig_span) * self.faceplate_band.h
+    }
+
+    /// Maps an original `amp-head-chassis.png` vertical height fraction into screen-space height
+    /// inside the 3-slice [`Self::faceplate_band`].
+    pub fn faceplate_h(&self, orig_chassis_h_frac: f32) -> f32 {
+        let orig_span = 1.0 - CHASSIS_FACEPLATE_TOP_UV;
+        (orig_chassis_h_frac / orig_span) * self.faceplate_band.h
     }
 
     /// Scales a `cqw`-like font size (`pct_of_stage_width`, e.g. `0.0080` for `0.80cqw`)

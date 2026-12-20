@@ -169,41 +169,41 @@ pub const FACEPLATE_KNOBS: [FaceplateKnobSpec; 9] = [
         param: ParameterIndex::INLEVEL,
         label: "INPUT",
         x_frac: 0.2016,
-        scale: DialScaleStyle::ZeroToTen,
+        scale: DialScaleStyle::CenterZero,
         min_model_input_dim: None,
     },
     FaceplateKnobSpec {
         param: ParameterIndex::PARAM1,
         label: "PARAM 1",
-        x_frac: 0.2859,
+        x_frac: 0.3050,
         scale: DialScaleStyle::TicksOnly,
         min_model_input_dim: Some(2),
     },
     FaceplateKnobSpec {
         param: ParameterIndex::PARAM2,
         label: "PARAM 2",
-        x_frac: 0.3547,
+        x_frac: 0.3850,
         scale: DialScaleStyle::TicksOnly,
         min_model_input_dim: Some(3),
     },
     FaceplateKnobSpec {
         param: ParameterIndex::BASSGAIN,
         label: "BASS",
-        x_frac: 0.4844,
+        x_frac: 0.5020,
         scale: DialScaleStyle::CenterZero,
         min_model_input_dim: None,
     },
     FaceplateKnobSpec {
         param: ParameterIndex::MIDGAIN,
         label: "MID",
-        x_frac: 0.5531,
+        x_frac: 0.5560,
         scale: DialScaleStyle::CenterZero,
         min_model_input_dim: None,
     },
     FaceplateKnobSpec {
         param: ParameterIndex::TREBLEGAIN,
         label: "TREBLE",
-        x_frac: 0.6219,
+        x_frac: 0.6400,
         scale: DialScaleStyle::CenterZero,
         min_model_input_dim: None,
     },
@@ -224,8 +224,8 @@ pub const FACEPLATE_KNOBS: [FaceplateKnobSpec; 9] = [
     FaceplateKnobSpec {
         param: ParameterIndex::OUTLEVEL,
         label: "OUTPUT",
-        x_frac: 0.8578,
-        scale: DialScaleStyle::ZeroToTen,
+        x_frac: 0.8818,
+        scale: DialScaleStyle::CenterZero,
         min_model_input_dim: None,
     },
 ];
@@ -255,23 +255,23 @@ pub const FACEPLATE_SWITCHES: [FaceplateSwitchSpec; 3] = [
         param: ParameterIndex::EQPOS,
         top_pole_label: "PRE",
         bottom_pole_label: "POST",
-        x_frac: 0.4125,
+        x_frac: 0.4560,
     },
     FaceplateSwitchSpec {
         param: ParameterIndex::MTYPE,
         top_pole_label: "PEAK",
         bottom_pole_label: "BP",
-        x_frac: 0.9156,
+        x_frac: 0.5980,
     },
 ];
 
 /// Static metadata for the 5 continuous precision sliders in the bottom `FINE-TUNE` bar
-/// (paired with `EQ STAGE` = `EQBYPASS` and `DC 35 HZ` = `DCBLOCKER` to cover all 7 real trims).
+/// (paired with `DC 35 HZ` = `DCBLOCKER` and the single `TONE EQ` bypass in the signal chain strip).
 #[derive(Debug, Clone, Copy)]
 pub struct FineTuneTrimSpec {
     /// Core `aidadx_core::pipeline` parameter index.
     pub param: ParameterIndex,
-    /// Compact uppercase trim label (`BFREQ`, `MFREQ`, `MID Q`, `TFREQ`, `ALIAS`).
+    /// Compact uppercase trim label (`BFREQ`, `MFREQ`, `MID Q`, `TFREQ`, `ANTI-ALIAS`).
     pub label: &'static str,
 }
 
@@ -295,7 +295,7 @@ pub const FINETUNE_TRIMS: [FineTuneTrimSpec; 5] = [
     },
     FineTuneTrimSpec {
         param: ParameterIndex::INLPF,
-        label: "ALIAS",
+        label: "ANTI-ALIAS",
     },
 ];
 
@@ -337,6 +337,10 @@ pub struct UiModel {
     pub block_size: u32,
     /// Normalized DSP CPU load `[0.0..1.0]` for the top-right `CPU` pill.
     pub cpu_load_norm: f32,
+    /// Optional inline load error message for the neural model slot (`None` when healthy).
+    pub model_error: Option<String>,
+    /// Optional inline load error message for the cabinet IR slot (`None` when healthy).
+    pub cabinet_error: Option<String>,
     /// Optional standalone desktop audio device, buffer-size, and input-arm state (`TICKET-010`).
     /// `None` in plugin builds; `Some(...)` in the standalone desktop app.
     pub standalone_audio: Option<StandaloneAudioUiState>,
@@ -377,6 +381,8 @@ impl UiModel {
             sample_rate_hz: 48_000,
             block_size: 64,
             cpu_load_norm: 0.24,
+            model_error: None,
+            cabinet_error: None,
             standalone_audio: None,
         }
     }

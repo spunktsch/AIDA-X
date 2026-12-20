@@ -70,16 +70,16 @@ impl<'a> AidaKnob<'a> {
     /// and double-click reset gestures.
     pub fn show(self, ui: &mut Ui, model: &mut UiModel, sink: &mut dyn ParamEditSink) -> Response {
         let cx = self.cab_rect.left() + self.cab_rect.width() * self.spec.x_frac;
-        let top_y = self.cab_rect.top() + self.cab_rect.height() * 0.695;
-        let total_h = self.cab_rect.height() * 0.174;
-        let hit_w = self.cab_rect.width() * 0.065;
+        let top_y = self.layout.faceplate_y(0.695);
+        let total_h = self.layout.faceplate_h(0.174);
+        let hit_w = self.cab_rect.width() * 0.056;
         let hit_rect = Rect::from_min_size(
             Pos2::new(cx - hit_w * 0.5, top_y),
             Vec2::new(hit_w, total_h),
         );
 
-        let dial_size = self.layout.stage.w * 0.048;
-        let dial_center = Pos2::new(cx, top_y + dial_size * 0.47);
+        let dial_size = self.layout.stage.w * 0.044;
+        let dial_center = Pos2::new(cx, top_y + dial_size * 0.52);
         let locked = model.is_knob_locked(self.spec.param);
 
         let sense = if locked {
@@ -158,7 +158,7 @@ impl<'a> AidaKnob<'a> {
         ui.painter().circle_filled(
             dial_center + Vec2::new(0.0, 4.0 * self.layout.scale),
             body_radius * 0.96,
-            Color32::from_black_alpha(195),
+            Color32::from_black_alpha(if locked { 110 } else { 195 }),
         );
         ui.painter().circle_filled(
             dial_center,
@@ -166,10 +166,10 @@ impl<'a> AidaKnob<'a> {
             Color32::from_rgb(0x12, 0x0F, 0x0A),
         );
 
-        // 3. Rotating 2-tier cream Bakelite plate (`knob-cream.png`)
+        // 3. Rotating 2-tier cream Bakelite plate (`knob-cream.png`) — visually receded when locked (F9)
         let angle = model.knob_angle_radians(self.spec.param);
         let tint = if locked {
-            Color32::from_rgba_unmultiplied(145, 142, 134, 155)
+            Color32::from_rgba_unmultiplied(128, 125, 118, 112)
         } else {
             Color32::WHITE
         };
@@ -221,7 +221,7 @@ impl<'a> AidaKnob<'a> {
         let label_y = hit_rect.bottom() - self.layout.ui_font_px(0.0074) - 8.0 * self.layout.scale;
         let readout_y = hit_rect.bottom() - 1.5 * self.layout.scale;
         let label_col = if locked {
-            SILKSCREEN_MUTED.to_color32()
+            theme::KNOB_LOCKED.to_color32()
         } else {
             SILKSCREEN_IVORY.to_color32()
         };
@@ -247,6 +247,15 @@ impl<'a> AidaKnob<'a> {
             font_mono(self.layout.ui_font_px(0.0074)),
             readout_col,
         );
+
+        let resp = if locked {
+            resp.on_hover_text("Locked — active neural model does not expose this parameter")
+        } else {
+            resp.on_hover_text(format!(
+                "{} — drag to adjust, Shift+drag for fine control, double-click to reset",
+                self.spec.label
+            ))
+        };
 
         resp
     }
@@ -315,9 +324,9 @@ impl<'a> AidaBatSwitch<'a> {
 
     pub fn show(self, ui: &mut Ui, model: &mut UiModel, sink: &mut dyn ParamEditSink) -> Response {
         let cx = self.cab_rect.left() + self.cab_rect.width() * self.spec.x_frac;
-        let top_y = self.cab_rect.top() + self.cab_rect.height() * 0.698;
-        let total_h = self.cab_rect.height() * 0.152;
-        let hit_w = (self.cab_rect.width() * 0.042).max(36.0);
+        let top_y = self.layout.faceplate_y(0.698);
+        let total_h = self.layout.faceplate_h(0.152);
+        let hit_w = (self.cab_rect.width() * 0.032).max(32.0);
         let hit_rect = Rect::from_min_size(
             Pos2::new(cx - hit_w * 0.5, top_y),
             Vec2::new(hit_w, total_h),
@@ -368,7 +377,7 @@ impl<'a> AidaBatSwitch<'a> {
             },
         );
 
-        let hw_size = self.layout.stage.w * 0.0305;
+        let hw_size = self.layout.stage.w * 0.029;
         let hw_rect = Rect::from_center_size(hit_rect.center(), Vec2::splat(hw_size));
 
         ui.painter().circle_filled(
@@ -397,7 +406,17 @@ impl<'a> AidaBatSwitch<'a> {
             );
         }
 
-        resp
+        let tip = match self.spec.param {
+            ParameterIndex::GLOBALBYPASS => "Global amp bypass (ON / BYP)",
+            ParameterIndex::EQPOS => {
+                "Tone stack position: PRE places EQ before the neural amp, POST places EQ after"
+            }
+            ParameterIndex::MTYPE => {
+                "Mid filter shape: PEAK (peaking bell boost/cut) or BP (band-pass)"
+            }
+            _ => "Toggle switch",
+        };
+        resp.on_hover_text(tip)
     }
 }
 
@@ -567,10 +586,13 @@ impl<'a> AidaSignalChainStrip<'a> {
         AidaMeter::new(self.layout, out_rect, "OUT", &model.out_meter, false).paint(ui.painter());
 
         let global_on = !model.params.bypass;
+        let eq_pre = model.params.eq_pos == aidadx_core::pipeline::EqPosition::Pre;
+        let (neural_x, eq_x) = if eq_pre { (n2_x, n1_x) } else { (n1_x, n2_x) };
+
         draw_stage_toggle_pill(
             ui,
             self.layout,
-            Rect::from_min_size(Pos2::new(n1_x, pill_y), Vec2::new(stage_btn_w, pill_h)),
+            Rect::from_min_size(Pos2::new(neural_x, pill_y), Vec2::new(stage_btn_w, pill_h)),
             Id::new("chain_neural_amp"),
             "NEURAL AMP",
             global_on && !model.params.net_bypass,
@@ -581,7 +603,7 @@ impl<'a> AidaSignalChainStrip<'a> {
         draw_stage_toggle_pill(
             ui,
             self.layout,
-            Rect::from_min_size(Pos2::new(n2_x, pill_y), Vec2::new(stage_btn_w, pill_h)),
+            Rect::from_min_size(Pos2::new(eq_x, pill_y), Vec2::new(stage_btn_w, pill_h)),
             Id::new("chain_tone_eq"),
             model.tone_eq_node_label(),
             global_on && !model.params.eq_bypass,
@@ -627,7 +649,7 @@ impl<'a> AidaSignalChainStrip<'a> {
             let resp = ui.interact(
                 arm_rect,
                 Id::new("standalone_enable_input_pill"),
-                Sense::click(),
+                Sense::click().union(Sense::focusable_noninteractive()),
             );
             let fill = if input_enabled && mic_perm.can_request_or_capture() {
                 PILL_ACTIVE_OLIVE.to_color32()
@@ -638,7 +660,7 @@ impl<'a> AidaSignalChainStrip<'a> {
                 METER_RED.to_color32()
             } else if input_enabled {
                 ACID_LIME.to_color32()
-            } else if resp.hovered() {
+            } else if resp.hovered() || resp.has_focus() {
                 SLOT_BORDER_HOVER.to_color32()
             } else {
                 PILL_BORDER.to_color32()
@@ -647,16 +669,28 @@ impl<'a> AidaSignalChainStrip<'a> {
                 .rect_filled(arm_rect, Rounding::same(6.0), fill);
             ui.painter()
                 .rect_stroke(arm_rect, Rounding::same(6.0), Stroke::new(1.2_f32, border));
+            if resp.has_focus() {
+                ui.painter().rect_stroke(
+                    arm_rect.expand(2.0),
+                    Rounding::same(7.0),
+                    Stroke::new(1.5_f32, ACID_LIME_BRIGHT.to_color32()),
+                );
+            }
 
             let led_col = if mic_perm == MicrophonePermissionState::Denied {
                 METER_RED.to_color32()
             } else if input_enabled {
                 ACID_LIME_BRIGHT.to_color32()
             } else {
-                Color32::from_rgb(0x46, 0x45, 0x3e)
+                SILKSCREEN_MUTED.to_color32()
             };
             let led_pos = Pos2::new(arm_rect.left() + 11.0, arm_rect.center().y);
-            ui.painter().circle_filled(led_pos, 3.3, led_col);
+            if input_enabled || mic_perm == MicrophonePermissionState::Denied {
+                ui.painter().circle_filled(led_pos, 3.3, led_col);
+            } else {
+                ui.painter()
+                    .circle_stroke(led_pos, 3.3, Stroke::new(1.2_f32, led_col));
+            }
 
             let label = if mic_perm == MicrophonePermissionState::Denied {
                 "MIC DENIED"
@@ -668,7 +702,7 @@ impl<'a> AidaSignalChainStrip<'a> {
             let text_col = if input_enabled {
                 SILKSCREEN_IVORY.to_color32()
             } else {
-                SILKSCREEN_MUTED.to_color32()
+                SILKSCREEN_BRASS.to_color32()
             };
             ui.painter().text(
                 Pos2::new(arm_rect.center().x + 5.0, arm_rect.center().y),
@@ -678,7 +712,14 @@ impl<'a> AidaSignalChainStrip<'a> {
                 text_col,
             );
 
-            if resp.clicked() {
+            let resp = resp.on_hover_text(format!(
+                "Live audio input capture ({})",
+                mic_perm.status_label()
+            ));
+            if resp.clicked()
+                || (resp.has_focus()
+                    && ui.input(|i| i.key_pressed(Key::Space) || i.key_pressed(Key::Enter)))
+            {
                 model.toggle_standalone_audio_input(sink);
             }
         }
@@ -724,6 +765,10 @@ impl<'a> AidaHeaderFileSlot<'a> {
             FileSlotKind::CabinetIr => "slot_cab",
         };
 
+        let slot_error = match self.kind {
+            FileSlotKind::NeuralModel => model.model_error.as_deref(),
+            FileSlotKind::CabinetIr => model.cabinet_error.as_deref(),
+        };
         let slot_hover = ui.rect_contains_pointer(self.slot_rect);
         ui.painter().rect_filled(
             self.slot_rect,
@@ -735,7 +780,9 @@ impl<'a> AidaHeaderFileSlot<'a> {
             Rounding::same(4.0),
             Stroke::new(
                 1.0_f32,
-                if slot_hover {
+                if slot_error.is_some() {
+                    METER_RED.to_color32()
+                } else if slot_hover {
                     SLOT_BORDER_HOVER.to_color32()
                 } else {
                     SLOT_BORDER.to_color32()
@@ -757,14 +804,37 @@ impl<'a> AidaHeaderFileSlot<'a> {
         };
 
         let sel_resp = ui.interact(select_rect, Id::new((id_base, "select")), Sense::click());
-        let text_clip = select_rect.shrink2(Vec2::new(8.0, 2.0));
+        let error_badge_w = if slot_error.is_some() { 16.0 } else { 0.0 };
+        let text_clip = Rect::from_min_max(
+            Pos2::new(select_rect.left() + 8.0, select_rect.top() + 2.0),
+            Pos2::new(
+                select_rect.right() - 18.0 - error_badge_w,
+                select_rect.bottom() - 2.0,
+            ),
+        );
         ui.painter().with_clip_rect(text_clip).text(
             Pos2::new(select_rect.left() + 8.0, select_rect.center().y),
             Align2::LEFT_CENTER,
             active_name,
             font_mono(self.layout.ui_font_px(0.0084)),
-            SILKSCREEN_IVORY.to_color32(),
+            if slot_error.is_some() {
+                METER_RED.to_color32()
+            } else {
+                SILKSCREEN_IVORY.to_color32()
+            },
         );
+        if slot_error.is_some() {
+            let badge_c = Pos2::new(select_rect.right() - 24.0, select_rect.center().y);
+            ui.painter()
+                .circle_filled(badge_c, 6.5, METER_RED.to_color32());
+            ui.painter().text(
+                badge_c,
+                Align2::CENTER_CENTER,
+                "!",
+                font_ui(10.5),
+                STAGE_OBSIDIAN.to_color32(),
+            );
+        }
         draw_chevron(
             ui.painter(),
             Pos2::new(select_rect.right() - 10.0, select_rect.center().y),
@@ -772,6 +842,15 @@ impl<'a> AidaHeaderFileSlot<'a> {
             0,
             SILKSCREEN_MUTED.to_color32(),
         );
+        let slot_label = match self.kind {
+            FileSlotKind::NeuralModel => "Neural model (.json)",
+            FileSlotKind::CabinetIr => "Cabinet impulse response (.wav / .flac)",
+        };
+        let sel_resp = if let Some(err) = slot_error {
+            sel_resp.on_hover_text(format!("{slot_label} — Error: {err}"))
+        } else {
+            sel_resp.on_hover_text(slot_label)
+        };
 
         let popup_id = Id::new((id_base, "popup"));
         if sel_resp.clicked() {
@@ -804,11 +883,13 @@ impl<'a> AidaHeaderFileSlot<'a> {
                         match kind {
                             FileSlotKind::NeuralModel => {
                                 model.selected_model = idx;
+                                model.model_error = None;
                                 let src = model.models[idx].state_value.clone();
                                 sink.select_model(&src);
                             }
                             FileSlotKind::CabinetIr => {
                                 model.selected_cabinet = idx;
+                                model.cabinet_error = None;
                                 let src = model.cabinets[idx].state_value.clone();
                                 sink.select_cabinet(&src);
                             }
@@ -824,7 +905,7 @@ impl<'a> AidaHeaderFileSlot<'a> {
                 Pos2::new(cur_x, self.slot_rect.top()),
                 Vec2::new(btn_w, self.slot_rect.height()),
             );
-            if draw_slot_icon_btn(ui, prev_rect, Id::new((id_base, "prev")), -1) {
+            if draw_slot_icon_btn(ui, prev_rect, Id::new((id_base, "prev")), -1, "Previous") {
                 model.step_preset(self.kind, -1, sink);
             }
             cur_x += btn_w;
@@ -834,7 +915,7 @@ impl<'a> AidaHeaderFileSlot<'a> {
             Pos2::new(cur_x, self.slot_rect.top()),
             Vec2::new(btn_w, self.slot_rect.height()),
         );
-        if draw_slot_icon_btn(ui, next_rect, Id::new((id_base, "next")), 1) {
+        if draw_slot_icon_btn(ui, next_rect, Id::new((id_base, "next")), 1, "Next") {
             model.step_preset(self.kind, 1, sink);
         }
         cur_x += btn_w;
@@ -843,7 +924,11 @@ impl<'a> AidaHeaderFileSlot<'a> {
             Pos2::new(cur_x, self.slot_rect.top()),
             Vec2::new(btn_w, self.slot_rect.height()),
         );
-        if draw_slot_icon_btn(ui, load_rect, Id::new((id_base, "load")), 2) {
+        let browse_tip = match self.kind {
+            FileSlotKind::NeuralModel => "Browse neural model (.json)...",
+            FileSlotKind::CabinetIr => "Browse cabinet IR (.wav / .flac)...",
+        };
+        if draw_slot_icon_btn(ui, load_rect, Id::new((id_base, "load")), 2, browse_tip) {
             sink.open_file_dialog(self.kind);
         }
     }
@@ -851,8 +936,8 @@ impl<'a> AidaHeaderFileSlot<'a> {
 
 // ==================== 7. AIDA FINE-TUNE BAR ====================
 
-/// Bottom `#171716` studio trim bar binding AIDA-X's 7 canonical secondary DSP parameters
-/// (`AidaFineTuneBar`, `TICKET-007`).
+/// Bottom `#171716` studio trim bar binding AIDA-X's 6 secondary DSP parameters
+/// (`DC 35 HZ`, `BFREQ`, `MFREQ`, `MID Q`, `TFREQ`, `ANTI-ALIAS`) plus a quick `RESET` action.
 pub struct AidaFineTuneBar<'a> {
     pub layout: &'a StageLayout,
 }
@@ -875,10 +960,10 @@ impl<'a> AidaFineTuneBar<'a> {
             Stroke::new(1.0_f32, BAR_BORDER.to_color32()),
         );
 
-        let hdr_y = bar.top() + bar.height() * 0.24;
+        let hdr_y = bar.top() + bar.height() * 0.25;
         let title_galley = painter.layout_no_wrap(
             "FINE-TUNE".to_owned(),
-            font_condensed(self.layout.ui_font_px(0.0086)),
+            font_condensed(self.layout.ui_font_px(0.0088)),
             SILKSCREEN_BRASS.to_color32(),
         );
         let title_w = title_galley.size().x;
@@ -907,10 +992,10 @@ impl<'a> AidaFineTuneBar<'a> {
             Stroke::new(1.0_f32, BAR_BORDER.to_color32()),
         );
 
-        let row_y = bar.top() + bar.height() * 0.66;
+        let row_y = bar.top() + bar.height() * 0.64;
         let row_rect = Rect::from_center_size(
             Pos2::new(bar.center().x, row_y),
-            Vec2::new(bar.width() * 0.90, (bar.height() * 0.52).max(22.0)),
+            Vec2::new(bar.width() * 0.94, (bar.height() * 0.44).max(26.0)),
         );
 
         ui.allocate_new_ui(
@@ -918,22 +1003,12 @@ impl<'a> AidaFineTuneBar<'a> {
                 .max_rect(row_rect)
                 .layout(egui::Layout::left_to_right(Align::Center)),
             |row_ui| {
-                row_ui.spacing_mut().item_spacing.x = (self.layout.stage.w * 0.009).max(8.0);
+                row_ui.spacing_mut().item_spacing.x = (self.layout.stage.w * 0.011).max(10.0);
 
-                let est_total_w = self.layout.stage.w * 0.77;
+                let est_total_w = self.layout.stage.w * 0.72;
                 let lead_pad = ((row_rect.width() - est_total_w) * 0.5).max(0.0);
                 row_ui.add_space(lead_pad);
 
-                draw_finetune_led_toggle(
-                    row_ui,
-                    self.layout,
-                    Id::new("ft_eq_stage"),
-                    "EQ STAGE",
-                    !model.params.eq_bypass,
-                    ParameterIndex::EQBYPASS,
-                    model,
-                    sink,
-                );
                 draw_finetune_led_toggle(
                     row_ui,
                     self.layout,
@@ -941,12 +1016,13 @@ impl<'a> AidaFineTuneBar<'a> {
                     "DC 35 HZ",
                     model.params.dc_blocker,
                     ParameterIndex::DCBLOCKER,
+                    "35 Hz high-pass DC blocker — removes subsonic offset before amp modeling",
                     model,
                     sink,
                 );
 
                 let (sep_rect, _) = row_ui.allocate_exact_size(
-                    Vec2::new(4.0, 16.0 * self.layout.scale.max(0.8)),
+                    Vec2::new(4.0, 18.0 * self.layout.scale.max(0.8)),
                     Sense::hover(),
                 );
                 row_ui.painter().line_segment(
@@ -970,13 +1046,66 @@ impl<'a> AidaFineTuneBar<'a> {
             },
         );
 
+        // Quick RESET button accessible in both plugin and standalone modes (F6).
+        let version_x = bar.right() - bar.width() * 0.012;
         ui.painter().text(
-            Pos2::new(bar.right() - bar.width() * 0.011, row_y),
+            Pos2::new(version_x, row_y),
             Align2::RIGHT_CENTER,
             concat!("v", env!("CARGO_PKG_VERSION")),
             font_ui(self.layout.ui_font_px(0.0078)),
             SILKSCREEN_MUTED.to_color32(),
         );
+        let reset_btn_rect = Rect::from_center_size(
+            Pos2::new(version_x - self.layout.stage.w * 0.056, row_y),
+            Vec2::new(56.0, 24.0),
+        );
+        let reset_resp = ui
+            .interact(
+                reset_btn_rect,
+                Id::new("finetune_reset_all"),
+                Sense::click().union(Sense::focusable_noninteractive()),
+            )
+            .on_hover_text("Reset all amp controls to default values");
+        ui.painter().rect_filled(
+            reset_btn_rect,
+            Rounding::same(4.0),
+            if reset_resp.hovered() {
+                PILL_SURFACE.to_color32()
+            } else {
+                SLOT_RECESS.to_color32()
+            },
+        );
+        ui.painter().rect_stroke(
+            reset_btn_rect,
+            Rounding::same(4.0),
+            Stroke::new(
+                1.0_f32,
+                if reset_resp.has_focus() {
+                    ACID_LIME_BRIGHT.to_color32()
+                } else if reset_resp.hovered() {
+                    SLOT_BORDER_HOVER.to_color32()
+                } else {
+                    SLOT_BORDER.to_color32()
+                },
+            ),
+        );
+        ui.painter().text(
+            reset_btn_rect.center(),
+            Align2::CENTER_CENTER,
+            "RESET",
+            font_ui(self.layout.ui_font_px(0.0074)),
+            if reset_resp.hovered() {
+                SILKSCREEN_IVORY.to_color32()
+            } else {
+                SILKSCREEN_BRASS.to_color32()
+            },
+        );
+        if reset_resp.clicked()
+            || (reset_resp.has_focus()
+                && ui.input(|i| i.key_pressed(Key::Space) || i.key_pressed(Key::Enter)))
+        {
+            model.reset_all_parameters(sink);
+        }
     }
 }
 
@@ -1104,43 +1233,43 @@ impl<'a> AidaStandaloneSettingsModal<'a> {
 
                     ui.add_space(10.0);
 
-                    // 1. "Enable Audio Input" button + OS Microphone Permission status
+                    // 1. Read-only Audio Input & OS Microphone Permission status (F7: primary toggle lives in the signal-chain strip).
                     ui.horizontal(|ui| {
-                        let btn_label = if snapshot.input_enabled {
-                            "AUDIO INPUT: ENABLED"
-                        } else {
-                            "Enable Audio Input"
-                        };
-                        let btn_fill = if snapshot.input_enabled {
-                            PILL_ACTIVE_OLIVE.to_color32()
-                        } else {
-                            SLOT_RECESS.to_color32()
-                        };
-                        let btn_border =
-                            if snapshot.mic_permission == MicrophonePermissionState::Denied {
-                                METER_RED.to_color32()
-                            } else if snapshot.input_enabled {
-                                ACID_LIME.to_color32()
-                            } else {
-                                SLOT_BORDER_HOVER.to_color32()
-                            };
-
-                        if ui
-                            .add(
-                                egui::Button::new(
-                                    egui::RichText::new(btn_label)
-                                        .font(font_ui(12.5))
-                                        .color(SILKSCREEN_IVORY.to_color32()),
-                                )
-                                .fill(btn_fill)
-                                .stroke(Stroke::new(1.2_f32, btn_border))
-                                .min_size(Vec2::new(178.0, 30.0)),
-                            )
-                            .clicked()
+                        ui.label(
+                            egui::RichText::new("AUDIO INPUT")
+                                .font(font_ui(11.0))
+                                .color(SILKSCREEN_MUTED.to_color32()),
+                        );
+                        ui.add_space(6.0);
+                        let state_label = if snapshot.mic_permission
+                            == MicrophonePermissionState::Denied
                         {
-                            model.toggle_standalone_audio_input(sink);
-                        }
-
+                            "Blocked"
+                        } else if snapshot.input_enabled {
+                            "Active"
+                        } else {
+                            "Muted"
+                        };
+                        let state_col = if snapshot.mic_permission
+                            == MicrophonePermissionState::Denied
+                        {
+                            METER_RED.to_color32()
+                        } else if snapshot.input_enabled {
+                            ACID_LIME.to_color32()
+                        } else {
+                            SILKSCREEN_BRASS.to_color32()
+                        };
+                        ui.label(
+                            egui::RichText::new(state_label)
+                                .font(font_mono(11.5))
+                                .color(state_col),
+                        );
+                        ui.add_space(8.0);
+                        ui.label(
+                            egui::RichText::new("·")
+                                .font(font_mono(11.5))
+                                .color(SILKSCREEN_MUTED.to_color32()),
+                        );
                         ui.add_space(8.0);
                         let perm_col = match snapshot.mic_permission {
                             MicrophonePermissionState::Granted
@@ -1156,6 +1285,13 @@ impl<'a> AidaStandaloneSettingsModal<'a> {
                                 .color(perm_col),
                         );
                     });
+                    ui.label(
+                        egui::RichText::new(
+                            "Toggle live input using the ENABLE AUDIO INPUT pill in the signal-chain strip.",
+                        )
+                        .font(font_ui(11.0))
+                        .color(SILKSCREEN_MUTED.to_color32()),
+                    );
 
                     ui.add_space(12.0);
 
@@ -1266,30 +1402,22 @@ impl<'a> AidaStandaloneSettingsModal<'a> {
 
                     ui.add_space(12.0);
 
-                    // 5. Stream telemetry status & Reset All Controls
-                    ui.horizontal(|ui| {
-                        ui.label(
-                            egui::RichText::new(&snapshot.status_message)
-                                .font(font_mono(11.0))
-                                .color(SILKSCREEN_MUTED.to_color32()),
-                        );
-                        ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                            if ui
-                                .add(
-                                    egui::Button::new(
-                                        egui::RichText::new("RESET AMP CONTROLS")
-                                            .font(font_ui(11.0))
-                                            .color(SILKSCREEN_MUTED.to_color32()),
-                                    )
-                                    .fill(FOOTER_CHARCOAL.to_color32())
-                                    .stroke(Stroke::new(1.0_f32, SLOT_BORDER.to_color32())),
-                                )
-                                .clicked()
-                            {
-                                model.reset_all_parameters(sink);
-                            }
-                        });
-                    });
+                    // 5. Human-readable stream status (F6: RESET lives in the FINE-TUNE bar for all targets).
+                    let display_status = if snapshot.status_message.starts_with("Mock ") {
+                        let input_state = if snapshot.input_enabled {
+                            "Input active"
+                        } else {
+                            "Input muted"
+                        };
+                        format!("{} · {}", model.format_host_audio_status(), input_state)
+                    } else {
+                        snapshot.status_message.clone()
+                    };
+                    ui.label(
+                        egui::RichText::new(display_status)
+                            .font(font_mono(11.0))
+                            .color(SILKSCREEN_MUTED.to_color32()),
+                    );
                 });
             });
     }
@@ -1478,15 +1606,22 @@ fn draw_stage_toggle_pill(
             if resp.hovered() || resp.has_focus() {
                 SLOT_BORDER_HOVER.to_color32()
             } else {
-                BAR_BORDER.to_color32()
+                SLOT_BORDER.to_color32()
             },
+            SILKSCREEN_BRASS.to_color32(),
             SILKSCREEN_MUTED.to_color32(),
-            Color32::from_rgb(0x43, 0x42, 0x3B),
         )
     };
 
     painter.rect_filled(rect, Rounding::same(6.0), bg);
     painter.rect_stroke(rect, Rounding::same(6.0), Stroke::new(1.0_f32, border));
+    if resp.has_focus() {
+        painter.rect_stroke(
+            rect.expand(2.0),
+            Rounding::same(7.0),
+            Stroke::new(1.5_f32, ACID_LIME_BRIGHT.to_color32()),
+        );
+    }
 
     let FontId { size, family } = font_ui(layout.ui_font_px(0.0076));
     let galley = painter.layout_no_wrap(label.to_owned(), FontId::new(size, family), text_col);
@@ -1494,7 +1629,15 @@ fn draw_stage_toggle_pill(
     let start_x = rect.center().x - total_w * 0.5;
     let cy = rect.center().y;
 
-    painter.circle_filled(Pos2::new(start_x + 3.0, cy), 3.0, led_col);
+    if active {
+        painter.circle_filled(Pos2::new(start_x + 3.0, cy), 3.0, led_col);
+    } else {
+        painter.circle_stroke(
+            Pos2::new(start_x + 3.0, cy),
+            3.0,
+            Stroke::new(1.2_f32, led_col),
+        );
+    }
     let text_pos = Pos2::new(start_x + 12.0, cy - galley.size().y * 0.5);
     let text_w = galley.size().x;
     painter.galley(text_pos, galley, text_col);
@@ -1504,9 +1647,12 @@ fn draw_stage_toggle_pill(
                 Pos2::new(text_pos.x, cy),
                 Pos2::new(text_pos.x + text_w, cy),
             ],
-            Stroke::new(1.0_f32, SILKSCREEN_MUTED.to_color32()),
+            Stroke::new(1.0_f32, SILKSCREEN_BRASS.to_color32()),
         );
     }
+
+    let state_text = if active { "active" } else { "bypassed" };
+    let resp = resp.on_hover_text(format!("{label} ({state_text}) — click to toggle"));
 
     if resp.clicked()
         || (resp.has_focus()
@@ -1524,6 +1670,7 @@ fn draw_finetune_led_toggle(
     label: &str,
     active: bool,
     param: ParameterIndex,
+    tooltip: &str,
     model: &mut UiModel,
     sink: &mut dyn ParamEditSink,
 ) {
@@ -1549,26 +1696,42 @@ fn draw_finetune_led_toggle(
     let text_col = if active {
         SILKSCREEN_IVORY.to_color32()
     } else {
-        SILKSCREEN_MUTED.to_color32()
+        SILKSCREEN_BRASS.to_color32()
     };
     let dot_col = if active {
         ACID_LIME.to_color32()
     } else {
-        Color32::from_rgb(0x4E, 0x4D, 0x46)
+        SILKSCREEN_MUTED.to_color32()
     };
 
     ui.painter()
         .rect_filled(rect, Rounding::same(4.0), PILL_SURFACE.to_color32());
     ui.painter()
         .rect_stroke(rect, Rounding::same(4.0), Stroke::new(1.0_f32, border));
-    ui.painter()
-        .circle_filled(Pos2::new(rect.left() + 11.0, rect.center().y), 3.0, dot_col);
+    if resp.has_focus() {
+        ui.painter().rect_stroke(
+            rect.expand(2.0),
+            Rounding::same(5.0),
+            Stroke::new(1.5_f32, ACID_LIME_BRIGHT.to_color32()),
+        );
+    }
+    if active {
+        ui.painter()
+            .circle_filled(Pos2::new(rect.left() + 11.0, rect.center().y), 3.0, dot_col);
+    } else {
+        ui.painter().circle_stroke(
+            Pos2::new(rect.left() + 11.0, rect.center().y),
+            3.0,
+            Stroke::new(1.2_f32, dot_col),
+        );
+    }
     ui.painter().galley(
         Pos2::new(rect.left() + 19.0, rect.center().y - galley.size().y * 0.5),
         galley,
         text_col,
     );
 
+    let resp = resp.on_hover_text(tooltip);
     if resp.clicked()
         || (resp.has_focus()
             && ui.input(|i| i.key_pressed(Key::Space) || i.key_pressed(Key::Enter)))
@@ -1656,6 +1819,13 @@ fn draw_finetune_trim_slider(
         Rounding::same(2.0),
         Color32::from_rgb(0x2B, 0x2B, 0x27),
     );
+    if resp.has_focus() {
+        ui.painter().rect_stroke(
+            track_hit.expand(2.0),
+            Rounding::same(4.0),
+            Stroke::new(1.2_f32, ACID_LIME_BRIGHT.to_color32()),
+        );
+    }
 
     let norm = model.normalized_value(param);
     let thumb_x = track_hit.left() + norm * track_hit.width();
@@ -1682,15 +1852,40 @@ fn draw_finetune_trim_slider(
         font_mono(layout.ui_font_px(0.0074)),
         SILKSCREEN_BRASS.to_color32(),
     );
+
+    let tip = match param {
+        ParameterIndex::BASSFREQ => "Bass shelf corner frequency (Hz) — double-click to reset",
+        ParameterIndex::MIDFREQ => "Mid filter center frequency (Hz) — double-click to reset",
+        ParameterIndex::MIDQ => "Mid filter bandwidth / Q factor — double-click to reset",
+        ParameterIndex::TREBLEFREQ => "Treble shelf corner frequency (Hz) — double-click to reset",
+        ParameterIndex::INLPF => {
+            "Input anti-aliasing low-pass filter — reduces high-frequency digital aliasing before the neural model (0% = Off)"
+        }
+        _ => "Double-click to reset",
+    };
+    let _ = resp.on_hover_text(tip);
 }
 
-fn draw_slot_icon_btn(ui: &mut Ui, rect: Rect, id: Id, icon_kind: i32) -> bool {
-    let resp = ui.interact(rect, id, Sense::click());
+fn draw_slot_icon_btn(ui: &mut Ui, rect: Rect, id: Id, icon_kind: i32, tooltip: &str) -> bool {
+    let resp = ui
+        .interact(
+            rect,
+            id,
+            Sense::click().union(Sense::focusable_noninteractive()),
+        )
+        .on_hover_text(tooltip);
     if resp.hovered() {
         ui.painter().rect_filled(
             rect.shrink(1.0),
             Rounding::same(2.0),
             Color32::from_rgb(0x27, 0x27, 0x24),
+        );
+    }
+    if resp.has_focus() {
+        ui.painter().rect_stroke(
+            rect.shrink(1.0),
+            Rounding::same(2.0),
+            Stroke::new(1.2_f32, ACID_LIME_BRIGHT.to_color32()),
         );
     }
     ui.painter().line_segment(
@@ -1711,6 +1906,8 @@ fn draw_slot_icon_btn(ui: &mut Ui, rect: Rect, id: Id, icon_kind: i32) -> bool {
         _ => draw_folder_icon(ui.painter(), rect.center(), 5.0, col),
     }
     resp.clicked()
+        || (resp.has_focus()
+            && ui.input(|i| i.key_pressed(Key::Space) || i.key_pressed(Key::Enter)))
 }
 
 pub(crate) fn paint_textured_rect(
@@ -1719,12 +1916,24 @@ pub(crate) fn paint_textured_rect(
     rect: Rect,
     tint: Color32,
 ) {
-    let mut mesh = Mesh::with_texture(tex_id);
-    mesh.add_rect_with_uv(
+    paint_textured_rect_uv(
+        painter,
+        tex_id,
         rect,
         Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
         tint,
     );
+}
+
+pub(crate) fn paint_textured_rect_uv(
+    painter: &egui::Painter,
+    tex_id: TextureId,
+    rect: Rect,
+    uv: Rect,
+    tint: Color32,
+) {
+    let mut mesh = Mesh::with_texture(tex_id);
+    mesh.add_rect_with_uv(rect, uv, tint);
     painter.add(Shape::mesh(mesh));
 }
 

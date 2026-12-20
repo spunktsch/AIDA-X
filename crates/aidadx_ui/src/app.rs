@@ -13,13 +13,14 @@ use egui::{
 use crate::assets::{decode_plate, FontAssetId, PlateAssetId};
 use crate::model::{FileSlotKind, ParamEditSink, UiModel, FACEPLATE_KNOBS, FACEPLATE_SWITCHES};
 use crate::theme::{
-    StageLayout, BAFFLE_INK, BAFFLE_SUB_INK, BAR_BORDER, CABINET_BADGE_INK, FACEPLATE_HEADERS,
-    HEADER_CHARCOAL, METER_GREEN, SILKSCREEN_BRASS, SILKSCREEN_IVORY, SILKSCREEN_MUTED,
-    STAGE_OBSIDIAN,
+    StageLayout, ACID_LIME_BRIGHT, BAFFLE_INK, BAFFLE_SUB_INK, BAR_BORDER, CHASSIS_BAFFLE_TOP_UV,
+    CHASSIS_FACEPLATE_TOP_UV, FACEPLATE_HEADERS, HEADER_CHARCOAL, METER_GREEN, SILKSCREEN_BRASS,
+    SILKSCREEN_IVORY, SILKSCREEN_MUTED, STAGE_OBSIDIAN,
 };
 use crate::widgets::{
-    draw_gear_icon, paint_textured_rect, AidaBatSwitch, AidaFineTuneBar, AidaHeaderFileSlot,
-    AidaKnob, AidaPowerJewel, AidaSignalChainStrip, AidaStandaloneSettingsModal,
+    draw_gear_icon, paint_textured_rect, paint_textured_rect_uv, AidaBatSwitch, AidaFineTuneBar,
+    AidaHeaderFileSlot, AidaKnob, AidaPowerJewel, AidaSignalChainStrip,
+    AidaStandaloneSettingsModal,
 };
 
 /// Named `egui::FontFamily` key for `Lexend` display lettering.
@@ -323,12 +324,23 @@ fn draw_top_header_bar(
         .standalone_audio
         .as_ref()
         .is_some_and(|a| a.settings_open);
-    let reset_resp = ui.interact(reset_rect, Id::new("top_reset_all"), Sense::click());
+    let reset_resp = ui.interact(
+        reset_rect,
+        Id::new("top_reset_all"),
+        Sense::click().union(Sense::focusable_noninteractive()),
+    );
     if reset_resp.hovered() || settings_open {
         ui.painter().rect_filled(
             reset_rect,
             Rounding::same(4.0),
             Color32::from_rgb(0x27, 0x27, 0x24),
+        );
+    }
+    if reset_resp.has_focus() {
+        ui.painter().rect_stroke(
+            reset_rect.expand(1.5),
+            Rounding::same(4.0),
+            Stroke::new(1.5_f32, ACID_LIME_BRIGHT.to_color32()),
         );
     }
     draw_gear_icon(
@@ -343,7 +355,16 @@ fn draw_top_header_bar(
             SILKSCREEN_MUTED.to_color32()
         },
     );
-    if reset_resp.clicked() {
+    let gear_tip = if model.standalone_audio.is_some() {
+        "Audio & I/O Settings"
+    } else {
+        "Reset all amp controls"
+    };
+    let reset_resp = reset_resp.on_hover_text(gear_tip);
+    if reset_resp.clicked()
+        || (reset_resp.has_focus()
+            && ui.input(|i| i.key_pressed(egui::Key::Space) || i.key_pressed(egui::Key::Enter)))
+    {
         if let Some(audio) = &mut model.standalone_audio {
             audio.settings_open = !audio.settings_open;
         } else {
@@ -409,15 +430,46 @@ fn draw_amp_head_cabinet(
     sink: &mut dyn ParamEditSink,
 ) {
     let cab_rect = layout.amp_head_unit.to_egui();
+    let baffle_rect = layout.baffle_stage.to_egui();
+    let fp_rect = layout.faceplate_band.to_egui();
+    let chassis_tex = plates.id(PlateAssetId::AmpHeadChassis);
 
-    paint_textured_rect(
+    // 3-slice vertical rendering keeps the handle/top tolex and bronze faceplate crisp while
+    // shortening the middle acid-lime baffle band (`F3`).
+    let top_slice =
+        Rect::from_min_max(cab_rect.min, Pos2::new(cab_rect.right(), baffle_rect.top()));
+    let mid_slice = Rect::from_min_max(
+        Pos2::new(cab_rect.left(), baffle_rect.top()),
+        Pos2::new(cab_rect.right(), fp_rect.top()),
+    );
+    paint_textured_rect_uv(
         ui.painter(),
-        plates.id(PlateAssetId::AmpHeadChassis),
-        cab_rect,
+        chassis_tex,
+        top_slice,
+        Rect::from_min_max(Pos2::new(0.0, 0.0), Pos2::new(1.0, CHASSIS_BAFFLE_TOP_UV)),
+        Color32::WHITE,
+    );
+    paint_textured_rect_uv(
+        ui.painter(),
+        chassis_tex,
+        mid_slice,
+        Rect::from_min_max(
+            Pos2::new(0.0, CHASSIS_BAFFLE_TOP_UV),
+            Pos2::new(1.0, CHASSIS_FACEPLATE_TOP_UV),
+        ),
+        Color32::WHITE,
+    );
+    paint_textured_rect_uv(
+        ui.painter(),
+        chassis_tex,
+        fp_rect,
+        Rect::from_min_max(
+            Pos2::new(0.0, CHASSIS_FACEPLATE_TOP_UV),
+            Pos2::new(1.0, 1.0),
+        ),
         Color32::WHITE,
     );
 
-    let baffle_rect = layout.baffle_stage.to_egui();
     let baffle_tint = if model.params.bypass {
         Color32::from_rgb(174, 178, 165)
     } else {
@@ -430,24 +482,25 @@ fn draw_amp_head_cabinet(
         baffle_tint,
     );
 
-    let brand_y = baffle_rect.top() + baffle_rect.height() * 0.635;
-    let tagline_y = baffle_rect.top() + baffle_rect.height() * 0.758;
+    // Scale and position baffle wordmark cleanly inside the shorter ~166 px baffle.
+    let brand_y = baffle_rect.top() + baffle_rect.height() * 0.66;
+    let tagline_y = baffle_rect.top() + baffle_rect.height() * 0.84;
     ui.painter().text(
         Pos2::new(baffle_rect.center().x, brand_y),
         Align2::CENTER_CENTER,
         "AIDA DSP",
-        font_display(layout.display_font_px(0.0285)),
+        font_display(layout.display_font_px(0.0215)),
         BAFFLE_INK.to_color32(),
     );
     ui.painter().text(
         Pos2::new(baffle_rect.center().x, tagline_y),
         Align2::CENTER_CENTER,
         "AI CRAFTED TONE",
-        font_ui(layout.display_font_px(0.0138)),
+        font_ui(layout.display_font_px(0.0108)),
         BAFFLE_SUB_INK.to_color32(),
     );
 
-    let hdr_y = cab_rect.top() + cab_rect.height() * 0.6643;
+    let hdr_y = layout.faceplate_y(0.6643);
     let hdr_font = font_ui(layout.ui_font_px(0.0080));
     for &(title, x_frac) in &FACEPLATE_HEADERS {
         ui.painter().text(
@@ -459,7 +512,15 @@ fn draw_amp_head_cabinet(
         );
     }
 
+    // Power jewel is strictly indicator-only (F2); the ON/BYP bat switch next to it is the sole control.
     AidaPowerJewel::new(layout, plates).paint(ui.painter(), model.params.bypass);
+    let _ = ui
+        .interact(
+            layout.pilot_jewel.to_egui(),
+            Id::new("pilot_jewel_indicator"),
+            Sense::hover(),
+        )
+        .on_hover_text("Power indicator — use the ON/BYP switch to toggle global bypass");
 
     for sw_spec in &FACEPLATE_SWITCHES {
         AidaBatSwitch::new(sw_spec, cab_rect, layout, plates).show(ui, model, sink);
@@ -468,20 +529,4 @@ fn draw_amp_head_cabinet(
     for knob_spec in &FACEPLATE_KNOBS {
         AidaKnob::new(knob_spec, cab_rect, layout, plates).show(ui, model, sink);
     }
-
-    let (bx, by) = layout.amp_head_unit.point_at(0.8844, 0.9215);
-    ui.painter().text(
-        Pos2::new(bx, by - 0.8),
-        Align2::CENTER_CENTER,
-        "AIDA-X",
-        font_ui(layout.display_font_px(0.0108)),
-        Color32::from_black_alpha(220),
-    );
-    ui.painter().text(
-        Pos2::new(bx, by),
-        Align2::CENTER_CENTER,
-        "AIDA-X",
-        font_ui(layout.display_font_px(0.0108)),
-        CABINET_BADGE_INK.to_color32(),
-    );
 }

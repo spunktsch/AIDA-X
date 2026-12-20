@@ -193,7 +193,7 @@ mod gpu_widget_event_tests {
         let cab = layout.amp_head_unit;
 
         // 1. Drag `INPUT` knob (`x_frac = 0.2016`) upward by 35 logical pt -> +6.0 dB (`+0.25` norm).
-        let input_knob_pos = Pos2::new(cab.x + cab.w * 0.2016, cab.y + cab.h * 0.74);
+        let input_knob_pos = Pos2::new(cab.x + cab.w * 0.2016, layout.faceplate_y(0.74));
         run_frame(
             &ctx,
             &mut app,
@@ -258,9 +258,9 @@ mod gpu_widget_event_tests {
         );
         assert!(model.params.input_db > before_key);
 
-        // 3. Locked `PARAM 2` (`x_frac = 0.3547` on 1-param model) ignores drag attempts.
+        // 3. Locked `PARAM 2` (`x_frac = 0.3850` on 1-param model) ignores drag attempts.
         let p2_before = model.params.param2;
-        let p2_pos = Pos2::new(cab.x + cab.w * 0.3547, cab.y + cab.h * 0.74);
+        let p2_pos = Pos2::new(cab.x + cab.w * 0.3850, layout.faceplate_y(0.74));
         run_frame(
             &ctx,
             &mut app,
@@ -295,24 +295,24 @@ mod gpu_widget_event_tests {
         );
         assert_eq!(model.params.param2, p2_before);
 
-        // 4. Click `PRE/POST` bat switch (`x_frac = 0.4125`) and `PEAK/BP` bat switch (`x_frac = 0.9156`).
-        let sw_pre_pos = Pos2::new(cab.x + cab.w * 0.4125, cab.y + cab.h * 0.77);
+        // 4. Click `PRE/POST` bat switch (`x_frac = 0.4560`) and `PEAK/BP` bat switch (`x_frac = 0.5980`).
+        let sw_pre_pos = Pos2::new(cab.x + cab.w * 0.4560, layout.faceplate_y(0.77));
         click_at(&ctx, &mut app, &mut model, &mut sink, sw_pre_pos);
         assert_eq!(model.params.eq_pos, EqPosition::Pre);
 
-        let sw_mtype_pos = Pos2::new(cab.x + cab.w * 0.9156, cab.y + cab.h * 0.77);
+        let sw_mtype_pos = Pos2::new(cab.x + cab.w * 0.5980, layout.faceplate_y(0.77));
         click_at(&ctx, &mut app, &mut model, &mut sink, sw_mtype_pos);
         assert_eq!(model.params.mid_type, MidType::Bandpass);
 
-        // 5. Click center `TONE EQ` signal-chain pill (`stage center x, signal_chain_strip center y`)
-        //    and verify `EQBYPASS` flips bidirectionally.
+        // 5. Click `TONE EQ` signal-chain pill (in `PRE` mode it moves to the left slot).
         let (sc_cx, sc_cy) = layout.signal_chain_strip.center();
+        let eq_pre_x = sc_cx - 1280.0 * 0.105;
         click_at(
             &ctx,
             &mut app,
             &mut model,
             &mut sink,
-            Pos2::new(sc_cx, sc_cy),
+            Pos2::new(eq_pre_x, sc_cy),
         );
         assert!(model.params.eq_bypass);
 
