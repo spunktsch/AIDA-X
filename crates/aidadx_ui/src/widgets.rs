@@ -843,7 +843,7 @@ impl<'a> AidaHeaderFileSlot<'a> {
             SILKSCREEN_MUTED.to_color32(),
         );
         let slot_label = match self.kind {
-            FileSlotKind::NeuralModel => "Neural model (.json)",
+            FileSlotKind::NeuralModel => "Neural model (.json, .aidax)",
             FileSlotKind::CabinetIr => "Cabinet impulse response (.wav / .flac)",
         };
         let sel_resp = if let Some(err) = slot_error {
@@ -925,7 +925,7 @@ impl<'a> AidaHeaderFileSlot<'a> {
             Vec2::new(btn_w, self.slot_rect.height()),
         );
         let browse_tip = match self.kind {
-            FileSlotKind::NeuralModel => "Browse neural model (.json)...",
+            FileSlotKind::NeuralModel => "Browse neural model (.json, .aidax)...",
             FileSlotKind::CabinetIr => "Browse cabinet IR (.wav / .flac)...",
         };
         if draw_slot_icon_btn(ui, load_rect, Id::new((id_base, "load")), 2, browse_tip) {
@@ -1173,7 +1173,7 @@ impl<'a> AidaStandaloneSettingsModal<'a> {
         );
 
         egui::Area::new(Id::new("standalone_audio_settings_modal"))
-            .order(egui::Order::Foreground)
+            .order(egui::Order::Middle)
             .fade_in(false)
             .fixed_pos(modal_pos)
             .show(ctx, |ui| {
@@ -1326,6 +1326,47 @@ impl<'a> AidaStandaloneSettingsModal<'a> {
                                 }
                             }
                         });
+
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            egui::RichText::new("INPUT CHANNEL")
+                                .font(font_ui(11.0))
+                                .color(SILKSCREEN_MUTED.to_color32()),
+                        );
+                        ui.add_space(6.0);
+                        for ch in 0..4usize {
+                            let active = snapshot.selected_input_channel == ch;
+                            let fill = if active {
+                                PILL_ACTIVE_OLIVE.to_color32()
+                            } else {
+                                STAGE_OBSIDIAN.to_color32()
+                            };
+                            let border = if active {
+                                ACID_LIME.to_color32()
+                            } else {
+                                SLOT_BORDER.to_color32()
+                            };
+                            if ui
+                                .add(
+                                    egui::Button::new(
+                                        egui::RichText::new(format!("CH {}", ch + 1))
+                                            .font(font_mono(11.0))
+                                            .color(SILKSCREEN_IVORY.to_color32()),
+                                    )
+                                    .fill(fill)
+                                    .stroke(Stroke::new(1.0_f32, border))
+                                    .min_size(Vec2::new(50.0, 22.0)),
+                                )
+                                .on_hover_text(
+                                    "Select mono input channel (e.g. CH 2 for Hi-Z guitar input on Scarlett / Audient / Volt)",
+                                )
+                                .clicked()
+                            {
+                                model.select_standalone_input_channel(ch, sink);
+                            }
+                        }
+                    });
 
                     ui.add_space(10.0);
 

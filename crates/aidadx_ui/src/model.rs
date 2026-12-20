@@ -71,6 +71,8 @@ pub struct StandaloneAudioUiState {
     pub output_devices: Vec<String>,
     /// Selected index into `output_devices`.
     pub selected_output_device: usize,
+    /// Selected 0-based mono input channel index on the active input device (`0` = Ch 1, `1` = Ch 2, ...).
+    pub selected_input_channel: usize,
     /// Active configured buffer size (`64`, `128`, `256`, `512`, or `1024` samples).
     pub buffer_size_samples: u32,
     /// Whether live audio input capture into the neural amp chain is enabled.
@@ -90,6 +92,7 @@ impl Default for StandaloneAudioUiState {
             selected_input_device: 0,
             output_devices: Vec::new(),
             selected_output_device: 0,
+            selected_input_channel: 0,
             buffer_size_samples: 128,
             input_enabled: false,
             mic_permission: MicrophonePermissionState::NotRequired,
@@ -120,6 +123,8 @@ pub trait ParamEditSink {
     fn select_input_device(&mut self, _device_name: &str) {}
     /// Standalone only: selects a new audio output device by name.
     fn select_output_device(&mut self, _device_name: &str) {}
+    /// Standalone only: selects a 0-based mono input channel (`0` = Ch 1, `1` = Ch 2, ...).
+    fn select_input_channel(&mut self, _channel: usize) {}
     /// Standalone only: selects a new buffer size (`64`, `128`, `256`, `512`, or `1024` samples).
     fn select_buffer_size(&mut self, _buffer_size: u32) {}
     /// Standalone only: re-enumerates host audio input/output devices.
@@ -435,6 +440,18 @@ impl UiModel {
             audio.selected_output_device = index;
         }
         sink.select_output_device(&name);
+    }
+
+    /// Selects a standalone mono input channel (0-based: `0` = Ch 1, `1` = Ch 2, ...) and forwards to `sink`.
+    pub fn select_standalone_input_channel(
+        &mut self,
+        channel: usize,
+        sink: &mut dyn ParamEditSink,
+    ) {
+        if let Some(audio) = &mut self.standalone_audio {
+            audio.selected_input_channel = channel;
+        }
+        sink.select_input_channel(channel);
     }
 
     /// Consumes the latest 60 fps peak amplitudes from [`EngineOutputs::take_meters`]

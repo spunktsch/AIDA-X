@@ -105,7 +105,7 @@ impl StandaloneCliArgs {
              Options:\n  \
                --buffer-size <N>   Audio buffer size in samples (64, 128, 256, 512, 1024) [default: 128]\n  \
                --enable-input      Enable live audio input capture on startup\n  \
-               --model <FILE>      Load custom RTNeural/AIDA-X .json model on startup\n  \
+               --model <FILE>      Load custom RTNeural/AIDA-X .json or .aidax model on startup\n  \
                --cabinet <FILE>    Load custom .wav or .flac cabinet IR on startup\n  \
                --list-devices      Enumerate host audio input/output devices and exit\n  \
                --headless-check    Verify bundled model/IR DSP + headless wgpu UI render and exit\n  \

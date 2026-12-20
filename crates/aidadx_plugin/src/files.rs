@@ -27,8 +27,8 @@ impl FileDialogBackend for NativeFileDialog {
     fn pick_file(&mut self, slot: FileSlotKind, initial_dir: Option<&Path>) -> Option<PathBuf> {
         let mut dialog = match slot {
             FileSlotKind::NeuralModel => rfd::FileDialog::new()
-                .set_title("Load AIDA-X Neural Amp Model (.json)")
-                .add_filter("AIDA-X Neural Model", &["json"]),
+                .set_title("Load AIDA-X Neural Amp Model (.json, .aidax)")
+                .add_filter("AIDA-X Neural Model", &["json", "aidax"]),
             FileSlotKind::CabinetIr => rfd::FileDialog::new()
                 .set_title("Load Cabinet Impulse Response (.wav, .flac)")
                 .add_filter("Cabinet Impulse Response", &["wav", "flac"]),
@@ -42,14 +42,16 @@ impl FileDialogBackend for NativeFileDialog {
     }
 }
 
-/// Returns `true` when `path` has a valid extension for `slot` (`.json` for models,
+/// Returns `true` when `path` has a valid extension for `slot` (`.json` or `.aidax` for models,
 /// `.wav` or `.flac` case-insensitively for cabinet IRs).
 pub fn is_matching_preset_file(path: &Path, slot: FileSlotKind) -> bool {
     let Some(ext) = path.extension().and_then(|e| e.to_str()) else {
         return false;
     };
     match slot {
-        FileSlotKind::NeuralModel => ext.eq_ignore_ascii_case("json"),
+        FileSlotKind::NeuralModel => {
+            ext.eq_ignore_ascii_case("json") || ext.eq_ignore_ascii_case("aidax")
+        }
         FileSlotKind::CabinetIr => {
             ext.eq_ignore_ascii_case("wav") || ext.eq_ignore_ascii_case("flac")
         }

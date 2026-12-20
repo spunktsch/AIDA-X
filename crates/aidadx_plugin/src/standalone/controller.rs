@@ -120,6 +120,7 @@ impl StandaloneController {
             selected_input_device: devices.default_input,
             output_devices: devices.output_devices,
             selected_output_device: devices.default_output,
+            selected_input_channel: 0,
             buffer_size_samples: buffer_size,
             input_enabled: false,
             mic_permission: initial_perm,
@@ -170,6 +171,14 @@ impl StandaloneController {
                 audio.status_message =
                     "Microphone permission denied — enable access in OS Privacy Settings"
                         .to_owned();
+            }
+        }
+        if let Some(err) = self.loader.last_error() {
+            let lower = err.to_ascii_lowercase();
+            if lower.contains("cabinet") || lower.contains("ir") {
+                self.ui_model.cabinet_error = Some(err);
+            } else {
+                self.ui_model.model_error = Some(err);
             }
         }
     }
@@ -249,6 +258,12 @@ impl StandaloneController {
                         if let Some(pos) = audio.output_devices.iter().position(|d| d == &name) {
                             audio.selected_output_device = pos;
                         }
+                    }
+                    self.restart_audio_streams();
+                }
+                DeferredStandaloneAction::SelectInputChannel(channel) => {
+                    if let Some(audio) = &mut self.ui_model.standalone_audio {
+                        audio.selected_input_channel = channel;
                     }
                     self.restart_audio_streams();
                 }
@@ -433,6 +448,7 @@ impl StandaloneController {
                 .output_devices
                 .get(audio.selected_output_device)
                 .cloned(),
+            input_channel: audio.selected_input_channel,
             buffer_size_samples: audio.buffer_size_samples,
             input_enabled: audio.input_enabled && audio.mic_permission.can_request_or_capture(),
         };
@@ -478,6 +494,7 @@ pub enum DeferredStandaloneAction {
     SetInputEnabled(bool),
     SelectInputDevice(String),
     SelectOutputDevice(String),
+    SelectInputChannel(usize),
     SelectBufferSize(u32),
     RefreshDevices,
     OpenFileDialog(FileSlotKind),
@@ -556,6 +573,11 @@ impl ParamEditSink for StandaloneSinkBorrow<'_> {
             .push(DeferredStandaloneAction::SelectOutputDevice(
                 device_name.to_owned(),
             ));
+    }
+
+    fn select_input_channel(&mut self, channel: usize) {
+        self.pending_actions
+            .push(DeferredStandaloneAction::SelectInputChannel(channel));
     }
 
     fn select_buffer_size(&mut self, buffer_size: u32) {

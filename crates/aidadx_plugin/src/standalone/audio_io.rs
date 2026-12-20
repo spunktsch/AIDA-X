@@ -151,6 +151,7 @@ pub struct EnumeratedDevices {
 pub struct AudioStreamRequest {
     pub input_device_name: Option<String>,
     pub output_device_name: Option<String>,
+    pub input_channel: usize,
     pub buffer_size_samples: u32,
     pub input_enabled: bool,
 }
@@ -347,6 +348,7 @@ impl AudioBackend for CpalAudioBackend {
                     &in_dev,
                     sample_rate_hz,
                     request.buffer_size_samples,
+                    request.input_channel,
                     Arc::clone(&ring),
                     Arc::clone(&self.input_gate),
                 ) {
@@ -486,6 +488,7 @@ fn build_cpal_input_stream(
     device: &cpal::Device,
     preferred_rate_hz: u32,
     desired_buffer: u32,
+    input_channel: usize,
     ring: Arc<SpscSampleRing>,
     gate: Arc<AtomicBool>,
 ) -> Result<Stream, String> {
@@ -521,19 +524,76 @@ fn build_cpal_input_stream(
         sample_rate: chosen_rate,
         buffer_size: chosen_buf,
     };
-    let channels = (chosen_channels as usize).max(1);
+    let res = open_input_stream_with_config(
+        device,
+        &config,
+        chosen_format,
+        input_channel,
+        Arc::clone(&ring),
+        Arc::clone(&gate),
+    );
+    if res.is_ok() || matches!(chosen_buf, BufferSize::Default) {
+        return res;
+    }
+
+    // CoreAudio USB interfaces sometimes reject Fixed buffer sizes that differ from the hardware frame size.
+    let fallback_config = StreamConfig {
+        channels: chosen_channels,
+        sample_rate: chosen_rate,
+        buffer_size: BufferSize::Default,
+    };
+    open_input_stream_with_config(
+        device,
+        &fallback_config,
+        chosen_format,
+        input_channel,
+        ring,
+        gate,
+    )
+}
+
+fn open_input_stream_with_config(
+    device: &cpal::Device,
+    config: &StreamConfig,
+    sample_format: SampleFormat,
+    input_channel: usize,
+    ring: Arc<SpscSampleRing>,
+    gate: Arc<AtomicBool>,
+) -> Result<Stream, String> {
+    let channels = (config.channels as usize).max(1);
+    let ch = input_channel.min(channels - 1);
     let err_fn = |err| eprintln!("AIDA-X standalone input stream error: {err}");
 
-    match chosen_format {
+    match sample_format {
         SampleFormat::F32 => device
             .build_input_stream(
-                &config,
+                config,
                 move |data: &[f32], _| {
                     if !gate.load(Ordering::Relaxed) {
                         return;
                     }
                     for frame in data.chunks(channels) {
-                        let _ = ring.push_sample(frame[0]);
+                        if let Some(&s) = frame.get(ch) {
+                            let _ = ring.push_sample(s);
+                        }
+                    }
+                },
+                err_fn,
+                None,
+            )
+            .map_err(|e| e.to_string()),
+        SampleFormat::I32 => device
+            .build_input_stream(
+                config,
+                move |data: &[i32], _| {
+                    if !gate.load(Ordering::Relaxed) {
+                        return;
+                    }
+                    for frame in data.chunks(channels) {
+                        if let Some(&raw) = frame.get(ch) {
+                            let s = (raw as f64 / 2_147_483_648.0) as f32;
+                            let _ = ring.push_sample(s);
+                        }
                     }
                 },
                 err_fn,
@@ -542,14 +602,16 @@ fn build_cpal_input_stream(
             .map_err(|e| e.to_string()),
         SampleFormat::I16 => device
             .build_input_stream(
-                &config,
+                config,
                 move |data: &[i16], _| {
                     if !gate.load(Ordering::Relaxed) {
                         return;
                     }
                     for frame in data.chunks(channels) {
-                        let s = (frame[0] as f32) / 32_768.0;
-                        let _ = ring.push_sample(s);
+                        if let Some(&raw) = frame.get(ch) {
+                            let s = (raw as f32) / 32_768.0;
+                            let _ = ring.push_sample(s);
+                        }
                     }
                 },
                 err_fn,
@@ -558,14 +620,16 @@ fn build_cpal_input_stream(
             .map_err(|e| e.to_string()),
         SampleFormat::U16 => device
             .build_input_stream(
-                &config,
+                config,
                 move |data: &[u16], _| {
                     if !gate.load(Ordering::Relaxed) {
                         return;
                     }
                     for frame in data.chunks(channels) {
-                        let s = ((frame[0] as f32) - 32_768.0) / 32_768.0;
-                        let _ = ring.push_sample(s);
+                        if let Some(&raw) = frame.get(ch) {
+                            let s = ((raw as f32) - 32_768.0) / 32_768.0;
+                            let _ = ring.push_sample(s);
+                        }
                     }
                 },
                 err_fn,
