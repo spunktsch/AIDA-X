@@ -366,6 +366,19 @@ fn create_rejects_unsupported_models() {
         assert_eq!(detect_arch_from_config(&cfg).unwrap(), arch);
         validate_network(&cfg, arch).unwrap();
     }
+
+    // `.aidax` / Keras exports with trailing initial-state arrays (`[h0, c0]` for LSTM -> 5
+    // arrays, `[h0]` for GRU -> 4 arrays) must pass validation, matching C++ RTNeural.
+    let mut lstm_with_states = model_json(LayerType::Lstm, 16, 1, json!({}), 7);
+    let lstm_w = lstm_with_states["layers"][0]["weights"].as_array_mut().unwrap();
+    lstm_w.push(json!(vec![0.0f32; 16]));
+    lstm_w.push(json!(vec![0.0f32; 16]));
+    assert!(try_create(&lstm_with_states.to_string()).is_ok());
+
+    let mut gru_with_state = model_json(LayerType::Gru, 16, 1, json!({}), 8);
+    let gru_w = gru_with_state["layers"][0]["weights"].as_array_mut().unwrap();
+    gru_w.push(json!(vec![0.0f32; 16]));
+    assert!(try_create(&gru_with_state.to_string()).is_ok());
 }
 
 

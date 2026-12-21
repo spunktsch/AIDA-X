@@ -93,16 +93,19 @@ pub fn validate_network(config: &ModelConfig, arch: ModelArch) -> ModelResult<()
     if dense.layer_type != LayerType::Dense || dense.units() != 1 {
         return Err(ModelError::Unsupported("second layer must be dense with 1 output".into()));
     }
-    if rnn.weights.len() != 3 {
+    // Keras / AIDA-X `.aidax` exports often include trailing initial-state arrays
+    // (e.g. `[h0, c0]` -> 5 arrays for LSTM, `[h0]` -> 4 arrays for GRU). C++ RTNeural's
+    // `loadLSTM` / `loadGRU` only read indices `0..3` and ignore any trailing state vectors.
+    if rnn.weights.len() < 3 {
         return Err(ModelError::Unsupported(format!(
-            "{} layer expects 3 weight arrays (kernel, recurrent, bias), got {}",
+            "{} layer expects at least 3 weight arrays (kernel, recurrent, bias), got {}",
             rnn.layer_type,
             rnn.weights.len()
         )));
     }
-    if dense.weights.len() != 2 {
+    if dense.weights.len() < 2 {
         return Err(ModelError::Unsupported(format!(
-            "dense layer expects 2 weight arrays, got {}",
+            "dense layer expects at least 2 weight arrays, got {}",
             dense.weights.len()
         )));
     }
@@ -159,9 +162,14 @@ mod net {
             .layers
             .iter()
             .map(|l| {
+                let keep = match l.layer_type {
+                    crate::model::types::LayerType::Dense => 2,
+                    crate::model::types::LayerType::Gru | crate::model::types::LayerType::Lstm => 3,
+                };
                 let w: Vec<Value> = l
                     .weights
                     .iter()
+                    .take(keep)
                     .map(|w: &WeightArray| weights_to_value(&w.shape, &w.data))
                     .collect();
                 json!({

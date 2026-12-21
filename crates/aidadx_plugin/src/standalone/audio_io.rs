@@ -205,30 +205,22 @@ pub trait AudioBackend {
     fn stop_and_reclaim_graph(&mut self) -> Option<AudioGraph>;
 }
 
-/// RAII guard owned by the `cpal` output callback closure: during real-time callbacks it
-/// gives lock-free `&mut AudioGraph` access; when the stream is dropped and joined, `Drop`
-/// deposits the `AudioGraph` back into `return_slot`.
-struct GraphReturnGuard {
-    graph: Option<AudioGraph>,
-    return_slot: Arc<Mutex<Option<AudioGraph>>>,
-}
-
-impl Drop for GraphReturnGuard {
-    fn drop(&mut self) {
-        if let Some(graph) = self.graph.take() {
-            if let Ok(mut slot) = self.return_slot.lock() {
-                *slot = Some(graph);
-            }
-        }
-    }
-}
-
 /// Production cross-platform `cpal` audio I/O backend (WASAPI on Windows, CoreAudio on macOS,
 /// ALSA on Linux).
+///
+/// NOTE: `cpal 0.15.3` on macOS has an `Arc<Mutex<StreamInner>>` reference cycle inside its
+/// CoreAudio disconnect listener (`add_disconnect_listener`), which means dropping `cpal::Stream`
+/// does NOT drop the render callback closure. We therefore:
+/// 1. Explicitly call `Stream::pause()` on both input and output streams before dropping them.
+/// 2. Hold `AudioGraph` in a shared `graph_slot` guarded by `stream_active` (checked via
+///    `try_lock()` on the real-time audio thread with zero contention during streaming) so
+///    `stop_and_reclaim_graph()` ALWAYS reclaims the exact same `AudioGraph` (keeping
+///    `FileLoader`'s `model_slot`/`cabinet_slot` and `EngineOutputs` permanently connected).
 pub struct CpalAudioBackend {
     input_stream: Option<Stream>,
     output_stream: Option<Stream>,
-    return_slot: Arc<Mutex<Option<AudioGraph>>>,
+    graph_slot: Arc<Mutex<Option<AudioGraph>>>,
+    stream_active: Arc<AtomicBool>,
     input_gate: Arc<AtomicBool>,
 }
 
@@ -243,7 +235,8 @@ impl CpalAudioBackend {
         Self {
             input_stream: None,
             output_stream: None,
-            return_slot: Arc::new(Mutex::new(None)),
+            graph_slot: Arc::new(Mutex::new(None)),
+            stream_active: Arc::new(AtomicBool::new(false)),
             input_gate: Arc::new(AtomicBool::new(false)),
         }
     }
@@ -351,18 +344,17 @@ impl AudioBackend for CpalAudioBackend {
 
         // Prepare scratch buffers & cabinet IR resampling off the real-time audio thread.
         graph.prepare(sample_rate_hz as f64, max_subblock);
+        let initial_params = graph.params();
 
         let ring = Arc::new(SpscSampleRing::with_capacity_pow2(
             (max_subblock * 16).max(16_384),
         ));
         self.input_gate.store(false, Ordering::Release);
 
-        let return_slot = Arc::new(Mutex::new(None));
-        self.return_slot = Arc::clone(&return_slot);
-        let guard = GraphReturnGuard {
-            graph: Some(graph),
-            return_slot: Arc::clone(&return_slot),
-        };
+        let graph_slot = Arc::new(Mutex::new(Some(graph)));
+        let stream_active = Arc::new(AtomicBool::new(true));
+        self.graph_slot = Arc::clone(&graph_slot);
+        self.stream_active = Arc::clone(&stream_active);
 
         // Build and start the output stream FIRST: on macOS CoreAudio, `cpal` immediately starts
         // streaming inside `build_input_stream`, so starting output first prevents pre-fill latency.
@@ -373,7 +365,9 @@ impl AudioBackend for CpalAudioBackend {
             out_channels,
             max_subblock,
             sample_rate_hz,
-            guard,
+            initial_params,
+            Arc::clone(&graph_slot),
+            Arc::clone(&stream_active),
             Arc::clone(&ring),
             Arc::clone(&self.input_gate),
             Arc::clone(&param_bridge),
@@ -385,27 +379,10 @@ impl AudioBackend for CpalAudioBackend {
             Err(first_err) if !matches!(out_buffer_size, BufferSize::Default) => {
                 // Retry with BufferSize::Default (mirroring input fallback) when CoreAudio USB
                 // interfaces reject Fixed(desired) buffer sizes (H2).
-                let Some(recovered_graph) = self
-                    .return_slot
-                    .lock()
-                    .ok()
-                    .and_then(|mut s| s.take())
-                else {
-                    return Err(Box::new((
-                        AudioGraph::default(),
-                        format!(
-                            "Failed to open output stream: {first_err} (graph could not be recovered for retry)"
-                        ),
-                    )));
-                };
                 let fallback_config = StreamConfig {
                     channels: out_supported.channels(),
                     sample_rate: out_supported.sample_rate(),
                     buffer_size: BufferSize::Default,
-                };
-                let retry_guard = GraphReturnGuard {
-                    graph: Some(recovered_graph),
-                    return_slot: Arc::clone(&return_slot),
                 };
                 match build_cpal_output_stream(
                     &out_device,
@@ -414,7 +391,9 @@ impl AudioBackend for CpalAudioBackend {
                     out_channels,
                     max_subblock,
                     sample_rate_hz,
-                    retry_guard,
+                    initial_params,
+                    Arc::clone(&graph_slot),
+                    Arc::clone(&stream_active),
                     Arc::clone(&ring),
                     Arc::clone(&self.input_gate),
                     param_bridge,
@@ -422,8 +401,9 @@ impl AudioBackend for CpalAudioBackend {
                 ) {
                     Ok(s) => s,
                     Err(retry_err) => {
+                        stream_active.store(false, Ordering::Release);
                         let reclaimed = self
-                            .return_slot
+                            .graph_slot
                             .lock()
                             .ok()
                             .and_then(|mut s| s.take())
@@ -438,8 +418,9 @@ impl AudioBackend for CpalAudioBackend {
                 }
             }
             Err(e) => {
+                stream_active.store(false, Ordering::Release);
                 let reclaimed = self
-                    .return_slot
+                    .graph_slot
                     .lock()
                     .ok()
                     .and_then(|mut s| s.take())
@@ -452,9 +433,11 @@ impl AudioBackend for CpalAudioBackend {
         };
 
         if let Err(e) = out_stream.play() {
+            stream_active.store(false, Ordering::Release);
+            let _ = out_stream.pause();
             drop(out_stream);
             let reclaimed = self
-                .return_slot
+                .graph_slot
                 .lock()
                 .ok()
                 .and_then(|mut s| s.take())
@@ -554,9 +537,14 @@ impl AudioBackend for CpalAudioBackend {
 
     fn stop_and_reclaim_graph(&mut self) -> Option<AudioGraph> {
         self.input_gate.store(false, Ordering::Release);
-        self.input_stream = None;
-        self.output_stream = None;
-        self.return_slot
+        self.stream_active.store(false, Ordering::Release);
+        if let Some(in_stream) = self.input_stream.take() {
+            let _ = in_stream.pause();
+        }
+        if let Some(out_stream) = self.output_stream.take() {
+            let _ = out_stream.pause();
+        }
+        self.graph_slot
             .lock()
             .ok()
             .and_then(|mut slot| slot.take())
@@ -935,25 +923,38 @@ fn build_cpal_output_stream(
     channels: usize,
     max_subblock: usize,
     sample_rate_hz: u32,
-    mut guard: GraphReturnGuard,
+    initial_params: ParamSnapshot,
+    graph_slot: Arc<Mutex<Option<AudioGraph>>>,
+    stream_active: Arc<AtomicBool>,
     ring: Arc<SpscSampleRing>,
     input_gate: Arc<AtomicBool>,
     param_bridge: Arc<AtomicParamBridge>,
     cpu_load_bits: Arc<AtomicU32>,
 ) -> Result<Stream, String> {
     let mut mono_scratch = vec![0.0_f32; max_subblock];
-    let mut param_cache = guard
-        .graph
-        .as_ref()
-        .map(AudioGraph::params)
-        .unwrap_or_default();
+    let mut param_cache = initial_params;
     let mut last_param_gen = 0_u64;
     let inv_sr = 1.0_f64 / (sample_rate_hz.max(1) as f64);
 
     // Real-time DSP block driver shared across F32 / F64 / I32 / I16 / U16 output sample formats.
     let mut process_frames = move |total_frames: usize, write_out: &mut dyn FnMut(usize, f32)| {
+        if !stream_active.load(Ordering::Acquire) {
+            for i in 0..total_frames {
+                write_out(i, 0.0);
+            }
+            return;
+        }
         let t0 = Instant::now();
-        let Some(graph) = guard.graph.as_mut() else {
+        let Ok(mut slot) = graph_slot.try_lock() else {
+            for i in 0..total_frames {
+                write_out(i, 0.0);
+            }
+            return;
+        };
+        let Some(graph) = slot.as_mut() else {
+            for i in 0..total_frames {
+                write_out(i, 0.0);
+            }
             return;
         };
         if param_bridge.poll_into(&mut last_param_gen, &mut param_cache) {
