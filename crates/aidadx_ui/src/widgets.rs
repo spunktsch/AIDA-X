@@ -2727,7 +2727,7 @@ fn draw_gate_drawer_header(
 
     // State badge pill next to title
     let badge_text = gate_state_badge_label(model.gate_state, !engaged);
-    let badge_w = (76.0 * layout.scale).clamp(66.0, 82.0);
+    let badge_w = (78.0 * layout.scale).clamp(78.0, 86.0);
     let badge_h = (rect.height() - 4.0).max(18.0);
     let badge_rect = Rect::from_min_size(
         Pos2::new(title_right + 10.0, rect.center().y - badge_h * 0.5),
@@ -2750,7 +2750,7 @@ fn draw_gate_drawer_header(
     let led_pos = Pos2::new(badge_rect.left() + 9.0, badge_rect.center().y);
     ui.painter().circle_filled(led_pos, 3.0, state_col);
     ui.painter().text(
-        Pos2::new(badge_rect.center().x + 5.0, badge_rect.center().y),
+        Pos2::new(badge_rect.center().x + 6.0, badge_rect.center().y),
         Align2::CENTER_CENTER,
         badge_text,
         font_mono(11.0),
@@ -2849,8 +2849,7 @@ fn draw_gate_threshold_knob(
         .clamp(52.0, 92.0)
         .min((slot_rect.height() - 46.0).max(40.0));
     let r = dial_d * 0.5;
-    let center = Pos2::new(slot_rect.center().x, slot_rect.center().y + 1.0);
-    let dial_rect = Rect::from_center_size(center, Vec2::splat(dial_d));
+    let center = Pos2::new(slot_rect.center().x, slot_rect.center().y);
 
     let resp = ui.interact(
         slot_rect,
@@ -2898,20 +2897,27 @@ fn draw_gate_threshold_knob(
     };
     let painter = ui.painter();
 
-    let label_y = (dial_rect.top() - label_px * 0.95).max(slot_rect.top() + label_px * 0.65);
-    painter.text(
-        Pos2::new(center.x, label_y),
-        Align2::CENTER_CENTER,
-        "THRESHOLD",
-        font_ui(label_px),
-        SILKSCREEN_IVORY.to_color32(),
-    );
-
     let start_rad = (-135.0 - 90.0_f32).to_radians();
     let sweep_rad = 270.0_f32.to_radians();
 
     // Outer concentric live post-SC-HPF key-level ring (-90..0 dB)
     let key_ring_r = r + 7.5;
+    // Clears key-level ring (r+9.25), focus ring (r+11.2), and threshold marker tip (r+11.3).
+    let outer_visual_r = key_ring_r + 3.8;
+    let label_gap = 3.5_f32;
+    let label_galley = painter.layout_no_wrap(
+        "THRESHOLD".to_owned(),
+        font_ui(label_px),
+        SILKSCREEN_IVORY.to_color32(),
+    );
+    let label_half_h = label_galley.size().y * 0.5;
+    let label_y = (center.y - outer_visual_r - label_gap - label_half_h)
+        .max(slot_rect.top() + label_half_h + 1.0);
+    painter.galley(
+        Pos2::new(center.x - label_galley.size().x * 0.5, label_y - label_half_h),
+        label_galley,
+        SILKSCREEN_IVORY.to_color32(),
+    );
     paint_arc(
         painter,
         center,
@@ -3024,12 +3030,17 @@ fn draw_gate_threshold_knob(
         .get_extended_param(id)
         .unwrap_or_else(|| param.descriptor().default);
     let val_str = format_gate_param_value(id, plain);
-    let val_y = (dial_rect.bottom() + val_px * 0.95).min(slot_rect.bottom() - val_px * 0.65);
-    painter.text(
-        Pos2::new(center.x, val_y),
-        Align2::CENTER_CENTER,
+    let val_galley = painter.layout_no_wrap(
         val_str,
         font_mono(val_px),
+        SILKSCREEN_BRASS.to_color32(),
+    );
+    let val_half_h = val_galley.size().y * 0.5;
+    let val_y = (center.y + outer_visual_r + label_gap + val_half_h)
+        .min(slot_rect.bottom() - val_half_h - 1.0);
+    painter.galley(
+        Pos2::new(center.x - val_galley.size().x * 0.5, val_y - val_half_h),
+        val_galley,
         SILKSCREEN_BRASS.to_color32(),
     );
 
@@ -3216,7 +3227,6 @@ fn draw_gate_secondary_knob(
 
     let center = Pos2::new(slot_rect.center().x, slot_rect.center().y);
     let r = dial_diameter * 0.5;
-    let dial_rect = Rect::from_center_size(center, Vec2::splat(dial_diameter));
 
     let resp = ui.interact(
         slot_rect,
@@ -3259,18 +3269,25 @@ fn draw_gate_secondary_knob(
     let norm = model.gate_normalized_value(param);
     let painter = ui.painter();
 
-    let label_y = (dial_rect.top() - label_px * 0.72).max(slot_rect.top() + label_px * 0.60);
-    painter.text(
-        Pos2::new(center.x, label_y),
-        Align2::CENTER_CENTER,
-        spec.label,
-        font_ui(label_px),
-        SILKSCREEN_MUTED.to_color32(),
-    );
-
     let start_rad = (-135.0 - 90.0_f32).to_radians();
     let sweep_rad = 270.0_f32.to_radians();
     let arc_r = r + 2.8;
+    // Clears arc outer edge (arc_r + 1.1) and focus ring outer edge (arc_r + 2.5 + 0.7).
+    let outer_visual_r = arc_r + 3.2;
+    let label_gap = 2.5_f32;
+    let label_galley = painter.layout_no_wrap(
+        spec.label.to_owned(),
+        font_ui(label_px),
+        SILKSCREEN_MUTED.to_color32(),
+    );
+    let label_half_h = label_galley.size().y * 0.5;
+    let label_y = (center.y - outer_visual_r - label_gap - label_half_h)
+        .max(slot_rect.top() + label_half_h + 1.0);
+    painter.galley(
+        Pos2::new(center.x - label_galley.size().x * 0.5, label_y - label_half_h),
+        label_galley,
+        SILKSCREEN_MUTED.to_color32(),
+    );
     paint_arc(
         painter,
         center,
@@ -3339,12 +3356,17 @@ fn draw_gate_secondary_knob(
         .get_extended_param(id)
         .unwrap_or_else(|| param.descriptor().default);
     let val_str = format_gate_param_value(id, plain);
-    let val_y = (dial_rect.bottom() + val_px * 0.78).min(slot_rect.bottom() - val_px * 0.60);
-    painter.text(
-        Pos2::new(center.x, val_y),
-        Align2::CENTER_CENTER,
+    let val_galley = painter.layout_no_wrap(
         val_str,
         font_mono(val_px),
+        SILKSCREEN_BRASS.to_color32(),
+    );
+    let val_half_h = val_galley.size().y * 0.5;
+    let val_y = (center.y + outer_visual_r + label_gap + val_half_h)
+        .min(slot_rect.bottom() - val_half_h - 1.0);
+    painter.galley(
+        Pos2::new(center.x - val_galley.size().x * 0.5, val_y - val_half_h),
+        val_galley,
         SILKSCREEN_BRASS.to_color32(),
     );
 

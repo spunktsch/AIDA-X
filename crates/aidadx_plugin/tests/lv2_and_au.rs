@@ -2724,5 +2724,227 @@ fn auv2_gate_pdc_latency_property_and_class_info_persistence() {
     }
 }
 
+#[test]
+fn auv2_latency_notifications_on_sr_and_stream_format_changes() {
+    use crate::{AuAddPropListenerFn, AuGetPropFn, AuInitFn, AuSetParamFn, AuSetPropFn};
+    use aidadx_plugin::au::{
+        create_au_instance, AudioComponentDescription, AudioStreamBasicDescription, AudioUnit,
+        AU_COMPONENT_MANUFACTURER, AU_COMPONENT_SUBTYPE, AU_COMPONENT_TYPE,
+        K_AUDIO_UNIT_ADD_PROPERTY_LISTENER_SELECT, K_AUDIO_UNIT_GET_PROPERTY_SELECT,
+        K_AUDIO_UNIT_INITIALIZE_SELECT, K_AUDIO_UNIT_PROPERTY_LATENCY,
+        K_AUDIO_UNIT_PROPERTY_SAMPLE_RATE, K_AUDIO_UNIT_PROPERTY_STREAM_FORMAT,
+        K_AUDIO_UNIT_SCOPE_GLOBAL, K_AUDIO_UNIT_SCOPE_INPUT, K_AUDIO_UNIT_SCOPE_OUTPUT,
+        K_AUDIO_UNIT_SET_PARAMETER_SELECT, K_AUDIO_UNIT_SET_PROPERTY_SELECT,
+        K_AUDIO_UNIT_UNINITIALIZE_SELECT, NO_ERR,
+    };
+    use std::sync::atomic::{AtomicU32, Ordering};
 
+    unsafe extern "C" fn on_latency_changed_ud(
+        user_data: *mut c_void,
+        _unit: AudioUnit,
+        prop: u32,
+        _scope: u32,
+        _elem: u32,
+    ) {
+        if prop == K_AUDIO_UNIT_PROPERTY_LATENCY && !user_data.is_null() {
+            (*user_data.cast::<AtomicU32>()).fetch_add(1, Ordering::Relaxed);
+        }
+    }
 
+    unsafe {
+        let notifs = AtomicU32::new(0);
+        let desc = AudioComponentDescription {
+            component_type: AU_COMPONENT_TYPE,
+            component_sub_type: AU_COMPONENT_SUBTYPE,
+            component_manufacturer: AU_COMPONENT_MANUFACTURER,
+            component_flags: 0,
+            component_flags_mask: 0,
+        };
+        let iface_ptr = create_au_instance(&desc);
+        assert!(!iface_ptr.is_null());
+        let self_ptr = iface_ptr.cast::<c_void>();
+        assert_eq!(((*iface_ptr).open)(self_ptr, self_ptr), NO_ERR);
+
+        let lookup = (*iface_ptr).lookup;
+        let init_fn: AuInitFn = mem::transmute(lookup(K_AUDIO_UNIT_INITIALIZE_SELECT));
+        let uninit_fn: AuInitFn = mem::transmute(lookup(K_AUDIO_UNIT_UNINITIALIZE_SELECT));
+        let get_prop: AuGetPropFn = mem::transmute(lookup(K_AUDIO_UNIT_GET_PROPERTY_SELECT));
+        let set_prop: AuSetPropFn = mem::transmute(lookup(K_AUDIO_UNIT_SET_PROPERTY_SELECT));
+        let set_param: AuSetParamFn = mem::transmute(lookup(K_AUDIO_UNIT_SET_PARAMETER_SELECT));
+        let add_listener: AuAddPropListenerFn =
+            mem::transmute(lookup(K_AUDIO_UNIT_ADD_PROPERTY_LISTENER_SELECT));
+
+        let read_latency = || -> f64 {
+            let mut val: f64 = -1.0;
+            let mut sz = mem::size_of::<f64>() as u32;
+            assert_eq!(
+                get_prop(
+                    self_ptr,
+                    K_AUDIO_UNIT_PROPERTY_LATENCY,
+                    K_AUDIO_UNIT_SCOPE_GLOBAL,
+                    0,
+                    (&mut val as *mut f64).cast(),
+                    &mut sz,
+                ),
+                NO_ERR
+            );
+            val
+        };
+        let set_sr = |scope: u32, sr: f64| {
+            assert_eq!(
+                set_prop(
+                    self_ptr,
+                    K_AUDIO_UNIT_PROPERTY_SAMPLE_RATE,
+                    scope,
+                    0,
+                    (&sr as *const f64).cast(),
+                    mem::size_of::<f64>() as u32,
+                ),
+                NO_ERR
+            );
+        };
+        let set_asbd = |scope: u32, sr: f64| {
+            let fmt = AudioStreamBasicDescription::canonical_float32(sr, 2);
+            assert_eq!(
+                set_prop(
+                    self_ptr,
+                    K_AUDIO_UNIT_PROPERTY_STREAM_FORMAT,
+                    scope,
+                    0,
+                    (&fmt as *const AudioStreamBasicDescription).cast(),
+                    mem::size_of::<AudioStreamBasicDescription>() as u32,
+                ),
+                NO_ERR
+            );
+        };
+
+        assert_eq!(
+            add_listener(
+                self_ptr,
+                K_AUDIO_UNIT_PROPERTY_LATENCY,
+                on_latency_changed_ud,
+                (&notifs as *const AtomicU32).cast_mut().cast(),
+            ),
+            NO_ERR
+        );
+
+        // Configure 48 kHz stereo, initialize, enable Gate lookahead + unbypass.
+        set_asbd(K_AUDIO_UNIT_SCOPE_INPUT, 48_000.0);
+        set_asbd(K_AUDIO_UNIT_SCOPE_OUTPUT, 48_000.0);
+        assert_eq!(init_fn(self_ptr), NO_ERR);
+        assert_eq!(
+            set_param(self_ptr, 34, K_AUDIO_UNIT_SCOPE_GLOBAL, 0, 1.0, 0),
+            NO_ERR
+        );
+        assert_eq!(
+            set_param(self_ptr, 24, K_AUDIO_UNIT_SCOPE_GLOBAL, 0, 0.0, 0),
+            NO_ERR
+        );
+        assert!((read_latency() - 72.0 / 48_000.0).abs() < 1e-12);
+        assert_eq!(notifs.load(Ordering::Relaxed), 1);
+
+        // Uninitialize and test mismatch Order B (in=44.1k, out=48k via SAMPLE_RATE).
+        assert_eq!(uninit_fn(self_ptr), NO_ERR);
+        set_sr(K_AUDIO_UNIT_SCOPE_INPUT, 44_100.0);
+        assert!(
+            (read_latency() - 72.0 / 48_000.0).abs() < 1e-12,
+            "transient SR mismatch (in=44.1k, out=48k) must keep engine rate 48k, got {}",
+            read_latency()
+        );
+        assert_eq!(notifs.load(Ordering::Relaxed), 1);
+
+        // Complete 48k -> 44.1k via OUTPUT SAMPLE_RATE -> notifies immediately.
+        set_sr(K_AUDIO_UNIT_SCOPE_OUTPUT, 44_100.0);
+        assert!((read_latency() - 66.0 / 44_100.0).abs() < 1e-12);
+        assert_eq!(notifs.load(Ordering::Relaxed), 2);
+
+        // initialize() at matched 44.1k must not emit a duplicate notification.
+        assert_eq!(init_fn(self_ptr), NO_ERR);
+        assert_eq!(notifs.load(Ordering::Relaxed), 2);
+
+        // Uninitialize and test mismatch Order A (in=44.1k, out=96k via STREAM_FORMAT).
+        assert_eq!(uninit_fn(self_ptr), NO_ERR);
+        set_asbd(K_AUDIO_UNIT_SCOPE_OUTPUT, 96_000.0);
+        assert!(
+            (read_latency() - 66.0 / 44_100.0).abs() < 1e-12,
+            "transient SR mismatch (in=44.1k, out=96k) must keep engine rate 44.1k, got {}",
+            read_latency()
+        );
+        assert_eq!(notifs.load(Ordering::Relaxed), 2);
+
+        // Complete 44.1k -> 96k via INPUT STREAM_FORMAT -> notifies immediately.
+        set_asbd(K_AUDIO_UNIT_SCOPE_INPUT, 96_000.0);
+        assert!((read_latency() - 144.0 / 96_000.0).abs() < 1e-12);
+        assert_eq!(notifs.load(Ordering::Relaxed), 3);
+
+        // initialize() at matched 96k must not emit a duplicate notification.
+        assert_eq!(init_fn(self_ptr), NO_ERR);
+        assert_eq!(notifs.load(Ordering::Relaxed), 3);
+
+        assert_eq!(uninit_fn(self_ptr), NO_ERR);
+        assert_eq!(((*iface_ptr).close)(self_ptr), NO_ERR);
+    }
+}
+
+#[test]
+fn auv2_enum_value_strings_cover_all_enum_parameters() {
+    use aidadx_plugin::au::{au_enum_value_strings, extended_descriptor, AU_PARAMETER_IDS};
+
+    assert_eq!(au_enum_value_strings(4), Some(&["POST", "PRE"][..]));
+    assert_eq!(au_enum_value_strings(10), Some(&["PEAK", "BANDPASS"][..]));
+    assert_eq!(au_enum_value_strings(32), Some(&["PRE", "POST", "DUAL"][..]));
+    assert_eq!(
+        au_enum_value_strings(33),
+        Some(&["MANUAL", "ADAPTIVE"][..])
+    );
+    assert_eq!(au_enum_value_strings(38), Some(&["Needle", "Strobe"][..]));
+    assert_eq!(au_enum_value_strings(39), Some(&["Sharp", "Flat"][..]));
+    assert_eq!(
+        au_enum_value_strings(57),
+        Some(
+            &[
+                "Concert Hall",
+                "Plate",
+                "Room",
+                "Chamber",
+                "Ambience",
+                "Dirty Hall",
+                "Nonlin",
+                "Cathedral",
+            ][..]
+        )
+    );
+    assert_eq!(
+        au_enum_value_strings(58),
+        Some(&["1970s", "1980s", "NOW"][..])
+    );
+
+    for &id in &AU_PARAMETER_IDS {
+        if id == 4 || id == 10 {
+            assert_eq!(au_enum_value_strings(id).map(|s| s.len()), Some(2));
+        } else if let Some(desc) = extended_descriptor(id) {
+            if desc.is_enum {
+                let expected_len = (desc.max - desc.min).round() as usize + 1;
+                let labels = au_enum_value_strings(id)
+                    .unwrap_or_else(|| panic!("missing AU enum value strings for id={id}"));
+                assert_eq!(labels.len(), expected_len, "label count mismatch for id={id}");
+            } else {
+                assert_eq!(
+                    au_enum_value_strings(id),
+                    None,
+                    "unexpected enum strings for non-enum id={id}"
+                );
+            }
+        } else {
+            assert_eq!(
+                au_enum_value_strings(id),
+                None,
+                "unexpected enum strings for legacy non-enum id={id}"
+            );
+        }
+    }
+
+    for id in [23u32, 40, 55, 76, 999, u32::MAX] {
+        assert_eq!(au_enum_value_strings(id), None);
+    }
+}

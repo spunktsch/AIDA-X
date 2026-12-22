@@ -356,6 +356,7 @@ impl<F: HostFormat> Plugin for AidaX<F> {
     fn reset(&mut self) {
         self.engine.reset();
         self.outputs.reset_meters.store(true, Ordering::Relaxed);
+        self.outputs.gate().reset();
     }
 
     fn process(

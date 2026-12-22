@@ -383,7 +383,7 @@ impl GateMode {
 
     /// Converts a plain float parameter value using the canonical `> 0.5` threshold.
     #[inline]
-    pub const fn from_value(value: f32) -> Self {
+    pub fn from_value(value: f32) -> Self {
         if value > 0.5 {
             Self::Adaptive
         } else {
@@ -448,7 +448,7 @@ impl GateParams {
     /// Returns the default gate parameter snapshot derived from [`GATE_PARAMETERS`].
     pub const fn new() -> Self {
         Self {
-            bypass: GATE_PARAMETERS[0].default > 0.5,
+            bypass: true,
             threshold_db: GATE_PARAMETERS[1].default,
             hysteresis_db: GATE_PARAMETERS[2].default,
             attack_ms: GATE_PARAMETERS[3].default,
@@ -458,7 +458,7 @@ impl GateParams {
             sc_hpf_hz: GATE_PARAMETERS[7].default,
             position: GatePosition::Dual,
             mode: GateMode::Adaptive,
-            lookahead: GATE_PARAMETERS[10].default > 0.5,
+            lookahead: false,
         }
     }
 
@@ -633,6 +633,9 @@ impl fmt::Debug for AtomicGateTelemetry {
 
 const DENORMAL_F32: f32 = 1e-12;
 const DENORMAL_F64: f64 = 1e-12;
+const MIN_SAMPLE_RATE: f64 = 1.0;
+const MAX_SAMPLE_RATE: f64 = 384_000.0;
+const SC_HPF_MIN_FC_HZ: f64 = 10.0;
 const SC_HPF_BYPASS_HZ: f64 = 22.0;
 const SC_LPF_FREQ_HZ: f64 = 6_000.0;
 const SC_LPF_MIN_SR: f64 = 12_500.0;
@@ -738,7 +741,17 @@ impl BiquadF64 {
     }
 
     fn set_highpass(&mut self, fc_hz: f64, q: f64, sr: f64) {
-        let fc = fc_hz.clamp(10.0, 0.45 * sr);
+        let max_fc = 0.45 * sr;
+        if !sr.is_finite()
+            || !fc_hz.is_finite()
+            || !q.is_finite()
+            || q <= 0.0
+            || max_fc < SC_HPF_MIN_FC_HZ
+        {
+            *self = Self::identity();
+            return;
+        }
+        let fc = fc_hz.clamp(SC_HPF_MIN_FC_HZ, max_fc);
         let k = (PI * fc / sr).tan();
         let k2 = k * k;
         let norm = 1.0 / (1.0 + k / q + k2);
@@ -850,8 +863,9 @@ pub struct NoiseGate {
     thresh_smoother: ExpSmoother,
     range_smoother: ExpSmoother,
 
-    // Attack coefficient & FSM state
+    // Attack/release coefficients & FSM state
     attack_alpha: f64,
+    release_alpha: f64,
     fsm_state: FsmState,
     gain_lin: f64,
     gain_db: f64,
@@ -867,9 +881,10 @@ pub struct NoiseGate {
     // Lookahead circular ring buffer (pre-allocated in `prepare()`)
     lookahead_buf: Vec<f32>,
     lookahead_write: usize,
-    prev_delay: usize,
+    lookahead_delay_max: usize,
     target_delay: usize,
-    delay_xfade: f64, // 0.0 = prev_delay, 1.0 = target_delay
+    cur_delay: f64,
+    delay_slew_step: f64,
 
     has_processed_audio: bool,
     last_telemetry: GateTelemetrySnapshot,
@@ -895,6 +910,7 @@ impl NoiseGate {
             thresh_smoother: ExpSmoother::new(defaults.threshold_db as f64),
             range_smoother: ExpSmoother::new(defaults.range_db as f64),
             attack_alpha: 1.0,
+            release_alpha: 1.0,
             fsm_state: FsmState::Closed,
             gain_lin: db_to_lin(defaults.range_db as f64),
             gain_db: defaults.range_db as f64,
@@ -906,9 +922,10 @@ impl NoiseGate {
             w_pre: defaults.position.pre_weight(),
             lookahead_buf: Vec::new(),
             lookahead_write: 0,
-            prev_delay: 0,
+            lookahead_delay_max: 0,
             target_delay: 0,
-            delay_xfade: 1.0,
+            cur_delay: 0.0,
+            delay_slew_step: 0.0,
             has_processed_audio: false,
             last_telemetry: GateTelemetrySnapshot::default(),
         };
@@ -920,7 +937,7 @@ impl NoiseGate {
     /// `sample_rate`. Call off the real-time audio thread.
     pub fn prepare(&mut self, sample_rate: f64, _max_block_size: usize) {
         let sr = if sample_rate.is_finite() && sample_rate > 0.0 {
-            sample_rate
+            sample_rate.clamp(MIN_SAMPLE_RATE, MAX_SAMPLE_RATE)
         } else {
             48_000.0
         };
@@ -931,6 +948,8 @@ impl NoiseGate {
         self.lookahead_buf.resize(cap, 0.0);
         self.lookahead_buf.fill(0.0);
         self.lookahead_write = 0;
+        self.lookahead_delay_max =
+            ((GATE_LOOKAHEAD_SECONDS * sr).round() as usize).min(cap.saturating_sub(1));
 
         self.sc_lpf_enabled = sr > SC_LPF_MIN_SR;
         self.sc_lpf_alpha = if self.sc_lpf_enabled {
@@ -947,6 +966,9 @@ impl NoiseGate {
         self.update_attack_alpha();
 
         self.xfade_step = 1.0 / (XFADE_SECONDS * sr).max(1.0);
+        // Cap slew rate at 0.5 samples/sample so forward slew from a freshly cleared
+        // buffer never reads unwritten zero-filled slots behind write index 0.
+        self.delay_slew_step = (self.lookahead_delay_max as f64 * self.xfade_step).min(0.5);
 
         self.reset();
     }
@@ -971,6 +993,7 @@ impl NoiseGate {
         self.hold_remaining = 0;
         self.open_duration_ms = 0.0;
         self.release_scale_latched = 1.0;
+        self.update_release_alpha();
 
         self.bypass_mix = if self.params.bypass { 1.0 } else { 0.0 };
         self.w_pre = self.params.position.pre_weight();
@@ -978,9 +1001,8 @@ impl NoiseGate {
         self.lookahead_buf.fill(0.0);
         self.lookahead_write = 0;
         let delay = self.compute_target_delay();
-        self.prev_delay = delay;
         self.target_delay = delay;
-        self.delay_xfade = 1.0;
+        self.cur_delay = delay as f64;
 
         self.has_processed_audio = false;
         self.last_telemetry = GateTelemetrySnapshot::default();
@@ -1013,6 +1035,9 @@ impl NoiseGate {
         if params.attack_ms != old.attack_ms {
             self.update_attack_alpha();
         }
+        if params.release_ms != old.release_ms {
+            self.update_release_alpha();
+        }
         if params.sc_hpf_hz != old.sc_hpf_hz {
             let was_enabled = self.sc_hpf_enabled;
             self.update_sc_hpf(!was_enabled);
@@ -1022,17 +1047,16 @@ impl NoiseGate {
         if !self.has_processed_audio {
             self.bypass_mix = if params.bypass { 1.0 } else { 0.0 };
             self.w_pre = params.position.pre_weight();
-            self.prev_delay = new_delay;
             self.target_delay = new_delay;
-            self.delay_xfade = 1.0;
-        } else if new_delay != self.target_delay {
-            self.prev_delay = self.target_delay;
+            self.cur_delay = new_delay as f64;
+        } else {
             self.target_delay = new_delay;
-            self.delay_xfade = 0.0;
         }
 
-        // If transitioning from idle bypass to active, start cleanly from Closed/floor.
-        if old.bypass && !params.bypass && self.bypass_mix >= 1.0 {
+        // Only reset detector/buffer when transitioning from fully settled idle bypass.
+        // Note: check `old.bypass`, `bypass_mix`, and `cur_delay` (NOT `is_idle()`,
+        // because `self.params` already holds the new `bypass = false` value).
+        if old.bypass && !params.bypass && self.bypass_mix >= 1.0 && self.cur_delay <= 0.0 {
             self.sc_hpf.reset();
             self.sc_lpf_z = 0.0;
             self.env = 0.0;
@@ -1043,14 +1067,10 @@ impl NoiseGate {
             self.hold_remaining = 0;
             self.open_duration_ms = 0.0;
             self.release_scale_latched = 1.0;
+            self.update_release_alpha();
             self.lookahead_buf.fill(0.0);
             self.lookahead_write = 0;
-            if self.has_processed_audio {
-                // Smoothly blend from live undelayed input into the new lookahead delay.
-                self.prev_delay = 0;
-                self.target_delay = new_delay;
-                self.delay_xfade = if new_delay == 0 { 1.0 } else { 0.0 };
-            }
+            self.cur_delay = 0.0;
         }
     }
 
@@ -1060,11 +1080,11 @@ impl NoiseGate {
         &self.params
     }
 
-    /// Returns `true` when bypassed and the `5 ms` crossfade has fully settled.
+    /// Returns `true` when bypassed and the `5 ms` crossfade & delay slew have fully settled.
     /// When idle, callers should skip gate processing for bit-exact legacy parity.
     #[inline]
     pub fn is_idle(&self) -> bool {
-        self.params.bypass && self.bypass_mix >= 1.0
+        self.params.bypass && self.bypass_mix >= 1.0 && self.cur_delay <= 0.0
     }
 
     /// Returns the current lookahead latency in samples (`round(0.0015 * sr)` when
@@ -1131,9 +1151,11 @@ impl NoiseGate {
         let sample_ms = self.sample_ms;
         let hyst_db = self.params.hysteresis_db as f64;
         let hold_samples = ((self.params.hold_ms as f64) * 0.001 * sr).round() as usize;
-        let release_ms = self.params.release_ms as f64;
         let mode = self.params.mode;
         let xfade_step = self.xfade_step;
+        let delay_target_f64 = self.target_delay as f64;
+        let delay_slew_step = self.delay_slew_step;
+        let max_delay = self.lookahead_delay_max;
 
         let mut last_gr_db = 0.0_f32;
         let mut last_key_db = KEY_FLOOR_DB as f32;
@@ -1195,7 +1217,7 @@ impl NoiseGate {
                     if key_db < thresh_db - hyst_db {
                         if hold_samples == 0 {
                             self.enter_release(mode);
-                            self.step_release(range_db, floor_lin, release_ms);
+                            self.step_release(range_db, floor_lin);
                         } else {
                             self.hold_remaining = hold_samples - 1;
                             self.fsm_state = FsmState::Hold;
@@ -1210,7 +1232,7 @@ impl NoiseGate {
                         self.fsm_state = FsmState::Open;
                     } else if self.hold_remaining == 0 {
                         self.enter_release(mode);
-                        self.step_release(range_db, floor_lin, release_ms);
+                        self.step_release(range_db, floor_lin);
                     } else {
                         self.hold_remaining -= 1;
                     }
@@ -1221,42 +1243,54 @@ impl NoiseGate {
                         self.fsm_state = FsmState::Attack;
                         self.step_attack();
                     } else {
-                        self.step_release(range_db, floor_lin, release_ms);
+                        self.step_release(range_db, floor_lin);
                     }
                 }
             }
 
-            // 5. Lookahead ring buffer (delays audio path only, never key detector).
+            // 5. Lookahead ring buffer with continuous fractional-delay slew
+            // (delays audio path only, never key detector).
             let write = self.lookahead_write;
             self.lookahead_buf[write] = x_raw;
-            let delayed = if self.delay_xfade >= 1.0 {
-                let d = self.target_delay;
-                if d == 0 {
-                    x_raw
-                } else {
-                    let read = (write + cap - d) % cap;
-                    self.lookahead_buf[read]
-                }
+            let delayed = if self.cur_delay <= 0.0 || max_delay == 0 {
+                x_raw
+            } else if self.cur_delay >= max_delay as f64 {
+                let read = (write + cap - max_delay) % cap;
+                self.lookahead_buf[read]
             } else {
-                let read_prev = (write + cap - self.prev_delay) % cap;
-                let read_next = (write + cap - self.target_delay) % cap;
-                let s_prev = self.lookahead_buf[read_prev];
-                let s_next = self.lookahead_buf[read_next];
-                let t = self.delay_xfade as f32;
-                let blended = s_prev + (s_next - s_prev) * t;
-                self.delay_xfade = (self.delay_xfade + xfade_step).min(1.0);
-                if self.delay_xfade >= 1.0 {
-                    self.prev_delay = self.target_delay;
-                }
-                blended
+                let d0 = self.cur_delay.floor() as usize;
+                let d1 = d0 + 1;
+                let frac = (self.cur_delay - d0 as f64) as f32;
+                let r0 = (write + cap - d0) % cap;
+                let r1 = (write + cap - d1) % cap;
+                let s0 = self.lookahead_buf[r0];
+                let s1 = self.lookahead_buf[r1];
+                s0 + (s1 - s0) * frac
             };
+            if self.cur_delay < delay_target_f64 {
+                self.cur_delay = (self.cur_delay + delay_slew_step).min(delay_target_f64);
+                if delay_target_f64 - self.cur_delay <= 1e-9 {
+                    self.cur_delay = delay_target_f64;
+                }
+            } else if self.cur_delay > delay_target_f64 {
+                self.cur_delay = (self.cur_delay - delay_slew_step).max(delay_target_f64);
+                if self.cur_delay - delay_target_f64 <= 1e-9 {
+                    self.cur_delay = delay_target_f64;
+                }
+            }
             self.lookahead_write = if write + 1 >= cap { 0 } else { write + 1 };
 
             // 6. Bypass 5 ms linear crossfade.
             if self.bypass_mix < bypass_target {
                 self.bypass_mix = (self.bypass_mix + xfade_step).min(bypass_target);
+                if bypass_target - self.bypass_mix <= 1e-9 {
+                    self.bypass_mix = bypass_target;
+                }
             } else if self.bypass_mix > bypass_target {
                 self.bypass_mix = (self.bypass_mix - xfade_step).max(bypass_target);
+                if self.bypass_mix - bypass_target <= 1e-9 {
+                    self.bypass_mix = bypass_target;
+                }
             }
             let g_raw = self.gain_lin.clamp(0.0, 1.0);
             let g_eff = (g_raw * (1.0 - self.bypass_mix) + self.bypass_mix).clamp(0.0, 1.0);
@@ -1295,8 +1329,8 @@ impl NoiseGate {
             }
         }
 
-        // If a bypass fade-out just settled on this block, reset cleanly into idle.
-        if self.params.bypass && self.bypass_mix >= 1.0 {
+        // If a bypass fade-out & delay slew just settled on this block, reset cleanly into idle.
+        if self.params.bypass && self.bypass_mix >= 1.0 && self.cur_delay <= 0.0 {
             self.sc_hpf.reset();
             self.sc_lpf_z = 0.0;
             self.env = 0.0;
@@ -1307,11 +1341,11 @@ impl NoiseGate {
             self.hold_remaining = 0;
             self.open_duration_ms = 0.0;
             self.release_scale_latched = 1.0;
+            self.update_release_alpha();
             self.lookahead_buf.fill(0.0);
             self.lookahead_write = 0;
-            self.prev_delay = 0;
             self.target_delay = 0;
-            self.delay_xfade = 1.0;
+            self.cur_delay = 0.0;
             self.last_telemetry = GateTelemetrySnapshot::default();
             telemetry.reset();
         } else {
@@ -1350,14 +1384,13 @@ impl NoiseGate {
             GateMode::Adaptive => adaptive_release_scale(self.open_duration_ms),
             GateMode::Manual => 1.0,
         };
+        self.update_release_alpha();
         self.fsm_state = FsmState::Release;
     }
 
     #[inline(always)]
-    fn step_release(&mut self, range_db: f64, floor_lin: f64, release_ms: f64) {
-        let rel_eff_s = (release_ms * self.release_scale_latched * 0.001).max(1e-4);
-        let alpha_rel = 1.0 - (-RELEASE_LN_FACTOR / (rel_eff_s * self.sample_rate)).exp();
-        self.gain_db += (range_db - self.gain_db) * alpha_rel;
+    fn step_release(&mut self, range_db: f64, floor_lin: f64) {
+        self.gain_db += (range_db - self.gain_db) * self.release_alpha;
         self.gain_lin = db_to_lin(self.gain_db);
         if range_db >= -0.1 || self.gain_db <= range_db + 0.1 || self.gain_lin <= floor_lin + 1e-4 {
             self.gain_db = range_db;
@@ -1369,7 +1402,7 @@ impl NoiseGate {
 
     fn update_sc_hpf(&mut self, reset_state: bool) {
         let fc = self.params.sc_hpf_hz as f64;
-        self.sc_hpf_enabled = fc >= SC_HPF_BYPASS_HZ;
+        self.sc_hpf_enabled = fc >= SC_HPF_BYPASS_HZ && 0.45 * self.sample_rate >= SC_HPF_MIN_FC_HZ;
         if self.sc_hpf_enabled {
             self.sc_hpf
                 .set_highpass(fc, FRAC_1_SQRT_2, self.sample_rate);
@@ -1387,10 +1420,16 @@ impl NoiseGate {
         self.attack_alpha = 1.0 - (-ATTACK_LN_FACTOR / denom).exp();
     }
 
+    #[inline]
+    fn update_release_alpha(&mut self) {
+        let rel_eff_s =
+            (self.params.release_ms as f64 * self.release_scale_latched * 0.001).max(1e-4);
+        self.release_alpha = 1.0 - (-RELEASE_LN_FACTOR / (rel_eff_s * self.sample_rate)).exp();
+    }
+
     fn compute_target_delay(&self) -> usize {
         if !self.params.bypass && self.params.lookahead {
-            let max_idx = self.lookahead_buf.len().saturating_sub(1);
-            ((GATE_LOOKAHEAD_SECONDS * self.sample_rate).round() as usize).min(max_idx)
+            self.lookahead_delay_max
         } else {
             0
         }
@@ -1930,5 +1969,306 @@ mod tests {
         assert!(tel.gain_reduction_db().is_finite());
         assert!(tel.key_level_db().is_finite());
         assert_eq!(tel.state(), GateState::Closed);
+    }
+
+    #[test]
+    fn sample_rate_edge_bounds_do_not_panic_or_oom() {
+        let mut hpf = BiquadF64::identity();
+        hpf.set_highpass(400.0, FRAC_1_SQRT_2, 20.0);
+        assert_eq!(hpf.b0, 1.0);
+        assert_eq!(hpf.b1, 0.0);
+        assert_eq!(hpf.b2, 0.0);
+        assert_eq!(hpf.a1, 0.0);
+        assert_eq!(hpf.a2, 0.0);
+
+        let tel = AtomicGateTelemetry::new();
+        let params = GateParams {
+            bypass: false,
+            sc_hpf_hz: 400.0,
+            lookahead: true,
+            ..GateParams::default()
+        };
+        let input = vec![0.25_f32; 64];
+        let mut out = vec![0.0_f32; 64];
+        let mut post = vec![0.0_f32; 64];
+
+        for sr in [
+            1e-6,
+            1.0,
+            10.0,
+            20.0,
+            22.0,
+            22.22,
+            22.23,
+            23.0,
+            100.0,
+            400.0,
+            384_000.0,
+            1_000_000_000.0,
+        ] {
+            let mut gate = NoiseGate::new(sr);
+            gate.set_params(&params);
+            gate.prepare(sr, 64);
+            gate.process_pre(&input, &mut out, &mut post, &tel);
+            gate.apply_post(&mut out, &post);
+            for &s in &out {
+                assert!(s.is_finite(), "non-finite output at sr={sr}");
+            }
+            if (sr - 23.0).abs() < 1e-9 {
+                assert_eq!(gate.latency_samples(), 0);
+            }
+            if sr > MAX_SAMPLE_RATE {
+                assert!(
+                    gate.lookahead_buf.len() <= 769,
+                    "lookahead buffer exceeded 384 kHz cap at sr={sr}: {}",
+                    gate.lookahead_buf.len()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn rapid_lookahead_and_bypass_toggles_are_click_free() {
+        const SR: f64 = 48_000.0;
+        let amp = db_to_amp(-10.0); // ~0.3162, natural 1 kHz max|d1| = 0.0414
+        let input = sine_block(1000.0, amp, SR, 0, 1024);
+        let tel = AtomicGateTelemetry::new();
+
+        for mode in ["lookahead", "bypass_with_lh"] {
+            let mut gate = NoiseGate::new(SR);
+            let mut params = GateParams {
+                bypass: false,
+                threshold_db: -90.0,
+                range_db: 0.0,
+                lookahead: true,
+                position: GatePosition::Pre,
+                ..GateParams::default()
+            };
+            gate.set_params(&params);
+            gate.prepare(SR, 1);
+
+            let mut out = Vec::with_capacity(500);
+            let mut post = [0.0_f32; 1];
+            let mut y = [0.0_f32; 1];
+            for i in 0..500 {
+                if i % 7 == 0 {
+                    if mode == "lookahead" {
+                        params.lookahead = !params.lookahead;
+                    } else {
+                        params.bypass = !params.bypass;
+                    }
+                    gate.set_params(&params);
+                }
+                gate.process_pre(&input[i..i + 1], &mut y, &mut post, &tel);
+                assert!(y[0].is_finite(), "non-finite output in mode={mode} i={i}");
+                out.push(y[0]);
+            }
+            let max_d1 = out
+                .windows(2)
+                .map(|w| (w[1] - w[0]).abs())
+                .fold(0.0_f32, f32::max);
+            let max_d2 = out
+                .windows(3)
+                .map(|w| (w[2] - 2.0 * w[1] + w[0]).abs())
+                .fold(0.0_f32, f32::max);
+            println!("rapid_toggle mode={mode}: max|d1|={max_d1:.5} max|d2|={max_d2:.5}");
+            assert!(
+                max_d1 < 0.07,
+                "mode={mode}: max|d1|={max_d1:.5} exceeded 0.07 (old buggy was ~0.6141)"
+            );
+            // A 1-sample direction reversal shifts delay rate from +0.30 to -0.30 spl/spl
+            // (delta = 0.60), so max|d2| <= 0.60 * 0.0414 + 0.0054 = 0.0302 (vs old 0.6246).
+            assert!(
+                max_d2 < 0.031,
+                "mode={mode}: max|d2|={max_d2:.5} exceeded 0.031 (old buggy was ~0.6246)"
+            );
+        }
+
+        // Single bypass ON with lookahead ON: click-free slew -> idle after 240 samples -> bit parity.
+        let mut gate = NoiseGate::new(SR);
+        let p_on = GateParams {
+            bypass: false,
+            threshold_db: -90.0,
+            range_db: 0.0,
+            lookahead: true,
+            position: GatePosition::Pre,
+            ..GateParams::default()
+        };
+        gate.set_params(&p_on);
+        gate.prepare(SR, 64);
+        let mut out_buf = vec![0.0_f32; 64];
+        let mut post_buf = vec![0.0_f32; 64];
+        for b in 0..4 {
+            gate.process_pre(
+                &input[b * 64..(b + 1) * 64],
+                &mut out_buf,
+                &mut post_buf,
+                &tel,
+            );
+        }
+        let prev_sample = out_buf[63];
+
+        let mut p_byp = p_on;
+        p_byp.bypass = true;
+        gate.set_params(&p_byp);
+        let mut byp_out = vec![0.0_f32; 240];
+        let mut byp_post = vec![0.0_f32; 240];
+        gate.process_pre(&input[256..496], &mut byp_out, &mut byp_post, &tel);
+        let mut max_d1 = (byp_out[0] - prev_sample).abs();
+        for w in byp_out.windows(2) {
+            max_d1 = max_d1.max((w[1] - w[0]).abs());
+        }
+        assert!(max_d1 < 0.07, "single bypass ON max|d1|={max_d1:.5}");
+        println!(
+            "single_bypass_on_lh: max|d1|={max_d1:.5} is_idle={}",
+            gate.is_idle()
+        );
+        assert!(
+            gate.is_idle(),
+            "expected gate idle after 240 samples (5 ms)"
+        );
+
+        let mut parity_out = vec![0.0_f32; 64];
+        let mut parity_post = vec![0.0_f32; 64];
+        gate.process_pre(&input[496..560], &mut parity_out, &mut parity_post, &tel);
+        for i in 0..64 {
+            assert_eq!(parity_out[i].to_bits(), input[496 + i].to_bits());
+            assert_eq!(parity_post[i].to_bits(), 1.0_f32.to_bits());
+        }
+    }
+
+    #[test]
+    fn unbypass_with_lookahead_has_no_warmup_jump_or_dip() {
+        const SR: f64 = 48_000.0;
+        let amp = db_to_amp(-10.0);
+        let nominal_rms = amp * std::f32::consts::FRAC_1_SQRT_2;
+        let tel = AtomicGateTelemetry::new();
+
+        let mut gate = NoiseGate::new(SR);
+        let mut params = GateParams {
+            bypass: true,
+            threshold_db: -90.0,
+            range_db: 0.0,
+            lookahead: true,
+            position: GatePosition::Pre,
+            ..GateParams::default()
+        };
+        gate.set_params(&params);
+        gate.prepare(SR, 64);
+
+        // Run bypassed audio first so `has_processed_audio` is true and gate is settled idle.
+        let pre_sig = sine_block(1000.0, amp, SR, 0, 256);
+        let mut tmp_out = vec![0.0_f32; 256];
+        let mut tmp_post = vec![0.0_f32; 256];
+        gate.process_pre(&pre_sig, &mut tmp_out, &mut tmp_post, &tel);
+        assert!(gate.is_idle());
+
+        // Un-bypass with LOOKAHEAD = ON.
+        params.bypass = false;
+        gate.set_params(&params);
+        let sig = sine_block(1000.0, amp, SR, 256, 512);
+        let mut out = vec![0.0_f32; 512];
+        let mut post = vec![0.0_f32; 512];
+        gate.process_pre(&sig, &mut out, &mut post, &tel);
+
+        let max_d1 = out
+            .windows(2)
+            .map(|w| (w[1] - w[0]).abs())
+            .fold(0.0_f32, f32::max);
+        let max_d2 = out
+            .windows(3)
+            .map(|w| (w[2] - 2.0 * w[1] + w[0]).abs())
+            .fold(0.0_f32, f32::max);
+        let mut min_rms_db = 0.0_f32;
+        for chunk in out.chunks_exact(64) {
+            let db = 20.0 * (rms(chunk) / nominal_rms).max(1e-6).log10();
+            min_rms_db = min_rms_db.min(db);
+        }
+        println!("unbypass_lh: max|d1|={max_d1:.5} max|d2|={max_d2:.5} min_rms_db={min_rms_db:.3}");
+        assert!(
+            max_d1 < 0.06,
+            "un-bypass lookahead max|d1|={max_d1:.5} >= 0.06 (old jump at n=72 was ~0.0962)"
+        );
+        assert!(
+            max_d2 < 0.02,
+            "un-bypass lookahead max|d2|={max_d2:.5} >= 0.02 (old jump at n=72 was ~0.0855)"
+        );
+        assert!(
+            min_rms_db > -1.0,
+            "un-bypass lookahead block RMS dipped to {min_rms_db:.2} dB (old buggy was ~-8.2 dB)"
+        );
+    }
+
+    #[test]
+    fn cached_release_alpha_updates_mid_release() {
+        const SR: f64 = 48_000.0;
+        const BLOCK: usize = 64;
+        let mut gate = NoiseGate::new(SR);
+        let mut params = GateParams {
+            bypass: false,
+            threshold_db: -40.0,
+            hysteresis_db: 2.0,
+            attack_ms: 0.5,
+            hold_ms: 0.0,
+            release_ms: 1000.0,
+            range_db: -80.0,
+            sc_hpf_hz: 20.0,
+            position: GatePosition::Pre,
+            mode: GateMode::Manual,
+            lookahead: false,
+        };
+        gate.set_params(&params);
+        gate.prepare(SR, BLOCK);
+        let tel = AtomicGateTelemetry::new();
+        let mut out = vec![0.0_f32; BLOCK];
+        let mut post = vec![0.0_f32; BLOCK];
+
+        // Open gate cleanly.
+        for b in 0..16 {
+            let inp = sine_block(440.0, 0.5, SR, b * BLOCK, BLOCK);
+            gate.process_pre(&inp, &mut out, &mut post, &tel);
+        }
+        assert_eq!(tel.state(), GateState::Open);
+
+        // Feed silence until we enter Release with slow 1000 ms release.
+        let silence = vec![0.0_f32; BLOCK];
+        let mut entered_release = false;
+        for _ in 0..100 {
+            gate.process_pre(&silence, &mut out, &mut post, &tel);
+            if gate.fsm_state == FsmState::Release {
+                entered_release = true;
+                break;
+            }
+        }
+        assert!(entered_release, "gate did not enter Release");
+        let slow_alpha = gate.release_alpha;
+        assert!(
+            tel.gain_reduction_db() > -40.0,
+            "1000 ms release decayed too quickly: {} dB",
+            tel.gain_reduction_db()
+        );
+
+        // Change release_ms to 10 ms mid-release and confirm alpha updates and gate closes fast.
+        params.release_ms = 10.0;
+        gate.set_params(&params);
+        assert!(
+            gate.release_alpha > slow_alpha * 10.0,
+            "cached release_alpha did not update on mid-release set_params"
+        );
+
+        let mut close_samples = 0usize;
+        while close_samples < (0.020 * SR) as usize {
+            gate.process_pre(&silence, &mut out, &mut post, &tel);
+            close_samples += BLOCK;
+            if tel.state() == GateState::Closed {
+                break;
+            }
+        }
+        assert_eq!(
+            tel.state(),
+            GateState::Closed,
+            "gate failed to close within 20 ms after mid-release change to 10 ms (GR={} dB)",
+            tel.gain_reduction_db()
+        );
     }
 }

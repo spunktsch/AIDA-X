@@ -2,9 +2,10 @@
 //! generator (`TICKET-009`).
 //!
 //! Reproduces the C++/DPF Audio Unit v2 identity (`type = 'aufx'`, `subtype = 'aida'`,
-//! `manufacturer = 'Aida'`, `factoryFunction = "PluginAUFactory"`), exposes all 24 parameters
-//! (`0..=20` automatable inputs with parameter `17` mapped to `"Bypass"`, plus `21..=23`
-//! `MeterReadOnly` outputs), supports `{1, 1}` mono and `{2, 2}` stereo non-interleaved 32-bit
+//! `manufacturer = 'Aida'`, `factoryFunction = "PluginAUFactory"`), exposes all 60 parameters
+//! (legacy `0..=20` automatable inputs with parameter `17` mapped to `"Bypass"`, `21..=23`
+//! `MeterReadOnly` outputs, plus extended `24..=34` Gate, `35..=39` Tuner, and `56..=75` Reverb),
+//! supports `{1, 1}` mono and `{2, 2}` stereo non-interleaved 32-bit
 //! float streams, implements 100% DPF-compatible `ClassInfo` (`CFDictionary`) state save/restore
 //! for seamless Logic Pro / GarageBand session migration, and embeds the Comp 3 Metal `wgpu` +
 //! `egui` editor on macOS via `kAudioUnitProperty_CocoaUI` (`CocoaAUView_aufx_aida_Aida`).
@@ -87,6 +88,35 @@ pub fn extended_descriptor(id: u32) -> Option<&'static ExtendedParamDescriptor> 
         Some(&REVERB_PARAMETERS[(id - REVERB_BYPASS_ID) as usize])
     } else {
         None
+    }
+}
+
+/// Returns the canonical AUv2 popup/value strings for an indexed enum parameter ID,
+/// or `None` for non-enum, boolean, continuous, read-only, or gap IDs.
+///
+/// Shared by `PARAMETER_INFO` (`VALUES_HAVE_STRINGS`), `get_property_info`, and
+/// `get_property(K_AUDIO_UNIT_PROPERTY_PARAMETER_VALUE_STRINGS)` so they cannot drift.
+#[inline]
+pub fn au_enum_value_strings(elem: u32) -> Option<&'static [&'static str]> {
+    match elem {
+        4 => Some(&["POST", "PRE"]),
+        10 => Some(&["PEAK", "BANDPASS"]),
+        32 => Some(&["PRE", "POST", "DUAL"]),
+        33 => Some(&["MANUAL", "ADAPTIVE"]),
+        38 => Some(&["Needle", "Strobe"]),
+        39 => Some(&["Sharp", "Flat"]),
+        57 => Some(&[
+            "Concert Hall",
+            "Plate",
+            "Room",
+            "Chamber",
+            "Ambience",
+            "Dirty Hall",
+            "Nonlin",
+            "Cathedral",
+        ]),
+        58 => Some(&["1970s", "1980s", "NOW"]),
+        _ => None,
     }
 }
 
@@ -913,12 +943,12 @@ impl AuPluginCore {
             };
             guard.params = snap.params;
         }
-        let prev_latency = self.engine.latency_samples();
+        let prev_latency = self.latency_snapshot();
         self.engine.set_params(&self.params_rt);
-        let new_latency = self.engine.latency_samples();
         self.engine.reset();
         self.outputs.reset_meters.store(true, Ordering::Relaxed);
         self.outputs.set_reverb_tail_level(0.0);
+        self.outputs.gate().reset();
         self.outputs.tuner().clear();
         if let Ok(mut poller) = self.bridge.tuner_poller.lock() {
             poller.consumer.discard_all();
@@ -940,13 +970,7 @@ impl AuPluginCore {
             K_AUDIO_UNIT_SCOPE_GLOBAL,
             0,
         );
-        if prev_latency != new_latency {
-            self.notify_property_listeners(
-                K_AUDIO_UNIT_PROPERTY_LATENCY,
-                K_AUDIO_UNIT_SCOPE_GLOBAL,
-                0,
-            );
-        }
+        self.notify_latency_if_changed(prev_latency);
         self.notify_property_listeners(
             K_AUDIO_UNIT_PROPERTY_PRESENT_PRESET,
             K_AUDIO_UNIT_SCOPE_GLOBAL,
@@ -957,6 +981,36 @@ impl AuPluginCore {
     fn sync_params_from_bridge(&mut self) {
         if let Ok(guard) = self.bridge.state.trylock_or_skip() {
             self.params_rt = guard.params;
+        }
+    }
+
+    /// Current lookahead PDC latency in seconds using the rate `self.engine` is prepared at.
+    #[inline]
+    fn latency_seconds(&self) -> f64 {
+        let sr = self.engine.sample_rate();
+        if sr.is_finite() && sr > 0.0 {
+            self.engine.latency_samples() as f64 / sr
+        } else {
+            0.0
+        }
+    }
+
+    /// Captures `(latency_samples, latency_seconds)` before a parameter or sample-rate update.
+    #[inline]
+    fn latency_snapshot(&self) -> (usize, f64) {
+        (self.engine.latency_samples(), self.latency_seconds())
+    }
+
+    /// Notifies `K_AUDIO_UNIT_PROPERTY_LATENCY` listeners if sample count or seconds changed.
+    #[inline]
+    fn notify_latency_if_changed(&self, prev: (usize, f64)) {
+        let next = self.latency_snapshot();
+        if prev.0 != next.0 || (prev.1 - next.1).abs() > f64::EPSILON {
+            self.notify_property_listeners(
+                K_AUDIO_UNIT_PROPERTY_LATENCY,
+                K_AUDIO_UNIT_SCOPE_GLOBAL,
+                0,
+            );
         }
     }
 
@@ -997,10 +1051,9 @@ impl AuPluginCore {
 
         let cap = self.max_frames_per_slice as usize;
         self.resize_scratch(cap);
-        let prev_latency = self.engine.latency_samples();
+        let prev_latency = self.latency_snapshot();
         self.engine
             .prepare(self.in_sample_rate, cap, &self.params_rt);
-        let new_latency = self.engine.latency_samples();
         self.engine.reset();
         self.telemetry
             .sample_rate_hz
@@ -1010,13 +1063,7 @@ impl AuPluginCore {
             .store(self.max_frames_per_slice, Ordering::Relaxed);
         self.queue_persisted_files();
         self.initialized = true;
-        if prev_latency != new_latency {
-            self.notify_property_listeners(
-                K_AUDIO_UNIT_PROPERTY_LATENCY,
-                K_AUDIO_UNIT_SCOPE_GLOBAL,
-                0,
-            );
-        }
+        self.notify_latency_if_changed(prev_latency);
         NO_ERR
     }
 
@@ -1039,6 +1086,7 @@ impl AuPluginCore {
         self.engine.reset();
         self.outputs.reset_meters.store(true, Ordering::Relaxed);
         self.outputs.set_reverb_tail_level(0.0);
+        self.outputs.gate().reset();
         self.outputs.tuner().clear();
         self.last_render_error = NO_ERR;
         NO_ERR
@@ -1132,23 +1180,16 @@ impl AuPluginCore {
             .params_rt
             .get_extended_param(param)
             .unwrap_or(desc.default);
-        let prev_latency = self.engine.latency_samples();
+        let prev_latency = self.latency_snapshot();
         let _ = self.params_rt.set_extended_param(param, clamped);
         self.engine.set_params(&self.params_rt);
-        let new_latency = self.engine.latency_samples();
         if let Ok(mut guard) = self.bridge.state.lock() {
             let _ = guard.params.set_extended_param(param, clamped);
         }
         if (prev - clamped).abs() > f32::EPSILON {
             self.notify_property_listeners(PROP_DPF_PARAM, K_AUDIO_UNIT_SCOPE_GLOBAL, param);
         }
-        if prev_latency != new_latency {
-            self.notify_property_listeners(
-                K_AUDIO_UNIT_PROPERTY_LATENCY,
-                K_AUDIO_UNIT_SCOPE_GLOBAL,
-                0,
-            );
-        }
+        self.notify_latency_if_changed(prev_latency);
         NO_ERR
     }
 
@@ -1214,7 +1255,7 @@ impl AuPluginCore {
                     return Err(K_AUDIO_UNIT_ERR_INVALID_SCOPE);
                 }
                 #[cfg(target_os = "macos")]
-                if matches!(elem, 4 | 10 | 38 | 39 | 57 | 58) {
+                if au_enum_value_strings(elem).is_some() {
                     return Ok((mem::size_of::<*const c_void>() as u32, false));
                 }
                 let _ = elem;
@@ -1496,7 +1537,7 @@ impl AuPluginCore {
                         } else if desc.integer {
                             info.unit = K_AUDIO_UNIT_PARAMETER_UNIT_INDEXED;
                             #[cfg(target_os = "macos")]
-                            if elem == 4 || elem == 10 {
+                            if au_enum_value_strings(elem).is_some() {
                                 info.flags |= K_AUDIO_UNIT_PARAMETER_FLAG_VALUES_HAVE_STRINGS;
                             }
                         } else if desc.unit == "dB" {
@@ -1537,7 +1578,7 @@ impl AuPluginCore {
                     } else if desc.is_enum {
                         info.unit = K_AUDIO_UNIT_PARAMETER_UNIT_INDEXED;
                         #[cfg(target_os = "macos")]
-                        {
+                        if au_enum_value_strings(elem).is_some() {
                             info.flags |= K_AUDIO_UNIT_PARAMETER_FLAG_VALUES_HAVE_STRINGS;
                         }
                     } else if desc.unit == "dB" {
@@ -1566,25 +1607,8 @@ impl AuPluginCore {
             }
             #[cfg(target_os = "macos")]
             K_AUDIO_UNIT_PROPERTY_PARAMETER_VALUE_STRINGS => {
-                let labels: &[&str] = match elem {
-                    4 => &["POST", "PRE"],
-                    10 => &["PEAK", "BANDPASS"],
-                    32 => &["PRE", "POST", "DUAL"],
-                    33 => &["MANUAL", "ADAPTIVE"],
-                    38 => &["Needle", "Strobe"],
-                    39 => &["Sharp", "Flat"],
-                    57 => &[
-                        "Concert Hall",
-                        "Plate",
-                        "Room",
-                        "Chamber",
-                        "Ambience",
-                        "Dirty Hall",
-                        "Nonlin",
-                        "Cathedral",
-                    ],
-                    58 => &["1970s", "1980s", "NOW"],
-                    _ => return K_AUDIO_UNIT_ERR_INVALID_PROPERTY,
+                let Some(labels) = au_enum_value_strings(elem) else {
+                    return K_AUDIO_UNIT_ERR_INVALID_PROPERTY;
                 };
                 let arr = macos_cf::cf_string_array(labels);
                 if arr.is_null() {
@@ -1716,13 +1740,7 @@ impl AuPluginCore {
                 NO_ERR
             }
             K_AUDIO_UNIT_PROPERTY_LATENCY => {
-                let latency_secs = if self.out_sample_rate.is_finite() && self.out_sample_rate > 0.0
-                {
-                    self.engine.latency_samples() as f64 / self.out_sample_rate
-                } else {
-                    0.0
-                };
-                ptr::write_unaligned(out_data.cast::<f64>(), latency_secs);
+                ptr::write_unaligned(out_data.cast::<f64>(), self.latency_seconds());
                 NO_ERR
             }
             K_AUDIO_UNIT_PROPERTY_TAIL_TIME => {
@@ -1954,12 +1972,14 @@ impl AuPluginCore {
                     self.out_sample_rate = sr;
                 }
                 if (self.in_sample_rate - self.out_sample_rate).abs() <= 1e-3 {
+                    let prev_latency = self.latency_snapshot();
                     self.engine
                         .prepare(sr, self.max_frames_per_slice as usize, &self.params_rt);
                     self.telemetry
                         .sample_rate_hz
                         .store(sr.round() as u32, Ordering::Relaxed);
                     self.queue_persisted_files();
+                    self.notify_latency_if_changed(prev_latency);
                 }
                 self.notify_property_listeners(prop, scope, elem);
                 NO_ERR
@@ -1989,6 +2009,7 @@ impl AuPluginCore {
                     self.out_sample_rate = fmt.sample_rate;
                 }
                 if (self.in_sample_rate - self.out_sample_rate).abs() <= 1e-3 {
+                    let prev_latency = self.latency_snapshot();
                     self.engine.prepare(
                         fmt.sample_rate,
                         self.max_frames_per_slice as usize,
@@ -1998,6 +2019,7 @@ impl AuPluginCore {
                         .sample_rate_hz
                         .store(fmt.sample_rate.round() as u32, Ordering::Relaxed);
                     self.queue_persisted_files();
+                    self.notify_latency_if_changed(prev_latency);
                 }
                 self.notify_property_listeners(K_AUDIO_UNIT_PROPERTY_SAMPLE_RATE, scope, elem);
                 self.notify_property_listeners(prop, scope, elem);

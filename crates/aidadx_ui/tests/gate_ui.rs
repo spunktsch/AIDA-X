@@ -665,4 +665,335 @@ mod headless_gate_egui_tests {
             }
         }
     }
+
+    fn collect_text_bounds(output: &FullOutput) -> Vec<(String, Rect, Rect)> {
+        let mut out = Vec::new();
+        for clipped in &output.shapes {
+            if let egui::Shape::Text(text) = &clipped.shape {
+                let ink = text.visual_bounding_rect();
+                let galley = text.galley.rect.translate(text.pos.to_vec2());
+                out.push((text.galley.text().to_owned(), ink, galley));
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn headless_gate_drawer_labels_and_badge_have_clearance_at_960_and_1280() {
+        use aidadx_ui::theme::{
+            BAR_BORDER, GATE_KEY_RING, GATE_LED_OFF, GATE_THRESH_MARKER, METER_WELL, PILL_SURFACE,
+            SLOT_RECESS,
+        };
+
+        let outputs = Arc::new(EngineOutputs::new());
+        let mut model = UiModel::new(Arc::clone(&outputs));
+        model.gate_bay_open = true;
+        model.params.gate.threshold_db = -45.0;
+        let mut app = AidaUiApp::new();
+        let mut sink = RecordingGateSink::default();
+        let ctx = Context::default();
+        app.ensure_initialized(&ctx).expect("init fonts & plates");
+
+        for size in [
+            (960.0, 540.0),
+            (1120.0, 630.0),
+            (1280.0, 720.0),
+            (1920.0, 1080.0),
+        ] {
+            // Warmup frame so egui settles Area sizing at this viewport.
+            model.params.gate.bypass = false;
+            outputs.gate().store(-10.0, -20.0, GateState::Open);
+            let _ = run_frame_sized(&ctx, &mut app, &mut model, &mut sink, size, vec![]);
+
+            // 1. Active -45 dB worst-case frame (marker tick points straight up at -90 deg).
+            let out = run_frame_sized(&ctx, &mut app, &mut model, &mut sink, size, vec![]);
+            let texts = collect_text_bounds(&out);
+            let label = format!("{size:?}");
+
+            let (_, thresh_ink, thresh_galley) = texts
+                .iter()
+                .rev()
+                .find(|(t, _, _)| t == "THRESHOLD")
+                .unwrap_or_else(|| panic!("missing THRESHOLD at {label}"));
+            let (_, val_ink, val_galley) = texts
+                .iter()
+                .rev()
+                .find(|(t, _, _)| t == "-45.0 dB")
+                .unwrap_or_else(|| panic!("missing -45.0 dB at {label}"));
+
+            let key_ring_rect = out
+                .shapes
+                .iter()
+                .filter_map(|c| match &c.shape {
+                    egui::Shape::Path(p)
+                        if (p.stroke.width - 3.5).abs() < 0.05
+                            && p.stroke.color
+                                == egui::epaint::ColorMode::Solid(GATE_KEY_RING.to_color32()) =>
+                    {
+                        Some(c.shape.visual_bounding_rect())
+                    }
+                    _ => None,
+                })
+                .next()
+                .unwrap_or_else(|| panic!("missing active GATE_KEY_RING arc at {label}"));
+            let well_ring_rect = out
+                .shapes
+                .iter()
+                .filter_map(|c| match &c.shape {
+                    egui::Shape::Path(p)
+                        if (p.stroke.width - 3.5).abs() < 0.05
+                            && p.stroke.color
+                                == egui::epaint::ColorMode::Solid(METER_WELL.to_color32()) =>
+                    {
+                        Some(c.shape.visual_bounding_rect())
+                    }
+                    _ => None,
+                })
+                .next()
+                .unwrap_or_else(|| panic!("missing METER_WELL key ring track at {label}"));
+            let marker_rect = out
+                .shapes
+                .iter()
+                .filter_map(|c| match &c.shape {
+                    egui::Shape::LineSegment { points, stroke }
+                        if (stroke.width - 2.4).abs() < 0.05
+                            && stroke.color
+                                == egui::epaint::ColorMode::Solid(
+                                    GATE_THRESH_MARKER.to_color32(),
+                                ) =>
+                    {
+                        Some(Rect::from_two_pos(points[0], points[1]).expand(stroke.width * 0.5))
+                    }
+                    _ => None,
+                })
+                .next()
+                .unwrap_or_else(|| panic!("missing GATE_THRESH_MARKER tick at {label}"));
+
+            println!(
+                "clearance {label}: thresh_vs_ring={:.2}/{:.2} thresh_vs_marker={:.2}/{:.2}",
+                key_ring_rect.top() - thresh_galley.bottom(),
+                key_ring_rect.top() - thresh_ink.bottom(),
+                marker_rect.top() - thresh_galley.bottom(),
+                marker_rect.top() - thresh_ink.bottom(),
+            );
+            assert!(
+                key_ring_rect.top() - thresh_ink.bottom() >= 2.0
+                    && key_ring_rect.top() - thresh_galley.bottom() >= 2.0,
+                "THRESHOLD overlaps active key ring at {label}: ring_top={} ink_bot={} galley_bot={}",
+                key_ring_rect.top(),
+                thresh_ink.bottom(),
+                thresh_galley.bottom()
+            );
+            assert!(
+                well_ring_rect.top() - thresh_galley.bottom() >= 2.0,
+                "THRESHOLD overlaps key ring track at {label}: well_top={} galley_bot={}",
+                well_ring_rect.top(),
+                thresh_galley.bottom()
+            );
+            assert!(
+                marker_rect.top() - thresh_ink.bottom() >= 2.0
+                    && marker_rect.top() - thresh_galley.bottom() >= 2.0,
+                "THRESHOLD overlaps -45 dB marker tick at {label}: marker_top={} ink_bot={} galley_bot={}",
+                marker_rect.top(),
+                thresh_ink.bottom(),
+                thresh_galley.bottom()
+            );
+
+            // Largest PILL_SURFACE circle is the THRESHOLD dial body (radius = r - 1.5).
+            let circles: Vec<&egui::epaint::CircleShape> = out
+                .shapes
+                .iter()
+                .filter_map(|c| match &c.shape {
+                    egui::Shape::Circle(circle)
+                        if circle.fill == PILL_SURFACE.to_color32() && circle.radius > 10.0 =>
+                    {
+                        Some(circle)
+                    }
+                    _ => None,
+                })
+                .collect();
+            let thresh_dial = circles
+                .iter()
+                .max_by(|a, b| a.radius.partial_cmp(&b.radius).unwrap())
+                .unwrap_or_else(|| panic!("missing THRESHOLD dial body at {label}"));
+            let thresh_focus_bottom =
+                thresh_dial.center.y + (thresh_dial.radius + 1.5) + 7.5 + 3.0 + 0.7;
+            println!(
+                "clearance {label}: val_vs_focus={:.2}/{:.2}",
+                val_galley.top() - thresh_focus_bottom,
+                val_ink.top() - thresh_focus_bottom,
+            );
+            assert!(
+                val_galley.top() - thresh_focus_bottom >= 2.0
+                    && val_ink.top() - thresh_focus_bottom >= 2.0,
+                "THRESHOLD readout overlaps focus ring at {label}: val_galley_top={} focus_bot={thresh_focus_bottom}",
+                val_galley.top()
+            );
+
+            let primary_rect = out
+                .shapes
+                .iter()
+                .filter_map(|c| match &c.shape {
+                    egui::Shape::Rect(r)
+                        if r.fill == SLOT_RECESS.to_color32()
+                            && r.rect.contains(thresh_galley.center())
+                            && r.rect.height() > 50.0 =>
+                    {
+                        Some(r.rect)
+                    }
+                    _ => None,
+                })
+                .next()
+                .unwrap_or_else(|| panic!("missing primary SLOT_RECESS rect at {label}"));
+            assert!(
+                primary_rect.contains_rect(*thresh_galley)
+                    && primary_rect.contains_rect(*val_galley),
+                "THRESHOLD label/value escapes primary_rect at {label}: primary={primary_rect:?} thresh={thresh_galley:?} val={val_galley:?}"
+            );
+
+            // Secondary knobs: verify label clears both arc track and focus ring outer edge.
+            let mut min_sec_arc_clr = f32::INFINITY;
+            let mut min_sec_focus_clr = f32::INFINITY;
+            for sec_label in ["RELEASE", "HOLD", "FLOOR", "ATTACK", "HYSTERESIS", "SC HPF"] {
+                let (_, s_ink, s_galley) = texts
+                    .iter()
+                    .rev()
+                    .find(|(t, _, _)| t == sec_label)
+                    .unwrap_or_else(|| panic!("missing secondary label '{sec_label}' at {label}"));
+                let arc_rect = out
+                    .shapes
+                    .iter()
+                    .filter_map(|c| match &c.shape {
+                        egui::Shape::Path(p)
+                            if (p.stroke.width - 2.2).abs() < 0.05
+                                && p.stroke.color
+                                    == egui::epaint::ColorMode::Solid(BAR_BORDER.to_color32()) =>
+                        {
+                            let r = c.shape.visual_bounding_rect();
+                            if r.top() >= s_ink.top() {
+                                Some(r)
+                            } else {
+                                None
+                            }
+                        }
+                        _ => None,
+                    })
+                    .min_by(|a, b| {
+                        (a.center().x - s_galley.center().x)
+                            .abs()
+                            .partial_cmp(&(b.center().x - s_galley.center().x).abs())
+                            .unwrap()
+                    })
+                    .unwrap_or_else(|| panic!("missing arc track for '{sec_label}' at {label}"));
+                min_sec_arc_clr = min_sec_arc_clr.min(arc_rect.top() - s_galley.bottom());
+                assert!(
+                    arc_rect.top() - s_ink.bottom() >= 2.0
+                        && arc_rect.top() - s_galley.bottom() >= 2.0,
+                    "'{sec_label}' overlaps arc track at {label}: arc_top={} ink_bot={} galley_bot={}",
+                    arc_rect.top(),
+                    s_ink.bottom(),
+                    s_galley.bottom()
+                );
+
+                let sec_dial = circles
+                    .iter()
+                    .filter(|d| {
+                        d.center.y > s_galley.bottom()
+                            && (d.radius - thresh_dial.radius).abs() > 1.0
+                    })
+                    .min_by(|a, b| {
+                        (a.center.x - s_galley.center().x)
+                            .abs()
+                            .partial_cmp(&(b.center.x - s_galley.center().x).abs())
+                            .unwrap()
+                    })
+                    .unwrap_or_else(|| panic!("missing dial body for '{sec_label}' at {label}"));
+                let sec_focus_top = sec_dial.center.y - (sec_dial.radius + 7.5);
+                min_sec_focus_clr = min_sec_focus_clr.min(sec_focus_top - s_galley.bottom());
+                assert!(
+                    sec_focus_top - s_galley.bottom() >= 2.0,
+                    "'{sec_label}' overlaps focus ring at {label}: focus_top={sec_focus_top} galley_bot={}",
+                    s_galley.bottom()
+                );
+            }
+            println!(
+                "clearance {label}: sec_min_arc={min_sec_arc_clr:.2} sec_min_focus={min_sec_focus_clr:.2}"
+            );
+
+            // 2. Bypassed header badge frame: verify BYPASSED clears LED and right border.
+            model.params.gate.bypass = true;
+            let out_byp = run_frame_sized(&ctx, &mut app, &mut model, &mut sink, size, vec![]);
+            let texts_byp = collect_text_bounds(&out_byp);
+            let (_, byp_ink, byp_galley) = texts_byp
+                .iter()
+                .find(|(t, _, _)| t == "BYPASSED")
+                .unwrap_or_else(|| panic!("missing BYPASSED badge text at {label}"));
+            let badge_rect = out_byp
+                .shapes
+                .iter()
+                .filter_map(|c| match &c.shape {
+                    egui::Shape::Rect(r)
+                        if r.fill == SLOT_RECESS.to_color32()
+                            && r.rect.height() <= 32.0
+                            && r.rect.contains(byp_galley.center()) =>
+                    {
+                        Some(r.rect)
+                    }
+                    _ => None,
+                })
+                .next()
+                .unwrap_or_else(|| panic!("missing BYPASSED badge rect at {label}"));
+            let led_rect = out_byp
+                .shapes
+                .iter()
+                .filter_map(|c| match &c.shape {
+                    egui::Shape::Circle(circle)
+                        if (circle.radius - 3.0).abs() < 0.1
+                            && circle.fill == GATE_LED_OFF.to_color32()
+                            && badge_rect.contains(circle.center) =>
+                    {
+                        Some(c.shape.visual_bounding_rect())
+                    }
+                    _ => None,
+                })
+                .next()
+                .unwrap_or_else(|| panic!("missing BYPASSED LED dot at {label}"));
+            println!(
+                "clearance {label}: badge_w={:.2} led_clr={:.2}/{:.2} right_clr={:.2}/{:.2}",
+                badge_rect.width(),
+                byp_galley.left() - led_rect.right(),
+                byp_ink.left() - led_rect.right(),
+                badge_rect.right() - byp_galley.right(),
+                badge_rect.right() - byp_ink.right(),
+            );
+            assert!(
+                byp_ink.left() - led_rect.right() >= 2.0
+                    && byp_galley.left() - led_rect.right() >= 2.0,
+                "BYPASSED text too close to LED at {label}: led_right={} ink_left={} galley_left={}",
+                led_rect.right(),
+                byp_ink.left(),
+                byp_galley.left()
+            );
+            assert!(
+                badge_rect.right() - byp_ink.right() >= 2.0
+                    && badge_rect.right() - byp_galley.right() >= 2.0
+                    && badge_rect.contains_rect(*byp_galley),
+                "BYPASSED text too close to right border at {label}: badge_right={} ink_right={} galley_right={}",
+                badge_rect.right(),
+                byp_ink.right(),
+                byp_galley.right()
+            );
+            let (_, _, reset_galley) = texts_byp
+                .iter()
+                .rev()
+                .find(|(t, _, _)| t == "RESET")
+                .unwrap_or_else(|| panic!("missing RESET button text at {label}"));
+            assert!(
+                badge_rect.right() < reset_galley.left() - 10.0,
+                "BYPASSED badge collides with RESET at {label}: badge_right={} reset_left={}",
+                badge_rect.right(),
+                reset_galley.left()
+            );
+        }
+    }
 }
