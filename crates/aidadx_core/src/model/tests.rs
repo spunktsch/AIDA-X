@@ -381,6 +381,87 @@ fn create_rejects_unsupported_models() {
     assert!(try_create(&gru_with_state.to_string()).is_ok());
 }
 
+#[test]
+fn level_calibration_dbu_math_and_precedence() {
+    // Legacy model without dBu fields: bit-identical raw gains.
+    let legacy = model_json(
+        LayerType::Gru,
+        12,
+        1,
+        json!({ "in_gain": 3.0, "out_gain": -2.0 }),
+        1,
+    );
+    let cfg = parse_model(&legacy.to_string()).unwrap();
+    assert_eq!(cfg.input_level_dbu, None);
+    assert_eq!(cfg.output_level_dbu, None);
+    assert_eq!(cfg.effective_in_gain_db(), 3.0);
+    assert_eq!(cfg.effective_out_gain_db(), -2.0);
+
+    // Top-level dBu fields combine additively with in_gain / out_gain vs +12.0 dBu ref.
+    let top_level = model_json(
+        LayerType::Gru,
+        12,
+        1,
+        json!({
+            "in_gain": 2.0,
+            "out_gain": -1.0,
+            "input_level_dbu": 15.0,
+            "output_level_dbu": 18.0
+        }),
+        2,
+    );
+    let cfg = parse_model(&top_level.to_string()).unwrap();
+    assert_eq!(cfg.input_level_dbu, Some(15.0));
+    assert_eq!(cfg.output_level_dbu, Some(18.0));
+    assert!((cfg.effective_in_gain_db() - (-1.0)).abs() < 1e-6); // 2 + (12 - 15) = -1 dB
+    assert!((cfg.effective_out_gain_db() - 5.0).abs() < 1e-6); // -1 + (18 - 12) = +5 dB
+
+    // metadata.* takes precedence over top-level fields (matching upstream v1.2.0).
+    let meta_override = model_json(
+        LayerType::Lstm,
+        12,
+        1,
+        json!({
+            "input_level_dbu": 20.0,
+            "output_level_dbu": 20.0,
+            "metadata": {
+                "input_level_dbu": 10.0,
+                "output_level_dbu": 9.0
+            }
+        }),
+        3,
+    );
+    let cfg = parse_model(&meta_override.to_string()).unwrap();
+    assert_eq!(cfg.input_level_dbu, Some(10.0));
+    assert_eq!(cfg.output_level_dbu, Some(9.0));
+    assert!((cfg.effective_in_gain_db() - 2.0).abs() < 1e-6); // 12 - 10 = +2 dB
+    assert!((cfg.effective_out_gain_db() - (-3.0)).abs() < 1e-6); // 9 - 12 = -3 dB
+
+    // Non-numeric / null metadata falls back cleanly to top-level or None.
+    let bad_meta = model_json(
+        LayerType::Gru,
+        12,
+        1,
+        json!({
+            "input_level_dbu": "invalid",
+            "metadata": { "input_level_dbu": null, "output_level_dbu": "12" }
+        }),
+        4,
+    );
+    let cfg = parse_model(&bad_meta.to_string()).unwrap();
+    assert_eq!(cfg.input_level_dbu, None);
+    assert_eq!(cfg.output_level_dbu, None);
+    assert_eq!(cfg.effective_in_gain_db(), 0.0);
+    assert_eq!(cfg.effective_out_gain_db(), 0.0);
+
+    #[cfg(any(feature = "rtneural", feature = "candle"))]
+    {
+        use crate::model::types::db_to_coef;
+        let dyn_model = DynamicModel::from_json(&top_level.to_string()).unwrap();
+        assert!((dyn_model.input_gain - db_to_coef(-1.0)).abs() < 1e-6);
+        assert!((dyn_model.output_gain - db_to_coef(5.0)).abs() < 1e-6);
+    }
+}
 
 #[cfg(any(feature = "rtneural", feature = "candle"))]
 mod backend;
