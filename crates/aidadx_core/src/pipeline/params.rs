@@ -7,6 +7,9 @@
 
 pub use crate::biquad::ParameterIndex;
 
+use super::reverb::ReverbParams;
+use super::tuner::TunerParams;
+
 /// Total number of DPF parameters (`0..=23`: 21 input parameters + 3 output parameters).
 pub const PARAMETER_COUNT: usize = 24;
 
@@ -721,6 +724,10 @@ pub struct ParamSnapshot {
     pub param1: f32,
     pub param2: f32,
     pub dc_blocker: bool,
+    /// Chromatic Tuner parameters (`35..=39`, default: inactive).
+    pub tuner: TunerParams,
+    /// Algorithmic Stereo Reverb parameters (`56..=75`, default: bypassed).
+    pub reverb: ReverbParams,
 }
 
 impl ParamSnapshot {
@@ -756,6 +763,8 @@ impl ParamSnapshot {
             param1: PARAMETERS[ParameterIndex::PARAM1 as usize].default,
             param2: PARAMETERS[ParameterIndex::PARAM2 as usize].default,
             dc_blocker: PARAMETERS[ParameterIndex::DCBLOCKER as usize].default > 0.5,
+            tuner: TunerParams::new(),
+            reverb: ReverbParams::new(),
         }
     }
 
@@ -870,6 +879,23 @@ impl ParamSnapshot {
             s.set(idx, val);
         }
         s
+    }
+
+    /// Reads an extended (non-legacy-DPF) parameter by canonical ID
+    /// (`35..=39` for Tuner, `56..=75` for Reverb). Returns `None` for legacy
+    /// DPF IDs (`0..=23`) or unknown IDs.
+    #[inline]
+    pub fn get_extended_param(&self, id: u32) -> Option<f32> {
+        self.tuner.get(id).or_else(|| self.reverb.get(id))
+    }
+
+    /// Writes an extended (non-legacy-DPF) parameter by canonical ID
+    /// (`35..=39` for Tuner, `56..=75` for Reverb), clamping to its canonical
+    /// descriptor range and rejecting `NaN`. Returns `true` if `id` matched
+    /// and was updated.
+    #[inline]
+    pub fn set_extended_param(&mut self, id: u32, value: f32) -> bool {
+        self.tuner.set(id, value) || self.reverb.set(id, value)
     }
 }
 
@@ -1354,5 +1380,69 @@ mod tests {
         // Array round-trip.
         let values = s.to_values();
         assert_eq!(ParamSnapshot::from_values(&values), s);
+    }
+
+    #[test]
+    fn extended_params_defaults_round_trip_clamp_and_reject_invalid() {
+        use super::super::reverb::{ReverbColor, ReverbMode, REVERB_PARAMETERS};
+        use super::super::tuner::{TunerAccidentals, TunerDisplayMode, TUNER_PARAMETERS};
+
+        let mut s = ParamSnapshot::default();
+        assert_eq!(s.tuner, TunerParams::default());
+        assert_eq!(s.reverb, ReverbParams::default());
+        assert!(!s.tuner.active);
+        assert!(s.reverb.bypass);
+
+        // Every tuner (35..=39) and reverb (56..=75) parameter reads its descriptor default.
+        for desc in TUNER_PARAMETERS.iter().chain(REVERB_PARAMETERS.iter()) {
+            assert_eq!(
+                s.get_extended_param(desc.id),
+                Some(desc.default),
+                "default mismatch for extended param {}",
+                desc.symbol
+            );
+        }
+
+        // Legacy DPF IDs (0..=23) and unassigned gap IDs return None / false.
+        for id in [0u32, 17, 23, 24, 34, 40, 55, 76, 999] {
+            assert_eq!(s.get_extended_param(id), None);
+            assert!(!s.set_extended_param(id, 1.0));
+        }
+
+        // Tuner round-trip, clamping, and NaN rejection.
+        assert!(s.set_extended_param(35, 1.0));
+        assert!(s.tuner.active);
+        assert!(s.set_extended_param(36, 0.0));
+        assert!(!s.tuner.mute);
+        assert!(s.set_extended_param(37, 432.0));
+        assert_eq!(s.get_extended_param(37), Some(432.0));
+        assert!(s.set_extended_param(37, 999.0));
+        assert_eq!(s.get_extended_param(37), Some(465.0));
+        assert!(s.set_extended_param(37, f32::NEG_INFINITY));
+        assert_eq!(s.get_extended_param(37), Some(415.0));
+        assert!(!s.set_extended_param(37, f32::NAN));
+        assert_eq!(s.get_extended_param(37), Some(415.0));
+        assert!(s.set_extended_param(38, 1.0));
+        assert_eq!(s.tuner.display, TunerDisplayMode::Strobe);
+        assert!(s.set_extended_param(39, 1.0));
+        assert_eq!(s.tuner.accidentals, TunerAccidentals::Flat);
+
+        // Reverb round-trip, clamping, and NaN rejection.
+        assert!(s.set_extended_param(56, 0.0));
+        assert!(!s.reverb.bypass);
+        assert!(s.set_extended_param(57, 7.0));
+        assert_eq!(s.reverb.mode, ReverbMode::Cathedral);
+        assert!(s.set_extended_param(58, 2.0));
+        assert_eq!(s.reverb.color, ReverbColor::Now);
+        assert!(s.set_extended_param(59, 150.0));
+        assert_eq!(s.get_extended_param(59), Some(100.0));
+        assert!(s.set_extended_param(61, f32::INFINITY));
+        assert_eq!(s.get_extended_param(61), Some(70.0));
+        assert!(!s.set_extended_param(61, f32::NAN));
+        assert_eq!(s.get_extended_param(61), Some(70.0));
+        assert!(s.set_extended_param(74, 1.0));
+        assert!(s.reverb.freeze);
+        assert!(s.set_extended_param(75, 0.0));
+        assert!(!s.reverb.trails);
     }
 }

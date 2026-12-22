@@ -8,8 +8,13 @@ use std::f32::consts::PI;
 use std::sync::Arc;
 
 use aidadx_core::pipeline::{
-    EngineOutputs, EqPosition, MeterBallistics, MeterColor, MeterReading, MidType, ModelInputSize,
-    ParamDescriptor, ParamSnapshot, ParameterIndex, STATE_DEFAULT_FILE,
+    EngineOutputs, EqPosition, ExtendedParamDescriptor, MeterBallistics, MeterColor, MeterReading,
+    MidType, ModelInputSize, ParamDescriptor, ParamSnapshot, ParameterIndex, ReverbColor,
+    ReverbMode, ReverbParamId, TunerAccidentals, TunerDisplayMode, TunerParamId,
+    TunerTelemetrySnapshot, REVERB_BYPASS_ID, REVERB_COLOR_ID, REVERB_FREEZE_ID, REVERB_MODE_ID,
+    REVERB_PARAMETERS, REVERB_TRAILS_ID, STATE_DEFAULT_FILE, TUNER_ACCIDENTALS_ID, TUNER_ACTIVE_ID,
+    TUNER_DISPLAY_ID, TUNER_MUTE_ID, TUNER_PARAMETERS, TUNER_REF_A4_DEFAULT, TUNER_REF_A4_ID,
+    TUNER_REF_A4_MAX, TUNER_REF_A4_MIN,
 };
 
 /// Identifies which top-bar file-loader slot triggered a file dialog or preset step.
@@ -145,6 +150,12 @@ pub trait ParamEditSink {
     fn select_buffer_size(&mut self, _buffer_size: u32) {}
     /// Standalone only: re-enumerates host audio input/output devices.
     fn refresh_audio_devices(&mut self) {}
+    /// Begins an automation gesture for an extended parameter (`35..=39` Tuner, `56..=75` Reverb).
+    fn begin_extended_edit(&mut self, _id: u32) {}
+    /// Sets an extended parameter (`35..=39` Tuner, `56..=75` Reverb) to `value` in plain units.
+    fn set_extended_parameter(&mut self, _id: u32, _value: f32) {}
+    /// Ends an automation gesture for an extended parameter (`35..=39` Tuner, `56..=75` Reverb).
+    fn end_extended_edit(&mut self, _id: u32) {}
 }
 
 /// No-op [`ParamEditSink`] useful for read-only rendering passes and headless layout snapshots.
@@ -320,6 +331,91 @@ pub const FINETUNE_TRIMS: [FineTuneTrimSpec; 5] = [
     },
 ];
 
+/// Static layout & parameter binding for one rotary knob inside the Comp 3 `AidaReverbBay` (`TICKET-030`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ReverbKnobSpec {
+    /// Core `aidadx_core::pipeline` Reverb parameter ID.
+    pub param: ReverbParamId,
+    /// Uppercase label displayed above the knob.
+    pub label: &'static str,
+}
+
+/// Hero Left oversized knobs (`MIX`, `PRE-DELAY`, `DECAY`).
+pub const REVERB_HERO_KNOBS: [ReverbKnobSpec; 3] = [
+    ReverbKnobSpec {
+        param: ReverbParamId::Mix,
+        label: "MIX",
+    },
+    ReverbKnobSpec {
+        param: ReverbParamId::PreDelay,
+        label: "PRE-DELAY",
+    },
+    ReverbKnobSpec {
+        param: ReverbParamId::Decay,
+        label: "DECAY",
+    },
+];
+
+/// Right Mini-Section 1 (`DAMPING`): `HIGH FREQ`, `HIGH SHELF`, `BASS FREQ`, `BASS MULT`.
+pub const REVERB_DAMPING_KNOBS: [ReverbKnobSpec; 4] = [
+    ReverbKnobSpec {
+        param: ReverbParamId::DampHf,
+        label: "HIGH FREQ",
+    },
+    ReverbKnobSpec {
+        param: ReverbParamId::DampHs,
+        label: "HIGH SHELF",
+    },
+    ReverbKnobSpec {
+        param: ReverbParamId::DampBf,
+        label: "BASS FREQ",
+    },
+    ReverbKnobSpec {
+        param: ReverbParamId::DampBm,
+        label: "BASS MULT",
+    },
+];
+
+/// Right Mini-Section 2 (`SHAPE & DIFF`): `SIZE`, `ATTACK`, `EARLY`, `LATE`.
+pub const REVERB_SHAPE_KNOBS: [ReverbKnobSpec; 4] = [
+    ReverbKnobSpec {
+        param: ReverbParamId::Size,
+        label: "SIZE",
+    },
+    ReverbKnobSpec {
+        param: ReverbParamId::Attack,
+        label: "ATTACK",
+    },
+    ReverbKnobSpec {
+        param: ReverbParamId::DiffEarly,
+        label: "EARLY",
+    },
+    ReverbKnobSpec {
+        param: ReverbParamId::DiffLate,
+        label: "LATE",
+    },
+];
+
+/// Right Mini-Section 3 (`MOD & EQ`): `MOD RATE`, `MOD DEPTH`, `LOW CUT`, `HIGH CUT`.
+pub const REVERB_MOD_EQ_KNOBS: [ReverbKnobSpec; 4] = [
+    ReverbKnobSpec {
+        param: ReverbParamId::ModRate,
+        label: "MOD RATE",
+    },
+    ReverbKnobSpec {
+        param: ReverbParamId::ModDepth,
+        label: "MOD DEPTH",
+    },
+    ReverbKnobSpec {
+        param: ReverbParamId::LoCut,
+        label: "LOW CUT",
+    },
+    ReverbKnobSpec {
+        param: ReverbParamId::HiCut,
+        label: "HIGH CUT",
+    },
+];
+
 ///Preset entry displayed in the top-bar Neural Model or Cabinet IR selector slot.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FilePresetEntry {
@@ -365,6 +461,14 @@ pub struct UiModel {
     /// Optional standalone desktop audio device, buffer-size, and input-arm state (`TICKET-010`).
     /// `None` in plugin builds; `Some(...)` in the standalone desktop app.
     pub standalone_audio: Option<StandaloneAudioUiState>,
+    /// Latest lock-free Chromatic Tuner telemetry polled from [`EngineOutputs::tuner`] (`TICKET-028`).
+    pub tuner_telemetry: TunerTelemetrySnapshot,
+    /// Current `[0.0..1.0)` strobe display animation phase for `AidaTunerOverlay` (`TICKET-028`).
+    pub tuner_strobe_phase: f32,
+    /// Latest lock-free stereo reverb tail energy level polled from [`EngineOutputs::reverb_tail_level`] (`TICKET-030`).
+    pub reverb_tail_level: f32,
+    /// Whether the Comp 3 Valhalla-style 3-zone `AidaReverbBay` overlay is currently open (`TICKET-030`).
+    pub reverb_bay_open: bool,
 }
 
 impl Default for UiModel {
@@ -405,6 +509,10 @@ impl UiModel {
             model_error: None,
             cabinet_error: None,
             standalone_audio: None,
+            tuner_telemetry: TunerTelemetrySnapshot::unlocked(),
+            tuner_strobe_phase: 0.0,
+            reverb_tail_level: 0.0,
+            reverb_bay_open: false,
         }
     }
 
@@ -479,11 +587,13 @@ impl UiModel {
     }
 
     /// Consumes the latest 60 fps peak amplitudes from [`EngineOutputs::take_meters`]
-    /// through [`MeterBallistics::update`].
+    /// through [`MeterBallistics::update`], and polls lock-free Tuner telemetry and Reverb tail level.
     pub fn poll_engine_outputs(&mut self) {
         let (lin_in, lin_out) = self.outputs.take_meters();
         self.in_meter = self.in_ballistics.update(lin_in);
         self.out_meter = self.out_ballistics.update(lin_out);
+        self.tuner_telemetry = self.outputs.tuner().snapshot();
+        self.reverb_tail_level = self.outputs.reverb_tail_level();
     }
 
     /// Returns the active [`ModelInputSize`] reported by [`EngineOutputs`].
@@ -567,7 +677,8 @@ impl UiModel {
         self.commit_plain_edit(index, index.descriptor().default, sink);
     }
 
-    /// Resets all 21 controllable parameters back to their canonical `PARAMETERS` defaults.
+    /// Resets all 21 core parameters and all 25 extended Tuner/Reverb parameters back to their
+    /// canonical defaults.
     pub fn reset_all_parameters(&mut self, sink: &mut dyn ParamEditSink) {
         self.params = ParamSnapshot::new();
         for &idx in &ParameterIndex::ALL {
@@ -578,6 +689,216 @@ impl UiModel {
                 sink.end_edit(idx);
             }
         }
+        for desc in &TUNER_PARAMETERS {
+            sink.begin_extended_edit(desc.id);
+            sink.set_extended_parameter(desc.id, desc.default);
+            sink.end_extended_edit(desc.id);
+        }
+        for desc in &REVERB_PARAMETERS {
+            sink.begin_extended_edit(desc.id);
+            sink.set_extended_parameter(desc.id, desc.default);
+            sink.end_extended_edit(desc.id);
+        }
+    }
+
+    // ==================== EXTENDED PARAMETERS (TUNER 35..=39, REVERB 56..=75) ====================
+
+    /// Reads the normalized `[0.0..1.0]` position of an extended parameter (`35..=39` or `56..=75`),
+    /// honoring logarithmic skew (`ExtendedParamDescriptor::is_log`).
+    pub fn extended_normalized_value(&self, id: u32) -> f32 {
+        let Some(desc) = extended_param_descriptor(id) else {
+            return 0.0;
+        };
+        let plain = self.params.get_extended_param(id).unwrap_or(desc.default);
+        extended_plain_to_normalized(desc, plain)
+    }
+
+    /// Computes the rotary pointer angle in radians (`-135° .. +135°`) for an extended parameter.
+    pub fn extended_knob_angle_radians(&self, id: u32) -> f32 {
+        let norm = self.extended_normalized_value(id);
+        (-135.0 + norm * 270.0) * (PI / 180.0)
+    }
+
+    /// Sets an extended parameter from a normalized `[0.0..1.0]` gesture value and notifies `sink`
+    /// without wrapping in `begin_extended_edit` / `end_extended_edit` (for continuous drag gestures).
+    pub fn set_extended_normalized(
+        &mut self,
+        id: u32,
+        normalized: f32,
+        sink: &mut dyn ParamEditSink,
+    ) {
+        if !normalized.is_finite() {
+            return;
+        }
+        let Some(desc) = extended_param_descriptor(id) else {
+            return;
+        };
+        let plain = extended_normalized_to_plain(desc, normalized);
+        if self.params.set_extended_param(id, plain) {
+            let clamped = self.params.get_extended_param(id).unwrap_or(plain);
+            sink.set_extended_parameter(id, clamped);
+        }
+    }
+
+    /// Sets an extended parameter in plain units inside a full
+    /// `begin_extended_edit` / `set_extended_parameter` / `end_extended_edit` gesture.
+    pub fn commit_extended_plain_edit(
+        &mut self,
+        id: u32,
+        plain: f32,
+        sink: &mut dyn ParamEditSink,
+    ) {
+        if !plain.is_finite() {
+            return;
+        }
+        if self.params.set_extended_param(id, plain) {
+            let clamped = self.params.get_extended_param(id).unwrap_or(plain);
+            sink.begin_extended_edit(id);
+            sink.set_extended_parameter(id, clamped);
+            sink.end_extended_edit(id);
+        }
+    }
+
+    /// Resets a single extended parameter to its canonical [`ExtendedParamDescriptor::default`].
+    pub fn reset_extended_parameter(&mut self, id: u32, sink: &mut dyn ParamEditSink) {
+        let Some(desc) = extended_param_descriptor(id) else {
+            return;
+        };
+        self.commit_extended_plain_edit(id, desc.default, sink);
+    }
+
+    /// Toggles a boolean extended parameter (`TUNER_ACTIVE`, `TUNER_MUTE`, `REVERB_BYPASS`,
+    /// `REVERB_FREEZE`, `REVERB_TRAILS`) and commits the edit to `sink`.
+    pub fn toggle_extended_boolean(&mut self, id: u32, sink: &mut dyn ParamEditSink) {
+        let Some(desc) = extended_param_descriptor(id) else {
+            return;
+        };
+        if !desc.is_bool {
+            return;
+        }
+        let cur = self.params.get_extended_param(id).unwrap_or(desc.default) > 0.5;
+        let next = if cur { 0.0 } else { 1.0 };
+        self.commit_extended_plain_edit(id, next, sink);
+    }
+
+    /// Formats the current value of an extended parameter (`35..=39`, `56..=75`).
+    pub fn format_extended_readout(&self, id: u32) -> String {
+        let Some(desc) = extended_param_descriptor(id) else {
+            return String::new();
+        };
+        let val = self.params.get_extended_param(id).unwrap_or(desc.default);
+        format_extended_param_value(id, val)
+    }
+
+    /// Toggles `TUNER_ACTIVE` (ID `35`). Opening the tuner closes mutually exclusive overlays.
+    pub fn toggle_tuner_active(&mut self, sink: &mut dyn ParamEditSink) {
+        let next = !self.params.tuner.active;
+        self.set_tuner_active(next, sink);
+    }
+
+    /// Sets `TUNER_ACTIVE` (ID `35`). Opening the tuner closes mutually exclusive overlays.
+    pub fn set_tuner_active(&mut self, active: bool, sink: &mut dyn ParamEditSink) {
+        if active {
+            self.reverb_bay_open = false;
+            if let Some(audio) = &mut self.standalone_audio {
+                audio.settings_open = false;
+            }
+        }
+        self.commit_extended_plain_edit(TUNER_ACTIVE_ID, if active { 1.0 } else { 0.0 }, sink);
+    }
+
+    /// Toggles `TUNER_MUTE` (ID `36`).
+    pub fn toggle_tuner_mute(&mut self, sink: &mut dyn ParamEditSink) {
+        self.toggle_extended_boolean(TUNER_MUTE_ID, sink);
+    }
+
+    /// Steps `TUNER_REF_A4` (ID `37`) by `delta_hz`, snapped to the `0.5 Hz` grid and clamped to `415..=465 Hz`.
+    pub fn step_tuner_ref_a4(&mut self, delta_hz: f32, sink: &mut dyn ParamEditSink) {
+        if !delta_hz.is_finite() {
+            return;
+        }
+        let next = ((self.params.tuner.ref_a4 + delta_hz) * 2.0).round() * 0.5;
+        let clamped = next.clamp(TUNER_REF_A4_MIN, TUNER_REF_A4_MAX);
+        self.commit_extended_plain_edit(TUNER_REF_A4_ID, clamped, sink);
+    }
+
+    /// Resets `TUNER_REF_A4` (ID `37`) to `440.0 Hz`.
+    pub fn reset_tuner_ref_a4(&mut self, sink: &mut dyn ParamEditSink) {
+        self.commit_extended_plain_edit(TUNER_REF_A4_ID, TUNER_REF_A4_DEFAULT, sink);
+    }
+
+    /// Sets `TUNER_DISPLAY` (ID `38`: `Needle` or `Strobe`).
+    pub fn set_tuner_display(&mut self, mode: TunerDisplayMode, sink: &mut dyn ParamEditSink) {
+        self.commit_extended_plain_edit(TUNER_DISPLAY_ID, mode.value(), sink);
+    }
+
+    /// Sets `TUNER_ACCIDENTALS` (ID `39`: `Sharp` or `Flat`).
+    pub fn set_tuner_accidentals(&mut self, acc: TunerAccidentals, sink: &mut dyn ParamEditSink) {
+        self.commit_extended_plain_edit(TUNER_ACCIDENTALS_ID, acc.value(), sink);
+    }
+
+    /// Reads the normalized `[0.0..1.0]` position of a Reverb parameter (honoring log skew).
+    pub fn reverb_normalized_value(&self, param: ReverbParamId) -> f32 {
+        self.extended_normalized_value(param.id())
+    }
+
+    /// Sets a Reverb parameter from a normalized `[0.0..1.0]` drag value (no begin/end wrapper).
+    pub fn set_reverb_normalized(
+        &mut self,
+        param: ReverbParamId,
+        normalized: f32,
+        sink: &mut dyn ParamEditSink,
+    ) {
+        self.set_extended_normalized(param.id(), normalized, sink);
+    }
+
+    /// Commits a Reverb parameter edit in plain units (`begin` / `set` / `end`).
+    pub fn commit_reverb_plain(
+        &mut self,
+        param: ReverbParamId,
+        plain: f32,
+        sink: &mut dyn ParamEditSink,
+    ) {
+        self.commit_extended_plain_edit(param.id(), plain, sink);
+    }
+
+    /// Resets a single Reverb parameter to its default value.
+    pub fn reset_reverb_param(&mut self, param: ReverbParamId, sink: &mut dyn ParamEditSink) {
+        self.reset_extended_parameter(param.id(), sink);
+    }
+
+    /// Resets Reverb sound-shaping parameters (`57..=75`) to defaults while preserving current `REVERB_BYPASS` state.
+    pub fn reset_all_reverb_params(&mut self, sink: &mut dyn ParamEditSink) {
+        for desc in &REVERB_PARAMETERS {
+            if desc.id != REVERB_BYPASS_ID {
+                self.commit_extended_plain_edit(desc.id, desc.default, sink);
+            }
+        }
+    }
+
+    /// Toggles `REVERB_BYPASS` (ID `56`).
+    pub fn toggle_reverb_bypass(&mut self, sink: &mut dyn ParamEditSink) {
+        self.toggle_extended_boolean(REVERB_BYPASS_ID, sink);
+    }
+
+    /// Toggles `REVERB_FREEZE` (ID `74`).
+    pub fn toggle_reverb_freeze(&mut self, sink: &mut dyn ParamEditSink) {
+        self.toggle_extended_boolean(REVERB_FREEZE_ID, sink);
+    }
+
+    /// Toggles `REVERB_TRAILS` (ID `75`).
+    pub fn toggle_reverb_trails(&mut self, sink: &mut dyn ParamEditSink) {
+        self.toggle_extended_boolean(REVERB_TRAILS_ID, sink);
+    }
+
+    /// Sets `REVERB_MODE` (ID `57`).
+    pub fn set_reverb_mode(&mut self, mode: ReverbMode, sink: &mut dyn ParamEditSink) {
+        self.commit_extended_plain_edit(REVERB_MODE_ID, mode.value(), sink);
+    }
+
+    /// Sets `REVERB_COLOR` (ID `58`).
+    pub fn set_reverb_color(&mut self, color: ReverbColor, sink: &mut dyn ParamEditSink) {
+        self.commit_extended_plain_edit(REVERB_COLOR_ID, color.value(), sink);
     }
 
     /// Returns `true` when the bat switch for `param` should render in the UP position:
@@ -697,6 +1018,257 @@ impl UiModel {
             )
         }
     }
+
+    /// Formats a compact host sample-rate & buffer-size readout (`"48k/64"`) for narrow viewports (`< 1080px`).
+    pub fn format_host_audio_status_compact(&self) -> String {
+        if self.sample_rate_hz % 1000 == 0 {
+            format!("{}k/{}", self.sample_rate_hz / 1000, self.block_size)
+        } else {
+            format!(
+                "{:.1}k/{}",
+                (self.sample_rate_hz as f32) / 1000.0,
+                self.block_size
+            )
+        }
+    }
+}
+
+/// Center-lock threshold in cents for the Comp 3 Chromatic Tuner (`|cents| <= 2.0`).
+pub const TUNER_IN_TUNE_CENTS: f32 = 2.0;
+
+/// Step increment in Hz for the `A4` reference pitch stepper (`0.5 Hz`).
+pub const TUNER_REF_A4_STEP_HZ: f32 = 0.5;
+
+/// Looks up the static [`ExtendedParamDescriptor`] for a Tuner (`35..=39`) or Reverb (`56..=75`) ID.
+pub fn extended_param_descriptor(id: u32) -> Option<&'static ExtendedParamDescriptor> {
+    if let Some(t) = TunerParamId::from_id(id) {
+        return Some(t.descriptor());
+    }
+    if let Some(r) = ReverbParamId::from_id(id) {
+        return Some(r.descriptor());
+    }
+    None
+}
+
+/// Converts a plain extended parameter value into `[0.0..1.0]`, applying logarithmic skew when
+/// `desc.is_log` is `true` and `desc.min > 0.0`.
+pub fn extended_plain_to_normalized(desc: &ExtendedParamDescriptor, plain: f32) -> f32 {
+    if !plain.is_finite() {
+        return extended_plain_to_normalized(desc, desc.default);
+    }
+    let clamped = plain.clamp(desc.min, desc.max);
+    if desc.is_log && desc.min > 0.0 && desc.max > desc.min {
+        ((clamped / desc.min).ln() / (desc.max / desc.min).ln()).clamp(0.0, 1.0)
+    } else {
+        let span = desc.max - desc.min;
+        if span.abs() <= f32::EPSILON {
+            0.0
+        } else {
+            ((clamped - desc.min) / span).clamp(0.0, 1.0)
+        }
+    }
+}
+
+/// Converts a normalized `[0.0..1.0]` value into plain extended parameter units, applying inverse
+/// logarithmic skew when `desc.is_log` is `true` and rounding discrete parameters.
+pub fn extended_normalized_to_plain(desc: &ExtendedParamDescriptor, normalized: f32) -> f32 {
+    let n = if normalized.is_finite() {
+        normalized.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let raw = if desc.is_log && desc.min > 0.0 && desc.max > desc.min {
+        desc.min * (desc.max / desc.min).powf(n)
+    } else {
+        desc.min + n * (desc.max - desc.min)
+    };
+    if desc.is_discrete() {
+        raw.round().clamp(desc.min, desc.max)
+    } else {
+        raw.clamp(desc.min, desc.max)
+    }
+}
+
+/// Formats a Reverb parameter value in canonical Comp 3 units (`"25%"`, `"20 ms"`, `"2.20 s"`,
+/// `"6.0 kHz"`, `"-6.0 dB"`, `"350 Hz"`, `"0.85x"`, `"0.60 Hz"`, `"CONCERT HALL"`, `"1980s"`).
+pub fn format_reverb_param_value(param: ReverbParamId, val: f32) -> String {
+    let desc = param.descriptor();
+    let v = if val.is_finite() {
+        val.clamp(desc.min, desc.max)
+    } else {
+        desc.default
+    };
+    let v = if v == 0.0 { 0.0 } else { v };
+    match param {
+        ReverbParamId::Bypass | ReverbParamId::Freeze | ReverbParamId::Trails => {
+            if v > 0.5 { "ON" } else { "OFF" }.to_owned()
+        }
+        ReverbParamId::Mode => ReverbMode::from_value(v).label().to_owned(),
+        ReverbParamId::Color => ReverbColor::from_value(v).label().to_owned(),
+        ReverbParamId::Mix
+        | ReverbParamId::Size
+        | ReverbParamId::Attack
+        | ReverbParamId::DiffEarly
+        | ReverbParamId::DiffLate
+        | ReverbParamId::ModDepth => format!("{v:.0}%"),
+        ReverbParamId::PreDelay => {
+            if v < 10.0 {
+                format!("{v:.1} ms")
+            } else {
+                format!("{v:.0} ms")
+            }
+        }
+        ReverbParamId::Decay => {
+            if v < 10.0 {
+                format!("{v:.2} s")
+            } else {
+                format!("{v:.1} s")
+            }
+        }
+        ReverbParamId::DampHf
+        | ReverbParamId::DampBf
+        | ReverbParamId::LoCut
+        | ReverbParamId::HiCut => {
+            if v >= 1000.0 {
+                format!("{:.1} kHz", v / 1000.0)
+            } else {
+                format!("{v:.0} Hz")
+            }
+        }
+        ReverbParamId::DampHs => {
+            if v.abs() < 0.05 {
+                "0.0 dB".to_owned()
+            } else {
+                format!("{v:.1} dB")
+            }
+        }
+        ReverbParamId::DampBm => format!("{v:.2}x"),
+        ReverbParamId::ModRate => format!("{v:.2} Hz"),
+    }
+}
+
+/// Formats any extended parameter (`35..=39` Tuner, `56..=75` Reverb) in canonical Comp 3 units.
+pub fn format_extended_param_value(id: u32, val: f32) -> String {
+    if let Some(reverb) = ReverbParamId::from_id(id) {
+        return format_reverb_param_value(reverb, val);
+    }
+    if let Some(tuner) = TunerParamId::from_id(id) {
+        let desc = tuner.descriptor();
+        let v = if val.is_finite() {
+            val.clamp(desc.min, desc.max)
+        } else {
+            desc.default
+        };
+        let v = if v == 0.0 { 0.0 } else { v };
+        return match tuner {
+            TunerParamId::Active | TunerParamId::Mute => {
+                if v > 0.5 { "ON" } else { "OFF" }.to_owned()
+            }
+            TunerParamId::RefA4 => format!("{v:.1} Hz"),
+            TunerParamId::Display => TunerDisplayMode::from_value(v).label().to_owned(),
+            TunerParamId::Accidentals => TunerAccidentals::from_value(v).label().to_owned(),
+        };
+    }
+    let v = if val.is_finite() {
+        if val == 0.0 { 0.0 } else { val }
+    } else {
+        0.0
+    };
+    format!("{v:.2}")
+}
+
+/// Formats the Chromatic Tuner note name and octave subscript from a [`TunerTelemetrySnapshot`].
+///
+/// Uses `#` for sharps and `♭` (U+266D) for flats; returns `("—", "")` when `midi_note < 0`
+/// (idle/unlocked with no held note).
+pub fn format_tuner_note(
+    snap: &TunerTelemetrySnapshot,
+    accidentals: TunerAccidentals,
+) -> (String, String) {
+    match snap.note_name(accidentals) {
+        Some((name, octave)) => {
+            let formatted = if accidentals == TunerAccidentals::Flat && name.ends_with('b') {
+                let mut s = String::with_capacity(name.len() + 2);
+                s.push_str(&name[..name.len() - 1]);
+                s.push('\u{266D}');
+                s
+            } else {
+                name.to_owned()
+            };
+            (formatted, octave.to_string())
+        }
+        None => ("\u{2014}".to_owned(), String::new()),
+    }
+}
+
+/// Formats the Chromatic Tuner cents deviation (`"+0.0 ct"`, `"-3.2 ct"`, or `"--.- ct"` when idle).
+///
+/// Normalizes `-0.0` to `+0.0 ct`.
+pub fn format_tuner_cents(snap: &TunerTelemetrySnapshot) -> String {
+    if !(0..=127).contains(&snap.midi_note) || !snap.cents.is_finite() {
+        return "--.- ct".to_owned();
+    }
+    let c = if snap.cents.abs() < 0.05 {
+        0.0
+    } else {
+        snap.cents
+    };
+    format!("{c:+.1} ct")
+}
+
+/// Formats the Chromatic Tuner live frequency (`"82.4 Hz"`, or `"---.- Hz"` when idle).
+pub fn format_tuner_freq(snap: &TunerTelemetrySnapshot) -> String {
+    if !(0..=127).contains(&snap.midi_note) || !snap.freq_hz.is_finite() || snap.freq_hz <= 0.0 {
+        return "---.- Hz".to_owned();
+    }
+    format!("{:.1} Hz", snap.freq_hz)
+}
+
+/// Returns `true` when the Chromatic Tuner is locked on a valid note within `±2.0 cents`.
+pub fn is_tuner_in_tune(snap: &TunerTelemetrySnapshot) -> bool {
+    snap.locked
+        && (0..=127).contains(&snap.midi_note)
+        && snap.cents.is_finite()
+        && snap.cents.abs() <= TUNER_IN_TUNE_CENTS
+}
+
+/// Advances the `[0.0..1.0)` strobe band phase based on `snap.cents` and frame delta `dt_sec`.
+///
+/// Positive cents (sharp) scrolls right/CW; negative cents (flat) scrolls left/CCW;
+/// `|cents| <= 0.5` or unlocked holds stationary.
+pub fn advance_tuner_strobe_phase(
+    phase: f32,
+    snap: &TunerTelemetrySnapshot,
+    dt_sec: f32,
+) -> f32 {
+    let base = if phase.is_finite() {
+        phase.rem_euclid(1.0)
+    } else {
+        0.0
+    };
+    if !snap.locked
+        || !(0..=127).contains(&snap.midi_note)
+        || !snap.cents.is_finite()
+        || !dt_sec.is_finite()
+    {
+        return base;
+    }
+    let dt = dt_sec.clamp(0.0, 0.1);
+    let velocity = if snap.cents.abs() <= 0.5 {
+        0.0
+    } else {
+        snap.cents.clamp(-50.0, 50.0) * 0.06
+    };
+    (base + velocity * dt).rem_euclid(1.0)
+}
+
+/// Maps linear reverb tail amplitude into a perceptual `[0.0..1.0]` glow intensity for the
+/// signal-chain `REVERB` pill (`-60 dBFS..0 dBFS`).
+pub fn reverb_tail_glow_norm(tail_level: f32) -> f32 {
+    if !tail_level.is_finite() || tail_level <= 1e-4 {
+        return 0.0;
+    }
+    ((20.0 * tail_level.log10() + 60.0) / 60.0).clamp(0.0, 1.0)
 }
 
 /// Formats any controllable AIDA-X parameter value in canonical Comp 3 units

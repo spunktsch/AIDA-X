@@ -16,7 +16,9 @@ use std::time::Instant;
 use aidadx_core::pipeline::{ParamSnapshot, ParameterIndex, STATE_DEFAULT_FILE};
 use aidadx_ui::assets::DecodedRgbaImage;
 use aidadx_ui::backend::{BackendError, WgpuUiBackend};
-use aidadx_ui::model::{FilePresetEntry, FileSlotKind, NoopEditSink, ParamEditSink, UiModel};
+use aidadx_ui::model::{
+    extended_param_descriptor, FilePresetEntry, FileSlotKind, NoopEditSink, ParamEditSink, UiModel,
+};
 use aidadx_ui::theme::{DEFAULT_STAGE_HEIGHT, DEFAULT_STAGE_WIDTH};
 use egui::RawInput;
 use egui_wgpu::ScreenDescriptor;
@@ -30,7 +32,7 @@ use crate::files::{
 use crate::loader::FileLoader;
 use crate::parameters::AidaParams;
 use crate::ui_bridge::{sync_ui_model_from_plugin, NihPlugEditSink};
-use crate::PluginHostTelemetry;
+use crate::{PluginHostTelemetry, PluginTunerPoller};
 
 /// Target 60 Hz repaint cadence (`~16 ms`) so input/output peak LED meters and DSP CPU load
 /// animate smoothly while audio plays in the DAW.
@@ -42,6 +44,7 @@ pub struct AidaPluginEditor {
     outputs: Arc<PluginOutputs>,
     loader: Arc<FileLoader>,
     telemetry: Arc<PluginHostTelemetry>,
+    tuner_poller: Option<Arc<PluginTunerPoller>>,
     logical_width: AtomicU32,
     logical_height: AtomicU32,
     scale_factor_bits: AtomicU32,
@@ -63,12 +66,19 @@ impl AidaPluginEditor {
             outputs,
             loader,
             telemetry,
+            tuner_poller: None,
             logical_width: AtomicU32::new(DEFAULT_STAGE_WIDTH as u32),
             logical_height: AtomicU32::new(DEFAULT_STAGE_HEIGHT as u32),
             scale_factor_bits: AtomicU32::new(1.0_f32.to_bits()),
             is_open: Arc::new(AtomicBool::new(false)),
             dirty: Arc::new(AtomicBool::new(true)),
         }
+    }
+
+    /// Attaches an off-RT [`PluginTunerPoller`] polled on the GUI thread before each frame.
+    pub fn with_tuner_poller(mut self, poller: Arc<PluginTunerPoller>) -> Self {
+        self.tuner_poller = Some(poller);
+        self
     }
 
     /// Returns the currently configured HiDPI scale factor (`1.0` default).
@@ -84,6 +94,9 @@ impl AidaPluginEditor {
     /// Builds a fresh [`UiModel`] synchronized to the plugin's live parameters, persisted model/IR
     /// paths, peak meters, and host sample-rate/buffer telemetry.
     pub fn snapshot_ui_model(&self) -> UiModel {
+        if let Some(poller) = &self.tuner_poller {
+            poller.poll(&self.params, &self.outputs, &self.telemetry);
+        }
         let mut model = UiModel::new(Arc::clone(&self.outputs));
         sync_full_ui_model(
             &mut model,
@@ -132,6 +145,13 @@ pub trait DirectEditorHost: Send + Sync + 'static {
     fn set_parameter(&self, index: ParameterIndex, plain_value: f32);
     /// Signals the end of an interactive automation gesture on `index`.
     fn end_edit(&self, _index: ParameterIndex) {}
+    /// Signals the start of an interactive automation gesture on extended parameter `id`
+    /// (`35..=39` Tuner, `56..=75` Reverb).
+    fn begin_extended_edit(&self, _id: u32) {}
+    /// Updates extended parameter `id` (`35..=39` Tuner, `56..=75` Reverb) to `plain_value`.
+    fn set_extended_parameter(&self, _id: u32, _plain_value: f32) {}
+    /// Signals the end of an interactive automation gesture on extended parameter `id`.
+    fn end_extended_edit(&self, _id: u32) {}
     /// Requests loading a neural `.json` / `.aidax` model (`"default"` or filesystem path).
     fn select_model(&self, source: &str);
     /// Requests loading a `.wav` / `.flac` cabinet IR (`"default"` or filesystem path).
@@ -207,6 +227,7 @@ impl Editor for AidaPluginEditor {
             Arc::clone(&self.outputs),
             Arc::clone(&self.loader),
             Arc::clone(&self.telemetry),
+            self.tuner_poller.clone(),
             context,
         );
 
@@ -409,7 +430,9 @@ pub(crate) fn init_surface_backend(
 enum EditorBackend {
     NihPlug {
         params: Arc<AidaParams>,
+        outputs: Arc<PluginOutputs>,
         loader: Arc<FileLoader>,
+        tuner_poller: Option<Arc<PluginTunerPoller>>,
         context: Arc<dyn GuiContext>,
     },
     Direct {
@@ -435,6 +458,25 @@ impl ParamEditSink for DirectEditSink<'_> {
 
     fn end_edit(&mut self, index: ParameterIndex) {
         self.host.end_edit(index);
+    }
+
+    fn begin_extended_edit(&mut self, id: u32) {
+        self.host.begin_extended_edit(id);
+    }
+
+    fn set_extended_parameter(&mut self, id: u32, plain_value: f32) {
+        if !plain_value.is_finite() {
+            return;
+        }
+        let Some(desc) = extended_param_descriptor(id) else {
+            return;
+        };
+        self.host
+            .set_extended_parameter(id, plain_value.clamp(desc.min, desc.max));
+    }
+
+    fn end_extended_edit(&mut self, id: u32) {
+        self.host.end_extended_edit(id);
     }
 
     fn select_model(&mut self, source: &str) {
@@ -470,10 +512,14 @@ impl EditorSession {
         outputs: Arc<PluginOutputs>,
         loader: Arc<FileLoader>,
         telemetry: Arc<PluginHostTelemetry>,
+        tuner_poller: Option<Arc<PluginTunerPoller>>,
         context: Arc<dyn GuiContext>,
     ) -> Self {
         let (dialog_tx, dialog_rx) = mpsc::channel();
-        let mut ui_model = UiModel::new(outputs);
+        if let Some(poller) = &tuner_poller {
+            poller.poll(&params, &outputs, &telemetry);
+        }
+        let mut ui_model = UiModel::new(Arc::clone(&outputs));
         let mut last_model_state = String::new();
         let mut last_cabinet_state = String::new();
         sync_full_ui_model(
@@ -486,7 +532,9 @@ impl EditorSession {
         Self {
             backend: EditorBackend::NihPlug {
                 params,
+                outputs,
                 loader,
+                tuner_poller,
                 context,
             },
             telemetry,
@@ -537,6 +585,7 @@ impl EditorSession {
                     params,
                     loader,
                     context,
+                    ..
                 } => {
                     let setter = ParamSetter::new(context.as_ref());
                     let mut sink = NihPlugEditSink::new(&setter, params, loader);
@@ -642,7 +691,16 @@ impl EditorSession {
 
         self.poll_completed_file_dialogs();
         match &self.backend {
-            EditorBackend::NihPlug { params, loader, .. } => {
+            EditorBackend::NihPlug {
+                params,
+                outputs,
+                loader,
+                tuner_poller,
+                ..
+            } => {
+                if let Some(poller) = tuner_poller {
+                    poller.poll(params, outputs, &self.telemetry);
+                }
                 sync_full_ui_model(
                     &mut self.ui_model,
                     params,
@@ -691,6 +749,7 @@ impl EditorSession {
                     params,
                     loader,
                     context,
+                    ..
                 } => {
                     let setter = ParamSetter::new(context.as_ref());
                     let mut sink = NihPlugEditSink::new(&setter, params, loader)

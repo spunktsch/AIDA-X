@@ -889,3 +889,88 @@ fn multi_action_frame_probe2_in_dev_succeeds_buf_size_fails_rolls_back_only_buf_
         ]
     );
 }
+
+#[test]
+fn atomic_param_bridge_round_trips_all_25_extended_params_and_rejects_gaps() {
+    use aidadx_core::pipeline::{ParamSnapshot, REVERB_PARAMETERS, TUNER_PARAMETERS};
+    use aidadx_plugin::standalone::audio_io::{
+        extended_id_to_slot, AtomicParamBridge, EXTENDED_PARAM_COUNT, EXTENDED_PARAM_IDS,
+    };
+
+    assert_eq!(EXTENDED_PARAM_IDS.len(), EXTENDED_PARAM_COUNT);
+    for gap_id in [0u32, 20, 24, 34, 40, 55, 76, 999] {
+        assert_eq!(extended_id_to_slot(gap_id), None);
+    }
+
+    let bridge = AtomicParamBridge::default();
+    assert!(!bridge.store_extended_parameter(24, 1.0));
+    assert!(!bridge.store_extended_parameter(56, f32::NAN));
+    assert!(!bridge.store_extended_parameter(56, f32::INFINITY));
+
+    let mut expected = ParamSnapshot::new();
+    for desc in TUNER_PARAMETERS.iter().chain(REVERB_PARAMETERS.iter()) {
+        let v = if desc.is_bool {
+            if desc.default > 0.5 {
+                0.0
+            } else {
+                1.0
+            }
+        } else if desc.is_enum {
+            desc.max
+        } else {
+            (desc.min + desc.max) * 0.5
+        };
+        assert!(bridge.store_extended_parameter(desc.id, v));
+        assert!(expected.set_extended_param(desc.id, v));
+    }
+
+    let mut polled = ParamSnapshot::new();
+    let mut gen = 0u64;
+    assert!(bridge.poll_into(&mut gen, &mut polled));
+    assert_eq!(polled, expected);
+    assert!(!bridge.poll_into(&mut gen, &mut polled));
+}
+
+#[test]
+fn standalone_controller_extended_edits_and_tuner_polling_work_end_to_end() {
+    use aidadx_core::pipeline::{REVERB_BYPASS_ID, REVERB_MIX_ID, REVERB_PREDELAY_ID};
+
+    let backend = MockAudioBackend::new(vec!["Guitar DI"], vec!["Studio Monitors"], 48_000);
+    let perm = MockMicrophonePermission::new(
+        MicrophonePermissionState::Granted,
+        MicrophonePermissionState::Granted,
+    );
+    let mut controller = StandaloneController::with_backends(
+        StandaloneInitOptions {
+            enable_input_on_startup: true,
+            ..StandaloneInitOptions::default()
+        },
+        Box::new(backend),
+        Box::new(perm),
+        Box::new(CannedFileDialog {
+            next_model: None,
+            next_cabinet: None,
+        }),
+    );
+
+    // Enable Reverb (56 = 0.0), Mix = 50%, Pre-Delay = 0 ms via StandaloneSinkBorrow.
+    controller.with_ui_frame(|model, sink| {
+        sink.begin_extended_edit(REVERB_BYPASS_ID);
+        sink.set_extended_parameter(REVERB_BYPASS_ID, 0.0);
+        sink.end_extended_edit(REVERB_BYPASS_ID);
+        sink.set_extended_parameter(REVERB_MIX_ID, 50.0);
+        sink.set_extended_parameter(REVERB_PREDELAY_ID, 0.0);
+        let _ = model.params.set_extended_param(REVERB_BYPASS_ID, 0.0);
+        let _ = model.params.set_extended_param(REVERB_MIX_ID, 50.0);
+        let _ = model.params.set_extended_param(REVERB_PREDELAY_ID, 0.0);
+    });
+
+    // Pump stereo blocks through the controller's audio backend via offline/mock path
+    // and verify poll_telemetry() runs cleanly without panicking.
+    controller.poll_telemetry();
+    let mut mono = vec![0.0f32; 256];
+    mono[0] = 0.8;
+    controller.process_offline_block(&mut mono);
+    assert!(mono.iter().all(|s| s.is_finite()));
+}
+

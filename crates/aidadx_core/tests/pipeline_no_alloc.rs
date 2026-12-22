@@ -16,7 +16,8 @@ use aidadx_core::pipeline::loader::{load_cabinet, load_model, FileSource};
 use aidadx_core::pipeline::test_models::lstm_json;
 use aidadx_core::pipeline::{
     AidaEngine, AudioGraph, BypassMode, EngineOutputs, EqPosition, FrequencySmoothing, MidType,
-    ModelInputSize, ParamSnapshot, ParameterIndex,
+    ModelInputSize, ParamSnapshot, ParameterIndex, ReverbColor, ReverbMode, REVERB_BYPASS_ID,
+    REVERB_MODE_ID, REVERB_SIZE_ID, TUNER_ACTIVE_ID, TUNER_MUTE_ID,
 };
 
 struct CountingAllocator;
@@ -249,14 +250,22 @@ fn audio_graph_rt_methods_never_allocate() {
         assert!(graph.set_parameter(ParameterIndex::PARAM1, 0.75));
         assert!(graph.set_parameter(ParameterIndex::PARAM2, 0.25));
         assert!(graph.set_parameter(ParameterIndex::MIDFREQ, 1800.0));
+        assert!(graph.set_extended_parameter(TUNER_ACTIVE_ID, 1.0));
+        assert!(graph.set_extended_parameter(TUNER_MUTE_ID, 1.0));
+        assert!(graph.set_extended_parameter(REVERB_BYPASS_ID, 0.0));
+        assert!(graph.set_extended_parameter(REVERB_MODE_ID, 7.0));
+        assert!(graph.set_extended_parameter(REVERB_SIZE_ID, 85.0));
+        let _ = graph.extended_parameter(TUNER_ACTIVE_ID);
+        let _ = graph.extended_parameter(REVERB_MODE_ID);
         let _ = graph.parameter(ParameterIndex::INLEVEL);
         let _ = graph.parameter(ParameterIndex::ModelInputSize);
         let _ = graph.parameter(ParameterIndex::MeterIn);
         let _ = graph.parameter(ParameterIndex::MeterOut);
 
         for _ in 0..20 {
-            graph.process(&mut left);
+            graph.process_stereo(&mut left, &mut right);
             let _ = outputs.take_meters();
+            let _ = outputs.reverb_tail_level();
         }
         graph.process(&mut big);
         graph.reset();
@@ -264,4 +273,67 @@ fn audio_graph_rt_methods_never_allocate() {
     });
 
     assert_eq!((a, f), (0, 0), "AudioGraph RT methods allocated {a} / freed {f}");
+}
+
+#[test]
+fn engine_tuner_and_stereo_reverb_active_never_allocate() {
+    const SR: f64 = 48_000.0;
+    const BLOCK: usize = 128;
+
+    let mut params = ParamSnapshot::default();
+    params.tuner.active = true;
+    params.tuner.mute = false;
+    params.reverb.bypass = false;
+    params.reverb.mode = ReverbMode::ConcertHall;
+    params.reverb.color = ReverbColor::Era1980s;
+    params.reverb.mix = 45.0;
+    params.reverb.decay_s = 3.0;
+
+    let mut engine = AidaEngine::new();
+    engine.prepare(SR, BLOCK, &params);
+    let outputs = EngineOutputs::new();
+
+    let model = load_model(&FileSource::Default).unwrap();
+    let cabinet = load_cabinet(&FileSource::Default, SR).unwrap();
+    engine.model_slot().publish(model);
+    engine.cabinet_slot().publish(cabinet);
+
+    let mut left = signal(BLOCK, 101);
+    let mut right = signal(BLOCK, 202);
+    let mut mono = signal(BLOCK, 303);
+    let mut oversized_l = signal(BLOCK * 3 + 17, 404);
+    let mut oversized_r = signal(BLOCK * 3 + 17, 505);
+
+    // Warmup block installs initial model/cabinet before counting.
+    engine.process_stereo(&mut left, &mut right, &outputs);
+
+    let (a, f, ()) = count(|| {
+        for step in 0..48u32 {
+            params.reverb.mode = ReverbMode::from_index(step % 8);
+            params.reverb.color = ReverbColor::from_index(step % 3);
+            params.reverb.size = ((step * 17) % 101) as f32;
+            params.reverb.freeze = step % 6 == 0;
+            params.reverb.trails = step % 4 != 0;
+            params.reverb.bypass = step % 16 == 15;
+            params.tuner.mute = step % 5 == 0;
+            engine.set_params(&params);
+
+            engine.process_stereo(&mut left, &mut right, &outputs);
+            engine.process(&mut mono, &outputs);
+            let _ = outputs.reverb_tail_level();
+        }
+
+        // Oversized stereo + mono blocks and empty slices.
+        engine.process_stereo(&mut oversized_l, &mut oversized_r, &outputs);
+        engine.process(&mut oversized_l, &outputs);
+        engine.process_stereo(&mut [], &mut [], &outputs);
+        engine.process(&mut [], &outputs);
+        engine.reset();
+    });
+
+    assert_eq!(
+        (a, f),
+        (0, 0),
+        "active tuner + stereo/mono reverb allocated {a} / freed {f}"
+    );
 }

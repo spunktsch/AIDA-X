@@ -31,9 +31,13 @@ pub mod ui_bridge;
 use std::marker::PhantomData;
 use std::num::NonZeroU32;
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
+use aidadx_core::pipeline::{
+    create_tuner_ring, TunerConsumer, TunerProcessor, TunerTap, TunerTelemetrySnapshot,
+    DEFAULT_TUNER_RING_CAPACITY,
+};
 use nih_plug::prelude::*;
 
 /// The lock-free hand-off now lives in `aidadx_core` (TICKET-024); re-exported so
@@ -42,6 +46,67 @@ pub use aidadx_core::handoff;
 pub use audio::{AidaEngine, PluginOutputs};
 pub use loader::{FileLoader, FileSource};
 pub use parameters::{AidaParams, ParamIdScheme, ParamSnapshot};
+
+struct TunerPollerInner {
+    consumer: TunerConsumer,
+    processor: TunerProcessor,
+    sample_rate_hz: u32,
+}
+
+/// Lock-free off-RT Chromatic Tuner poller draining raw DI samples tapped by the audio thread.
+///
+/// The real-time audio thread owns only the wait-free [`TunerTap`] producer and never acquires
+/// this mutex.
+pub struct PluginTunerPoller {
+    inner: Mutex<TunerPollerInner>,
+}
+
+impl PluginTunerPoller {
+    /// Creates a new poller bound to `consumer` initialized at `sample_rate_hz`.
+    pub fn new(consumer: TunerConsumer, sample_rate_hz: u32) -> Self {
+        let sr = sample_rate_hz.max(1);
+        Self {
+            inner: Mutex::new(TunerPollerInner {
+                consumer,
+                processor: TunerProcessor::new(sr as f64),
+                sample_rate_hz: sr,
+            }),
+        }
+    }
+
+    /// Drains any pending DI samples pushed by the audio thread and updates `outputs.tuner()`
+    /// off the real-time thread.
+    pub fn poll(
+        &self,
+        params: &AidaParams,
+        outputs: &PluginOutputs,
+        telemetry: &PluginHostTelemetry,
+    ) -> TunerTelemetrySnapshot {
+        let Ok(mut guard) = self.inner.lock() else {
+            return outputs.tuner().snapshot();
+        };
+        let sr = telemetry.sample_rate_hz.load(Ordering::Relaxed).max(1);
+        if sr != guard.sample_rate_hz {
+            guard.sample_rate_hz = sr;
+            guard.consumer.discard_all();
+            guard.processor.prepare(sr as f64);
+            outputs.tuner().clear();
+        }
+        let snap = params.snapshot();
+        guard.processor.set_ref_a4(snap.tuner.ref_a4);
+        if snap.tuner.active {
+            let inner = &mut *guard;
+            let _ = inner
+                .processor
+                .drain_ring(&mut inner.consumer, outputs.tuner());
+        } else {
+            guard.consumer.discard_all();
+            guard.processor.reset();
+            outputs.tuner().clear();
+        }
+        outputs.tuner().snapshot()
+    }
+}
 
 /// Lock-free host sample-rate, block-size, and DSP CPU load telemetry shared with the embedded
 /// Comp 3 plugin editor (`TICKET-008`).
@@ -93,6 +158,8 @@ pub struct AidaX<F: HostFormat> {
     telemetry: Arc<PluginHostTelemetry>,
     engine: AidaEngine,
     loader: Arc<FileLoader>,
+    tuner_tap: TunerTap,
+    tuner_poller: Arc<PluginTunerPoller>,
     _format: PhantomData<fn() -> F>,
 }
 
@@ -105,12 +172,16 @@ impl<F: HostFormat> Default for AidaX<F> {
     fn default() -> Self {
         let engine = AidaEngine::new();
         let loader = Arc::new(loader::spawn_loader(&engine));
+        let (tuner_tap, tuner_consumer) = create_tuner_ring(DEFAULT_TUNER_RING_CAPACITY);
+        let tuner_poller = Arc::new(PluginTunerPoller::new(tuner_consumer, 48_000));
         Self {
             params: Arc::new(AidaParams::new(F::PARAM_ID_SCHEME)),
             outputs: Arc::new(PluginOutputs::default()),
             telemetry: Arc::new(PluginHostTelemetry::default()),
             engine,
             loader,
+            tuner_tap,
+            tuner_poller,
             _format: PhantomData,
         }
     }
@@ -130,6 +201,13 @@ impl<F: HostFormat> AidaX<F> {
     /// The background loader (e.g. for [`FileLoader::last_error`]).
     pub fn loader(&self) -> &FileLoader {
         &self.loader
+    }
+
+    /// Drains any pending DI samples tapped by the RT audio thread and updates `outputs.tuner()`
+    /// off the real-time thread.
+    pub fn poll_tuner(&self) -> TunerTelemetrySnapshot {
+        self.tuner_poller
+            .poll(&self.params, &self.outputs, &self.telemetry)
     }
 
     /// `setState("json", path)`: persist `path` and load it in the background.
@@ -188,7 +266,8 @@ impl<F: HostFormat> Plugin for AidaX<F> {
     const EMAIL: &'static str = "";
     const VERSION: &'static str = env!("CARGO_PKG_VERSION");
 
-    // DISTRHO_PLUGIN_NUM_INPUTS/OUTPUTS = 1, DISTRHO_PLUGIN_EXTRA_IO = { 2, 2 }.
+    // DISTRHO_PLUGIN_NUM_INPUTS/OUTPUTS = 1, DISTRHO_PLUGIN_EXTRA_IO = { 2, 2 }, plus { 1, 2 }
+    // mono-to-stereo for true-stereo post-cab reverb (TICKET-030).
     const AUDIO_IO_LAYOUTS: &'static [AudioIOLayout] = &[
         AudioIOLayout {
             main_input_channels: NonZeroU32::new(1),
@@ -197,6 +276,11 @@ impl<F: HostFormat> Plugin for AidaX<F> {
         },
         AudioIOLayout {
             main_input_channels: NonZeroU32::new(2),
+            main_output_channels: NonZeroU32::new(2),
+            ..AudioIOLayout::const_default()
+        },
+        AudioIOLayout {
+            main_input_channels: NonZeroU32::new(1),
             main_output_channels: NonZeroU32::new(2),
             ..AudioIOLayout::const_default()
         },
@@ -215,18 +299,22 @@ impl<F: HostFormat> Plugin for AidaX<F> {
 
     #[cfg(feature = "ui")]
     fn editor(&mut self, _async_executor: AsyncExecutor<Self>) -> Option<Box<dyn Editor>> {
-        Some(Box::new(editor::AidaPluginEditor::new(
-            Arc::clone(&self.params),
-            Arc::clone(&self.outputs),
-            Arc::clone(&self.loader),
-            Arc::clone(&self.telemetry),
-        )))
+        Some(Box::new(
+            editor::AidaPluginEditor::new(
+                Arc::clone(&self.params),
+                Arc::clone(&self.outputs),
+                Arc::clone(&self.loader),
+                Arc::clone(&self.telemetry),
+            )
+            .with_tuner_poller(Arc::clone(&self.tuner_poller)),
+        ))
     }
 
     /// Accept nih-plug states from earlier Rust builds (keyed by bare DPF symbol) as well as
     /// foreign states imported via [`Self::deserialize_foreign_state`].
     fn filter_state(state: &mut PluginState) {
         parameters::migrate_symbol_keys(&mut state.params, F::PARAM_ID_SCHEME);
+        parameters::populate_missing_extended_defaults(&mut state.params);
     }
 
     /// Import VST3/CLAP state blobs saved by the C++/DPF build of AIDA-X.
@@ -273,9 +361,17 @@ impl<F: HostFormat> Plugin for AidaX<F> {
     ) -> ProcessStatus {
         let samples = buffer.samples();
         let t0 = Instant::now();
-        self.engine.set_params(&self.params.snapshot());
+        let snapshot = self.params.snapshot();
+        self.engine.set_params(&snapshot);
 
-        // Mono processing on channel 0 mirrored into any extra output channels (stereo AU / 2x2).
+        // Wait-free DI tap on channel 0 before DSP mutates the buffer (zero alloc, zero lock).
+        if snapshot.tuner.active {
+            if let Some(ch0) = buffer.as_slice().first() {
+                self.tuner_tap.push_slice(ch0);
+            }
+        }
+
+        // Mono amp chain on channel 0, upgrading to true stereo post-cab/master for 2+ channels.
         self.engine
             .process_channels(buffer.as_slice(), &self.outputs);
 
@@ -303,11 +399,12 @@ impl ClapPlugin for AidaXClap {
     const CLAP_DESCRIPTION: Option<&'static str> = Some(plugin_info::PLUGIN_DESCRIPTION);
     const CLAP_MANUAL_URL: Option<&'static str> = Some(plugin_info::PLUGIN_HOMEPAGE);
     const CLAP_SUPPORT_URL: Option<&'static str> = Some(plugin_info::PLUGIN_SUPPORT_URL);
-    // DISTRHO_PLUGIN_CLAP_FEATURES
+    // DISTRHO_PLUGIN_CLAP_FEATURES + Stereo (TICKET-030)
     const CLAP_FEATURES: &'static [ClapFeature] = &[
         ClapFeature::AudioEffect,
         ClapFeature::MultiEffects,
         ClapFeature::Mono,
+        ClapFeature::Stereo,
     ];
     const CLAP_USE_PLAIN_PARAM_RANGES: bool = true;
 }
@@ -315,11 +412,12 @@ impl ClapPlugin for AidaXClap {
 #[cfg(feature = "vst3")]
 impl Vst3Plugin for AidaXVst3 {
     const VST3_CLASS_ID: [u8; 16] = plugin_info::VST3_CLASS_ID;
-    // DISTRHO_PLUGIN_VST3_CATEGORIES "Fx|Dynamics|Mono"
+    // DISTRHO_PLUGIN_VST3_CATEGORIES "Fx|Dynamics|Mono" + Stereo (TICKET-030)
     const VST3_SUBCATEGORIES: &'static [Vst3SubCategory] = &[
         Vst3SubCategory::Fx,
         Vst3SubCategory::Dynamics,
         Vst3SubCategory::Mono,
+        Vst3SubCategory::Stereo,
     ];
 }
 
@@ -401,5 +499,107 @@ mod tests {
         );
         assert!(plugin.loader.last_error().unwrap().contains("x.wav"));
         assert!(plugin.engine.model_slot().has_pending(), "forced reload");
+    }
+
+    #[test]
+    fn tuner_poller_locks_clears_and_does_not_ghost_lock_on_toggle() {
+        let sr = 48_000u32;
+        let (mut tap, consumer) = create_tuner_ring(DEFAULT_TUNER_RING_CAPACITY);
+        let poller = PluginTunerPoller::new(consumer, sr);
+        let mut params = AidaParams::new(ParamIdScheme::Clap);
+        let outputs = PluginOutputs::default();
+        let telemetry = PluginHostTelemetry::default();
+        telemetry.sample_rate_hz.store(sr, Ordering::Relaxed);
+
+        // 1. Enable tuner and feed a 440 Hz sine wave in 256-sample blocks.
+        params.tuner_active = BoolParam::new("Tuner Open", true);
+        let block_len = 256usize;
+        let mut block = vec![0.0f32; block_len];
+        let mut phase = 0.0f64;
+        let inc = 2.0 * std::f64::consts::PI * 440.0 / (sr as f64);
+        let mut last_snap = TunerTelemetrySnapshot::unlocked();
+        for _ in 0..40 {
+            for s in &mut block {
+                *s = 0.5 * (phase.sin() as f32);
+                phase += inc;
+            }
+            tap.push_slice(&block);
+            last_snap = poller.poll(&params, &outputs, &telemetry);
+        }
+        assert!(
+            last_snap.locked,
+            "expected tuner to lock onto 440 Hz sine, got {last_snap:?}"
+        );
+        assert_eq!(last_snap.midi_note, 69);
+        assert!(
+            (last_snap.freq_hz - 440.0).abs() < 1.0,
+            "expected ~440 Hz, got {}",
+            last_snap.freq_hz
+        );
+
+        // 2. Disable tuner and poll -> must immediately clear telemetry and internal state.
+        params.tuner_active = BoolParam::new("Tuner Open", false);
+        let cleared = poller.poll(&params, &outputs, &telemetry);
+        assert!(!cleared.locked, "expected unlocked after TUNER_ACTIVE=false");
+        assert_eq!(cleared.midi_note, -1);
+        assert_eq!(cleared.freq_hz, 0.0);
+
+        // 3. Re-enable tuner and feed pure silence -> must NOT ghost-lock onto previous 440 Hz.
+        params.tuner_active = BoolParam::new("Tuner Open", true);
+        let silence = vec![0.0f32; block_len];
+        for _ in 0..20 {
+            tap.push_slice(&silence);
+            let snap = poller.poll(&params, &outputs, &telemetry);
+            assert!(
+                !snap.locked && snap.midi_note == -1 && snap.freq_hz == 0.0,
+                "stale pitch ghost-locked on pure silence after toggle: {snap:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn tuner_poller_sample_rate_switch_flushes_stale_ring_no_octave_ghost_lock() {
+        let (mut tap, consumer) = create_tuner_ring(DEFAULT_TUNER_RING_CAPACITY);
+        let poller = PluginTunerPoller::new(consumer, 96_000);
+        let mut params = AidaParams::new(ParamIdScheme::Clap);
+        let outputs = PluginOutputs::default();
+        let telemetry = PluginHostTelemetry::default();
+        telemetry.sample_rate_hz.store(96_000, Ordering::Relaxed);
+        params.tuner_active = BoolParam::new("Tuner Open", true);
+
+        // Push 440 Hz sine samples captured at 96 kHz into the ring WITHOUT draining yet.
+        let mut buf_96k = vec![0.0f32; 4096];
+        let inc_96k = 2.0 * std::f64::consts::PI * 440.0 / 96_000.0;
+        for (i, s) in buf_96k.iter_mut().enumerate() {
+            *s = 0.5 * ((i as f64 * inc_96k).sin() as f32);
+        }
+        tap.push_slice(&buf_96k);
+
+        // Host switches sample rate from 96 kHz -> 48 kHz while tuner stays active.
+        telemetry.sample_rate_hz.store(48_000, Ordering::Relaxed);
+        let snap = poller.poll(&params, &outputs, &telemetry);
+        assert!(
+            !snap.locked && snap.midi_note == -1 && snap.freq_hz == 0.0,
+            "96k->48k switch must discard stale 96k ring samples and NOT ghost-lock onto 220 Hz: {snap:?}"
+        );
+
+        // Subsequent 48 kHz 440 Hz sine must lock cleanly onto A4 (MIDI 69).
+        let block_len = 256usize;
+        let mut block = vec![0.0f32; block_len];
+        let mut phase = 0.0f64;
+        let inc_48k = 2.0 * std::f64::consts::PI * 440.0 / 48_000.0;
+        let mut locked_snap = TunerTelemetrySnapshot::unlocked();
+        for _ in 0..40 {
+            for s in &mut block {
+                *s = 0.5 * (phase.sin() as f32);
+                phase += inc_48k;
+            }
+            tap.push_slice(&block);
+            locked_snap = poller.poll(&params, &outputs, &telemetry);
+        }
+        assert!(
+            locked_snap.locked && locked_snap.midi_note == 69 && (locked_snap.freq_hz - 440.0).abs() < 1.0,
+            "expected clean 440 Hz lock after 96k->48k switch, got {locked_snap:?}"
+        );
     }
 }

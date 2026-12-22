@@ -10,6 +10,7 @@ use super::engine::{AidaEngine, BypassMode, FrequencySmoothing};
 use super::loader::{FileLoader, FileSource, LogFn};
 use super::outputs::EngineOutputs;
 use super::params::{ParamSnapshot, ParameterIndex};
+use super::tuner::TunerTelemetrySnapshot;
 
 /// Default sample rate used by [`AudioGraphBuilder`].
 pub const DEFAULT_SAMPLE_RATE: f64 = 48_000.0;
@@ -223,15 +224,16 @@ impl AudioGraph {
         self.engine.process(buffer, &self.outputs);
     }
 
-    /// Processes channel `0` in place and mirrors the result into all extra output channels.
-    /// Real-time safe (zero allocations/frees).
+    /// Processes multi-channel audio in place (true stereo on `(ch0, ch1)` when `>= 2`
+    /// channels, mirroring `ch0` into channels `2..`). Real-time safe (zero allocations/frees).
     #[inline]
     pub fn process_channels(&mut self, channels: &mut [&mut [f32]]) {
         self.engine.process_channels(channels, &self.outputs);
     }
 
-    /// Processes `left` in place and mirrors the result into `right` (ignoring `right`'s
-    /// input). Real-time safe (zero allocations/frees).
+    /// True stereo processing: runs the mono amp/cab/master chain on `left`, splits to true
+    /// stereo `(left, right)` for post-master reverb, global bypass, and tuner mute.
+    /// Real-time safe (zero allocations/frees).
     #[inline]
     pub fn process_stereo(&mut self, left: &mut [f32], right: &mut [f32]) {
         self.engine.process_stereo(left, right, &self.outputs);
@@ -241,6 +243,9 @@ impl AudioGraph {
     #[inline]
     pub fn set_params(&mut self, params: &ParamSnapshot) {
         self.engine.set_params(params);
+        if !params.tuner.active {
+            self.outputs.tuner().clear();
+        }
     }
 
     /// Updates one input parameter (`0..=20`) by DPF index using [`ParamSnapshot::set`].
@@ -254,6 +259,35 @@ impl AudioGraph {
         } else {
             false
         }
+    }
+
+    /// Updates one extended parameter (`35..=39` Tuner, `56..=75` Reverb) by canonical ID.
+    /// Returns `false` for legacy DPF IDs (`0..=23`), unknown IDs, or `NaN`. Real-time safe.
+    #[inline]
+    pub fn set_extended_parameter(&mut self, id: u32, value: f32) -> bool {
+        let mut p = *self.engine.params();
+        if p.set_extended_param(id, value) {
+            self.engine.set_params(&p);
+            if !p.tuner.active {
+                self.outputs.tuner().clear();
+            }
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Reads one extended parameter (`35..=39` Tuner, `56..=75` Reverb) by canonical ID.
+    /// Returns `None` for legacy DPF IDs (`0..=23`) or unknown IDs. Real-time safe.
+    #[inline]
+    pub fn extended_parameter(&self, id: u32) -> Option<f32> {
+        self.engine.params().get_extended_param(id)
+    }
+
+    /// Drains queued raw DI samples from the tuner ring buffer off the audio thread, updates
+    /// [`EngineOutputs::tuner`], and returns the latest [`TunerTelemetrySnapshot`].
+    pub fn poll_tuner(&mut self) -> TunerTelemetrySnapshot {
+        self.engine.poll_tuner(&self.outputs)
     }
 
     /// Reads any parameter (`0..=23`) by DPF index: input parameters (`0..=20`) come from
@@ -282,6 +316,8 @@ impl AudioGraph {
         let params = *self.engine.params();
         self.engine.prepare(sample_rate, max_block_size, &params);
         self.outputs.request_meter_reset();
+        self.outputs.set_reverb_tail_level(0.0);
+        self.outputs.tuner().clear();
         if let Some(loader) = &self.loader {
             loader.reload_cabinet_for_sample_rate(sample_rate);
         }
@@ -292,6 +328,8 @@ impl AudioGraph {
     pub fn reset(&mut self) {
         self.engine.reset();
         self.outputs.request_meter_reset();
+        self.outputs.set_reverb_tail_level(0.0);
+        self.outputs.tuner().clear();
     }
 
     /// Returns a clone of the shared [`EngineOutputs`] handle.

@@ -407,7 +407,8 @@ mod tests {
                 .map(|(id, ptr, _)| (id, ptr))
                 .collect();
 
-            assert_eq!(state.params.len(), param_map.len());
+            assert_eq!(state.params.len(), crate::parameters::PARAMETER_SYMBOLS.len());
+            assert_eq!(param_map.len(), crate::parameters::TOTAL_NIH_PLUG_PARAMETERS);
             for (id, value) in &state.params {
                 let ptr = *param_map.get(id).expect("migrated ID must exist in param_map");
                 unsafe {
@@ -430,6 +431,9 @@ mod tests {
             assert_eq!(*params.cabinet_file.read().unwrap(), "/tmp/ir.flac");
             assert_eq!(params.eq_pos.value(), EqPositionParam::Pre);
             assert_eq!(params.mid_type.value(), MidTypeParam::Bandpass);
+            let snap = params.snapshot();
+            assert!(!snap.tuner.active, "legacy preset must keep tuner inactive");
+            assert!(snap.reverb.bypass, "legacy preset must keep reverb bypassed");
         }
     }
 

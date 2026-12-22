@@ -13,9 +13,10 @@ use std::time::Duration;
 
 use aidadx_core::pipeline::loader::{load_cabinet, load_model, FileSource};
 use aidadx_core::pipeline::{
-    AudioGraph, BypassMode, EqPosition, FrequencySmoothing, MeterBallistics, MidType,
-    ModelInputSize, ParamSnapshot, ParameterIndex, INPUT_PARAMETER_COUNT, MINIMUM_METER_DB,
-    PARAMETERS,
+    AidaEngine, AudioGraph, BypassMode, EngineOutputs, EqPosition, FrequencySmoothing,
+    MeterBallistics, MidType, ModelInputSize, ParamSnapshot, ParameterIndex, ReverbColor,
+    ReverbMode, INPUT_PARAMETER_COUNT, MINIMUM_METER_DB, PARAMETERS, REVERB_BYPASS_ID,
+    TUNER_ACTIVE_ID, TUNER_MUTE_ID, TUNER_REF_A4_ID,
 };
 
 const WAIT: Duration = Duration::from_secs(30);
@@ -778,3 +779,614 @@ fn embedded_model_batches_produce_finite_non_silent_output() {
         "embedded input_batch produced silent output: rms={actual_rms}"
     );
 }
+
+#[test]
+fn legacy_bypass_parity_is_bit_exact_mono_and_stereo() {
+    const SR: f64 = 48_000.0;
+    const BLOCK: usize = 256;
+    const LEN: usize = 2048;
+
+    let params = ParamSnapshot::default();
+    assert!(!params.tuner.active);
+    assert!(params.reverb.bypass);
+
+    let mut eng_mono = AidaEngine::new();
+    eng_mono.prepare(SR, BLOCK, &params);
+    eng_mono
+        .model_slot()
+        .publish(load_model(&FileSource::Default).unwrap());
+    eng_mono
+        .cabinet_slot()
+        .publish(load_cabinet(&FileSource::Default, SR).unwrap());
+
+    let mut eng_stereo = AidaEngine::new();
+    eng_stereo.prepare(SR, BLOCK, &params);
+    eng_stereo
+        .model_slot()
+        .publish(load_model(&FileSource::Default).unwrap());
+    eng_stereo
+        .cabinet_slot()
+        .publish(load_cabinet(&FileSource::Default, SR).unwrap());
+
+    let out_mono = EngineOutputs::new();
+    let out_stereo = EngineOutputs::new();
+
+    let src = deterministic_guitar_like_signal(LEN, SR);
+    let mut mono_buf = src.clone();
+    let mut stereo_l = src;
+    let mut stereo_r = vec![0.25_f32; LEN];
+
+    for chunk_start in (0..LEN).step_by(BLOCK) {
+        let end = (chunk_start + BLOCK).min(LEN);
+        eng_mono.process(&mut mono_buf[chunk_start..end], &out_mono);
+        eng_stereo.process_stereo(
+            &mut stereo_l[chunk_start..end],
+            &mut stereo_r[chunk_start..end],
+            &out_stereo,
+        );
+    }
+
+    for i in 0..LEN {
+        assert_eq!(
+            mono_buf[i].to_bits(),
+            stereo_l[i].to_bits(),
+            "mono vs stereo_l bit mismatch at sample {i}"
+        );
+        assert_eq!(
+            stereo_l[i].to_bits(),
+            stereo_r[i].to_bits(),
+            "stereo_l vs stereo_r bit mismatch at sample {i}"
+        );
+    }
+    assert_eq!(out_mono.reverb_tail_level(), 0.0);
+    assert_eq!(out_stereo.reverb_tail_level(), 0.0);
+}
+
+#[test]
+fn true_stereo_reverb_decorrelation_mono_downmix_and_tail_level() {
+    const SR: f64 = 48_000.0;
+    const BLOCK: usize = 256;
+    const EXCITE: usize = 4096;
+    const TAIL: usize = 16_384;
+    const TOTAL: usize = EXCITE + TAIL;
+
+    let mut params = ParamSnapshot::default();
+    params.reverb.bypass = false;
+    params.reverb.mode = ReverbMode::ConcertHall;
+    params.reverb.color = ReverbColor::Now;
+    params.reverb.mix = 50.0;
+    params.reverb.decay_s = 2.5;
+    params.reverb.predelay_ms = 0.0;
+
+    let make_engine = || {
+        let mut e = AidaEngine::new();
+        e.prepare(SR, BLOCK, &params);
+        e.model_slot()
+            .publish(load_model(&FileSource::Default).unwrap());
+        e.cabinet_slot()
+            .publish(load_cabinet(&FileSource::Default, SR).unwrap());
+        e
+    };
+
+    let mut eng_stereo = make_engine();
+    let mut eng_channels = make_engine();
+    let mut eng_mono = make_engine();
+    let out_stereo = EngineOutputs::new();
+    let out_channels = EngineOutputs::new();
+    let out_mono = EngineOutputs::new();
+
+    let mut src = deterministic_guitar_like_signal(EXCITE, SR);
+    src.resize(TOTAL, 0.0);
+
+    let mut st_l = src.clone();
+    let mut st_r = vec![0.0_f32; TOTAL];
+    let mut ch_l = src.clone();
+    let mut ch_r = vec![0.0_f32; TOTAL];
+    let mut mono_out = src;
+
+    for start in (0..TOTAL).step_by(BLOCK) {
+        let end = (start + BLOCK).min(TOTAL);
+        eng_stereo.process_stereo(&mut st_l[start..end], &mut st_r[start..end], &out_stereo);
+        let mut chs: [&mut [f32]; 2] = [&mut ch_l[start..end], &mut ch_r[start..end]];
+        eng_channels.process_channels(&mut chs, &out_channels);
+        eng_mono.process(&mut mono_out[start..end], &out_mono);
+    }
+
+    // `process_channels` (>= 2 ch) must match `process_stereo`.
+    for i in 0..TOTAL {
+        assert!((st_l[i] - ch_l[i]).abs() < 1e-5, "ch_l mismatch at {i}");
+        assert!((st_r[i] - ch_r[i]).abs() < 1e-5, "ch_r mismatch at {i}");
+        let expected_mono = 0.5 * (st_l[i] + st_r[i]);
+        assert!(
+            (mono_out[i] - expected_mono).abs() < 1e-3,
+            "mono downmix mismatch at {i}: got {}, expected {expected_mono}",
+            mono_out[i]
+        );
+    }
+
+    // Late tail (> 50 ms after excitation) must show genuine stereo decorrelation.
+    let tail_start = EXCITE + (0.05 * SR) as usize;
+    let tail_l = &st_l[tail_start..];
+    let tail_r = &st_r[tail_start..];
+    let max_lr_diff = tail_l
+        .iter()
+        .zip(tail_r.iter())
+        .map(|(&l, &r)| (l - r).abs())
+        .fold(0.0_f32, f32::max);
+    assert!(
+        max_lr_diff > 1e-3,
+        "expected stereo decorrelation in reverb tail, max |L - R| = {max_lr_diff}"
+    );
+
+    let mean_l = tail_l.iter().map(|&x| x as f64).sum::<f64>() / tail_l.len() as f64;
+    let mean_r = tail_r.iter().map(|&x| x as f64).sum::<f64>() / tail_r.len() as f64;
+    let mut cov = 0.0_f64;
+    let mut var_l = 0.0_f64;
+    let mut var_r = 0.0_f64;
+    for (&l, &r) in tail_l.iter().zip(tail_r.iter()) {
+        let dl = l as f64 - mean_l;
+        let dr = r as f64 - mean_r;
+        cov += dl * dr;
+        var_l += dl * dl;
+        var_r += dr * dr;
+    }
+    let pearson = cov / (var_l * var_r).sqrt().max(1e-18);
+    assert!(
+        pearson.abs() < 0.35,
+        "expected decorrelated stereo tail |r| < 0.35, got r = {pearson:.4}"
+    );
+
+    // Mono downmix retains energy (> -3.0 dB vs avg stereo channel RMS -> ratio > ~0.50 in power, > 0.707 in RMS;
+    // for uncorrelated L/R, 0.5*(L+R) has -3.01 dB power -> 0.707 RMS, allow slight margin -3.5 dB).
+    let avg_ch_rms = 0.5 * (rms(tail_l) + rms(tail_r));
+    let mono_tail_rms = rms(&mono_out[tail_start..]);
+    assert!(
+        mono_tail_rms > avg_ch_rms * 0.60,
+        "mono downmix lost too much tail energy: mono_rms={mono_tail_rms}, avg_ch_rms={avg_ch_rms}"
+    );
+
+    assert!(out_stereo.reverb_tail_level() > 0.0);
+    assert!(out_mono.reverb_tail_level() > 0.0);
+}
+
+#[test]
+fn tuner_mute_overrides_global_bypass_in_both_bypass_modes() {
+    const SR: f64 = 48_000.0;
+    const BLOCK: usize = 256;
+    const LEN: usize = 2048;
+
+    let sine: Vec<f32> = (0..LEN)
+        .map(|i| 0.6 * (2.0 * std::f64::consts::PI * 220.0 * i as f64 / SR).sin() as f32)
+        .collect();
+
+    for mode in [BypassMode::Crossfade, BypassMode::Mute] {
+        let mut params = ParamSnapshot {
+            bypass: true,
+            ..ParamSnapshot::default()
+        };
+        params.tuner.active = true;
+        params.tuner.mute = true;
+
+        let mut graph_mono = AudioGraph::builder()
+            .sample_rate(SR)
+            .max_block_size(BLOCK)
+            .bypass_mode(mode)
+            .params(params)
+            .build();
+        let mut graph_stereo = AudioGraph::builder()
+            .sample_rate(SR)
+            .max_block_size(BLOCK)
+            .bypass_mode(mode)
+            .params(params)
+            .build();
+
+        let mut mono = sine.clone();
+        let mut st_l = sine.clone();
+        let mut st_r = sine.clone();
+
+        for start in (0..LEN).step_by(BLOCK) {
+            let end = (start + BLOCK).min(LEN);
+            graph_mono.process(&mut mono[start..end]);
+            graph_stereo.process_stereo(&mut st_l[start..end], &mut st_r[start..end]);
+        }
+
+        let peak_mono = mono[512..].iter().map(|s| s.abs()).fold(0.0_f32, f32::max);
+        let peak_l = st_l[512..].iter().map(|s| s.abs()).fold(0.0_f32, f32::max);
+        let peak_r = st_r[512..].iter().map(|s| s.abs()).fold(0.0_f32, f32::max);
+        assert!(peak_mono < 1e-5, "{mode:?} mono not muted: peak={peak_mono}");
+        assert!(peak_l < 1e-5, "{mode:?} stereo L not muted: peak={peak_l}");
+        assert!(peak_r < 1e-5, "{mode:?} stereo R not muted: peak={peak_r}");
+    }
+
+    // Mid-stream toggle: start bypassed (Crossfade) with tuner inactive (dry passes), then
+    // enable TUNER_ACTIVE + TUNER_MUTE and verify ramp to silence.
+    let params = ParamSnapshot {
+        bypass: true,
+        ..ParamSnapshot::default()
+    };
+    let mut graph = AudioGraph::builder()
+        .sample_rate(SR)
+        .max_block_size(BLOCK)
+        .bypass_mode(BypassMode::Crossfade)
+        .params(params)
+        .build();
+
+    let mut first_l = sine[..512].to_vec();
+    let mut first_r = vec![0.0_f32; 512];
+    graph.process_stereo(&mut first_l, &mut first_r);
+    assert!(
+        rms(&first_l) > 0.3,
+        "expected dry signal to pass in Crossfade bypass before tuner mute"
+    );
+
+    assert!(graph.set_extended_parameter(TUNER_ACTIVE_ID, 1.0));
+    assert!(graph.set_extended_parameter(TUNER_MUTE_ID, 1.0));
+
+    let mut next_l = sine.clone();
+    let mut next_r = vec![0.0_f32; LEN];
+    for start in (0..LEN).step_by(BLOCK) {
+        let end = (start + BLOCK).min(LEN);
+        graph.process_stereo(&mut next_l[start..end], &mut next_r[start..end]);
+    }
+    let settled_l = next_l[512..].iter().map(|s| s.abs()).fold(0.0_f32, f32::max);
+    let settled_r = next_r[512..].iter().map(|s| s.abs()).fold(0.0_f32, f32::max);
+    assert!(settled_l < 1e-5, "mid-stream tuner mute L failed: {settled_l}");
+    assert!(settled_r < 1e-5, "mid-stream tuner mute R failed: {settled_r}");
+}
+
+#[test]
+fn poll_tuner_end_to_end_pitch_lock_under_amp_and_reverb() {
+    const SR: f64 = 48_000.0;
+    const BLOCK: usize = 256;
+
+    let mut params = ParamSnapshot {
+        input_db: 8.0,
+        ..ParamSnapshot::default()
+    };
+    params.tuner.active = true;
+    params.tuner.mute = false;
+    params.reverb.bypass = false;
+    params.reverb.mix = 40.0;
+
+    let mut graph = AudioGraph::builder()
+        .sample_rate(SR)
+        .max_block_size(BLOCK)
+        .params(params)
+        .model(load_model(&FileSource::Default).unwrap())
+        .cabinet(load_cabinet(&FileSource::Default, SR).unwrap())
+        .build();
+
+    let total_frames = (0.35 * SR) as usize;
+    let mut blocks_since_poll = 0usize;
+    for start in (0..total_frames).step_by(BLOCK) {
+        let len = (total_frames - start).min(BLOCK);
+        let mut l: Vec<f32> = (start..start + len)
+            .map(|i| 0.4 * (2.0 * std::f64::consts::PI * 110.0 * i as f64 / SR).sin() as f32)
+            .collect();
+        let mut r = vec![0.0_f32; len];
+        graph.process_stereo(&mut l, &mut r);
+        blocks_since_poll += 1;
+        if blocks_since_poll >= 6 {
+            let _ = graph.poll_tuner();
+            blocks_since_poll = 0;
+        }
+    }
+    let latest = graph.poll_tuner();
+
+    assert!(latest.locked, "tuner failed to lock on 110 Hz A2: {latest:?}");
+    assert_eq!(latest.midi_note, 45);
+    let err_cents = 1200.0 * (latest.freq_hz as f64 / 110.0).log2();
+    assert!(
+        err_cents.abs() <= 0.5,
+        "A2 pitch error {err_cents:.3} cents exceeds 0.5 cents ({latest:?})"
+    );
+    assert_eq!(graph.outputs().tuner().snapshot(), latest);
+
+    // Switch reference pitch to A4 = 432 Hz and verify 432 Hz locks as MIDI 69 (A4).
+    assert!(graph.set_extended_parameter(TUNER_REF_A4_ID, 432.0));
+    assert_eq!(graph.extended_parameter(TUNER_REF_A4_ID), Some(432.0));
+    graph.reset();
+
+    blocks_since_poll = 0;
+    for start in (0..total_frames).step_by(BLOCK) {
+        let len = (total_frames - start).min(BLOCK);
+        let mut l: Vec<f32> = (start..start + len)
+            .map(|i| 0.4 * (2.0 * std::f64::consts::PI * 432.0 * i as f64 / SR).sin() as f32)
+            .collect();
+        let mut r = vec![0.0_f32; len];
+        graph.process_stereo(&mut l, &mut r);
+        blocks_since_poll += 1;
+        if blocks_since_poll >= 6 {
+            let _ = graph.poll_tuner();
+            blocks_since_poll = 0;
+        }
+    }
+    let latest = graph.poll_tuner();
+
+    assert!(latest.locked, "tuner failed to lock on 432 Hz A4: {latest:?}");
+    assert_eq!(latest.midi_note, 69);
+    assert!(
+        latest.cents.abs() <= 0.5,
+        "432 Hz A4 cents offset {:.3} exceeds 0.5 cents ({latest:?})",
+        latest.cents
+    );
+}
+
+#[test]
+fn reverb_first_live_unbypass_from_idle_is_click_free_while_pre_audio_snaps() {
+    const SR: f64 = 48_000.0;
+    const BLOCK: usize = 256;
+    const PRE_SAMPLES: usize = 2048;
+    const RAMP_BLOCKS: usize = 32; // 8192 samples (~170 ms: > 15 ms ramp + 20 ms pre-delay + FDN onset)
+
+    // --- Part A: Stereo first live unbypass from default REVERB_BYPASS = true ---
+    let mut params = ParamSnapshot {
+        net_bypass: true,
+        cabsim_bypass: true,
+        ..ParamSnapshot::default()
+    };
+    assert!(params.reverb.bypass, "legacy default must start bypassed");
+    params.reverb.mix = 100.0;
+
+    let mut graph = AudioGraph::builder()
+        .sample_rate(SR)
+        .max_block_size(BLOCK)
+        .params(params)
+        .build();
+
+    let mut sample_idx = 0usize;
+    let mut pre_l = 0.0_f32;
+    let mut pre_r = 0.0_f32;
+    for _ in 0..(PRE_SAMPLES / BLOCK) {
+        let mut l: Vec<f32> = (sample_idx..sample_idx + BLOCK)
+            .map(|i| 0.5 * (2.0 * std::f64::consts::PI * 220.0 * i as f64 / SR).sin() as f32)
+            .collect();
+        let mut r = vec![0.0_f32; BLOCK];
+        graph.process_stereo(&mut l, &mut r);
+        pre_l = *l.last().unwrap();
+        pre_r = *r.last().unwrap();
+        sample_idx += BLOCK;
+    }
+    // Sanity check: dry sine is non-zero at the unbypass boundary.
+    assert!(
+        pre_l.abs() > 0.1,
+        "expected non-zero boundary sample before unbypass, got {pre_l}"
+    );
+
+    // Unbypass reverb mid-stream.
+    assert!(graph.set_extended_parameter(REVERB_BYPASS_ID, 0.0));
+
+    let mut max_delta_l = 0.0_f32;
+    let mut max_delta_r = 0.0_f32;
+    let mut boundary_jump_l = 0.0_f32;
+    let mut boundary_jump_r = 0.0_f32;
+    let mut prev_l = pre_l;
+    let mut prev_r = pre_r;
+    let mut tail_l = Vec::new();
+    let mut tail_r = Vec::new();
+
+    for blk in 0..RAMP_BLOCKS {
+        let mut l: Vec<f32> = (sample_idx..sample_idx + BLOCK)
+            .map(|i| 0.5 * (2.0 * std::f64::consts::PI * 220.0 * i as f64 / SR).sin() as f32)
+            .collect();
+        let mut r = vec![0.0_f32; BLOCK];
+        graph.process_stereo(&mut l, &mut r);
+        if blk == 0 {
+            boundary_jump_l = (l[0] - pre_l).abs();
+            boundary_jump_r = (r[0] - pre_r).abs();
+        }
+        for (&sl, &sr) in l.iter().zip(r.iter()) {
+            max_delta_l = max_delta_l.max((sl - prev_l).abs());
+            max_delta_r = max_delta_r.max((sr - prev_r).abs());
+            prev_l = sl;
+            prev_r = sr;
+        }
+        if blk == RAMP_BLOCKS - 1 {
+            tail_l = l;
+            tail_r = r;
+        }
+        sample_idx += BLOCK;
+    }
+
+    assert!(
+        boundary_jump_l < 0.03 && boundary_jump_r < 0.03,
+        "stereo first live unbypass clicked at boundary: jump_l={boundary_jump_l:.5}, jump_r={boundary_jump_r:.5}"
+    );
+    assert!(
+        max_delta_l < 0.03 && max_delta_r < 0.03,
+        "stereo first live unbypass had click during ramp: max_delta_l={max_delta_l:.5}, max_delta_r={max_delta_r:.5}"
+    );
+    let lr_diff = tail_l
+        .iter()
+        .zip(tail_r.iter())
+        .map(|(a, b)| (a - b).abs())
+        .fold(0.0_f32, f32::max);
+    assert!(
+        rms(&tail_l) > 0.01 && lr_diff > 1e-4,
+        "stereo wet reverb did not engage after ramp (rms_l={:.5}, lr_diff={:.5})",
+        rms(&tail_l),
+        lr_diff
+    );
+
+    // --- Part B: Mono first live unbypass from default REVERB_BYPASS = true ---
+    let mut mono_graph = AudioGraph::builder()
+        .sample_rate(SR)
+        .max_block_size(BLOCK)
+        .params(params)
+        .build();
+    let mut m_idx = 0usize;
+    let mut pre_m = 0.0_f32;
+    for _ in 0..(PRE_SAMPLES / BLOCK) {
+        let mut buf: Vec<f32> = (m_idx..m_idx + BLOCK)
+            .map(|i| 0.5 * (2.0 * std::f64::consts::PI * 220.0 * i as f64 / SR).sin() as f32)
+            .collect();
+        mono_graph.process(&mut buf);
+        pre_m = *buf.last().unwrap();
+        m_idx += BLOCK;
+    }
+    assert!(mono_graph.set_extended_parameter(REVERB_BYPASS_ID, 0.0));
+    let mut post_m: Vec<f32> = (m_idx..m_idx + BLOCK)
+        .map(|i| 0.5 * (2.0 * std::f64::consts::PI * 220.0 * i as f64 / SR).sin() as f32)
+        .collect();
+    mono_graph.process(&mut post_m);
+    let mono_jump = (post_m[0] - pre_m).abs();
+    assert!(
+        mono_jump < 0.03,
+        "mono first live unbypass clicked at boundary: jump={mono_jump:.5}"
+    );
+
+    // --- Part C: Pre-audio initial unbypass still snaps cleanly with no fade-in lag ---
+    let mut snap_params = params;
+    snap_params.reverb.predelay_ms = 0.0;
+    let mut fresh_graph = AudioGraph::builder()
+        .sample_rate(SR)
+        .max_block_size(BLOCK)
+        .params(snap_params)
+        .build();
+    // Unbypass BEFORE any audio block has been processed.
+    assert!(fresh_graph.set_extended_parameter(REVERB_BYPASS_ID, 0.0));
+
+    let mut imp_l = vec![0.0_f32; BLOCK];
+    let mut imp_r = vec![0.0_f32; BLOCK];
+    imp_l[0] = 0.5;
+    fresh_graph.process_stereo(&mut imp_l, &mut imp_r);
+    // At mix=100% with snapped input_send=1.0, effective_dry is 0.0 on sample 0
+    // (if it had ramped from 0.0 instead of snapping, imp_l[0] would be ~0.5 dry bleed).
+    assert!(
+        imp_l[0].abs() < 0.05,
+        "pre-audio initial unbypass did not snap (unexpected dry bleed on sample 0: {:.5})",
+        imp_l[0]
+    );
+
+    // --- Part D: Live unbypass after TRAILS = true auto-sleep (F2 regression) ---
+    let mut trails_params = params;
+    trails_params.reverb.bypass = false;
+    trails_params.reverb.trails = true;
+    trails_params.reverb.mix = 100.0;
+    trails_params.reverb.decay_s = 0.2;
+    trails_params.reverb.predelay_ms = 0.0;
+
+    let mut trails_graph = AudioGraph::builder()
+        .sample_rate(SR)
+        .max_block_size(BLOCK)
+        .params(trails_params)
+        .build();
+
+    let mut t_idx = 0usize;
+    // Excite active reverb with 220 Hz sine.
+    for _ in 0..16 {
+        let mut l: Vec<f32> = (t_idx..t_idx + BLOCK)
+            .map(|i| 0.5 * (2.0 * std::f64::consts::PI * 220.0 * i as f64 / SR).sin() as f32)
+            .collect();
+        let mut r = vec![0.0_f32; BLOCK];
+        trails_graph.process_stereo(&mut l, &mut r);
+        t_idx += BLOCK;
+    }
+    assert!(
+        trails_graph.outputs().reverb_tail_level() > 0.0,
+        "expected non-zero reverb tail level before TRAILS=true bypass"
+    );
+
+    // Bypass with TRAILS = true and process silence until auto-sleep engages.
+    assert!(trails_graph.set_extended_parameter(REVERB_BYPASS_ID, 1.0));
+    let mut slept = false;
+    for _ in 0..400 {
+        let mut l = vec![0.0_f32; BLOCK];
+        let mut r = vec![0.0_f32; BLOCK];
+        trails_graph.process_stereo(&mut l, &mut r);
+        if trails_graph.outputs().reverb_tail_level() == 0.0 {
+            slept = true;
+            break;
+        }
+    }
+    assert!(
+        slept,
+        "TRAILS=true reverb tail did not decay to 0.0 within 400 blocks"
+    );
+    // Process additional silence (> auto_sleep_hold_samples = 50 ms) to guarantee enter_idle().
+    for _ in 0..40 {
+        let mut l = vec![0.0_f32; BLOCK];
+        let mut r = vec![0.0_f32; BLOCK];
+        trails_graph.process_stereo(&mut l, &mut r);
+    }
+    assert_eq!(trails_graph.outputs().reverb_tail_level(), 0.0);
+
+    // Feed live 220 Hz sine while idle with NO intermediate set_params call.
+    let mut d_pre_l = 0.0_f32;
+    let mut d_pre_r = 0.0_f32;
+    for _ in 0..(PRE_SAMPLES / BLOCK) {
+        let mut l: Vec<f32> = (t_idx..t_idx + BLOCK)
+            .map(|i| 0.5 * (2.0 * std::f64::consts::PI * 220.0 * i as f64 / SR).sin() as f32)
+            .collect();
+        let mut r = vec![0.0_f32; BLOCK];
+        trails_graph.process_stereo(&mut l, &mut r);
+        d_pre_l = *l.last().unwrap();
+        d_pre_r = *r.last().unwrap();
+        t_idx += BLOCK;
+    }
+    assert!(
+        d_pre_l.abs() > 0.1,
+        "expected non-zero boundary sample before post-auto-sleep unbypass, got {d_pre_l}"
+    );
+    assert_eq!(
+        trails_graph.outputs().reverb_tail_level(),
+        0.0,
+        "reverb should still be idle before unbypass"
+    );
+
+    // Unbypass mid-stream directly from TRAILS=true auto-sleep idle.
+    assert!(trails_graph.set_extended_parameter(REVERB_BYPASS_ID, 0.0));
+
+    let mut d_max_delta_l = 0.0_f32;
+    let mut d_max_delta_r = 0.0_f32;
+    let mut d_boundary_jump_l = 0.0_f32;
+    let mut d_boundary_jump_r = 0.0_f32;
+    let mut d_prev_l = d_pre_l;
+    let mut d_prev_r = d_pre_r;
+    let mut d_tail_l = Vec::new();
+    let mut d_tail_r = Vec::new();
+
+    for blk in 0..RAMP_BLOCKS {
+        let mut l: Vec<f32> = (t_idx..t_idx + BLOCK)
+            .map(|i| 0.5 * (2.0 * std::f64::consts::PI * 220.0 * i as f64 / SR).sin() as f32)
+            .collect();
+        let mut r = vec![0.0_f32; BLOCK];
+        trails_graph.process_stereo(&mut l, &mut r);
+        if blk == 0 {
+            d_boundary_jump_l = (l[0] - d_pre_l).abs();
+            d_boundary_jump_r = (r[0] - d_pre_r).abs();
+        }
+        for (&sl, &sr) in l.iter().zip(r.iter()) {
+            d_max_delta_l = d_max_delta_l.max((sl - d_prev_l).abs());
+            d_max_delta_r = d_max_delta_r.max((sr - d_prev_r).abs());
+            d_prev_l = sl;
+            d_prev_r = sr;
+        }
+        if blk == RAMP_BLOCKS - 1 {
+            d_tail_l = l;
+            d_tail_r = r;
+        }
+        t_idx += BLOCK;
+    }
+
+    assert!(
+        d_boundary_jump_l < 0.03 && d_boundary_jump_r < 0.03,
+        "post-TRAILS auto-sleep unbypass clicked at boundary: jump_l={d_boundary_jump_l:.5}, jump_r={d_boundary_jump_r:.5}"
+    );
+    assert!(
+        d_max_delta_l < 0.03 && d_max_delta_r < 0.03,
+        "post-TRAILS auto-sleep unbypass had click during ramp: max_delta_l={d_max_delta_l:.5}, max_delta_r={d_max_delta_r:.5}"
+    );
+    let d_lr_diff = d_tail_l
+        .iter()
+        .zip(d_tail_r.iter())
+        .map(|(a, b)| (a - b).abs())
+        .fold(0.0_f32, f32::max);
+    assert!(
+        rms(&d_tail_l) > 0.01 && d_lr_diff > 1e-4,
+        "post-TRAILS auto-sleep wet reverb did not re-engage (rms_l={:.5}, lr_diff={:.5})",
+        rms(&d_tail_l),
+        d_lr_diff
+    );
+}
+

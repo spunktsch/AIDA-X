@@ -14,7 +14,10 @@ use std::time::Duration;
 
 use aidadx_core::pipeline::{ParameterIndex, PARAMETERS};
 use aidadx_plugin::editor::AidaPluginEditor;
-use aidadx_plugin::parameters::{AidaParams, ParamIdScheme, PARAMETER_SYMBOLS};
+use aidadx_plugin::parameters::{
+    AidaParams, ParamIdScheme, PARAMETER_SYMBOLS, REVERB_PARAMETERS, TOTAL_NIH_PLUG_PARAMETERS,
+    TUNER_PARAMETERS,
+};
 use aidadx_plugin::plugin_info::CLAP_ID;
 use aidadx_plugin::{AidaXClap, AidaXVst3, PluginOutputs};
 use clap_sys::entry::clap_plugin_entry;
@@ -68,9 +71,9 @@ fn all_24_dpf_parameters_match_names_units_ranges_and_outputs() {
     for scheme in [ParamIdScheme::Clap, ParamIdScheme::Vst3] {
         let params = AidaParams::new(scheme);
         let map = params.param_map();
-        assert_eq!(map.len(), 21);
+        assert_eq!(map.len(), TOTAL_NIH_PLUG_PARAMETERS);
 
-        for (idx, (id, ptr_param, _group)) in map.iter().enumerate() {
+        for (idx, (id, ptr_param, _group)) in map[..PARAMETER_SYMBOLS.len()].iter().enumerate() {
             let desc = &PARAMETERS[idx];
             assert!(
                 id.starts_with(&format!("{}#", desc.symbol)),
@@ -86,6 +89,17 @@ fn all_24_dpf_parameters_match_names_units_ranges_and_outputs() {
                 (default_norm - cur_norm).abs() < 1e-6,
                 "param {idx} ({name}) must initialize to its DPF default"
             );
+        }
+
+        let extended = TUNER_PARAMETERS.iter().chain(REVERB_PARAMETERS.iter());
+        for ((id, ptr_param, _group), desc) in map[PARAMETER_SYMBOLS.len()..].iter().zip(extended) {
+            assert!(
+                id.starts_with(&format!("{}#", desc.symbol)),
+                "extended param ID '{id}' must start with '{}#'",
+                desc.symbol
+            );
+            let name = unsafe { ptr_param.name() };
+            assert_eq!(name, desc.name, "extended param {} name mismatch", desc.symbol);
         }
     }
 

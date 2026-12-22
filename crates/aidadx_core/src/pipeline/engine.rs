@@ -1,12 +1,15 @@
 //! Host-agnostic AIDA-X signal chain, ported from `AidaDSPLoaderPlugin::run()` in
 //! `src/aidadsp-plugin.cpp`.
 //!
-//! Chain (mono on channel 0, mirrored to extra output channels when stereo/multi-channel):
+//! Chain (mono amp/cab/master chain on channel 0, split to true stereo for post-master
+//! reverb, stereo global bypass, and post-bypass tuner mute ramp):
 //!
 //! ```text
-//! input ─┬─ [anti-aliasing LPF] ─ [pre-gain] ─ [EQ if PRE] ─ [neural model] ─ [DC blocker]
-//!        │   ─ [cabinet IR] ─ [EQ if POST] ─ [master] ─┬─ bypass crossfade/mute ─ output
-//!        └────────────────── dry copy ─────────────────┘
+//! input ─┬─► [SPSC DI Tap (if TUNER_ACTIVE)] ──► off-RT MPM poll_tuner()
+//!        ├─► [anti-aliasing LPF] ─ [pre-gain] ─ [EQ if PRE] ─ [neural model] ─ [DC blocker]
+//!        │     ─ [cabinet IR] ─ [EQ if POST] ─ [master] ─► split (L, R) ─► [VintageReverb]
+//!        │                                                                      │
+//!        └──────────────────────────── dry copy (L, R) ─────────────────────────┴─► bypass ─► [TunerMuteRamp] ─► out
 //! ```
 //!
 //! The neural model ([`DynamicModel`]) and the cabinet convolver ([`TwoStageConvolver`])
@@ -30,6 +33,11 @@ pub use super::meter::MINIMUM_METER_DB;
 use super::meter::meter_frame_count;
 use super::outputs::EngineOutputs;
 use super::params::{EqPosition, MidType, ParamSnapshot};
+use super::reverb::VintageReverb;
+use super::tuner::{
+    create_tuner_ring, TunerConsumer, TunerMuteRamp, TunerProcessor, TunerTap,
+    TunerTelemetrySnapshot, DEFAULT_TUNER_RING_CAPACITY,
+};
 
 // The C++ constants are `float`s handed to `double` APIs, so they are rounded through
 // `f32` here, matching `src/aidadsp-plugin.cpp:43-52` and `crate::biquad`.
@@ -113,6 +121,19 @@ pub struct AidaEngine {
     dry: Vec<f32>,
     /// Convolver input copy (`cabsimInplaceBuffer`).
     cab_in: Vec<f32>,
+    /// Pre-allocated right-channel scratch for mono `process()` stereo reverb downmix.
+    reverb_r: Vec<f32>,
+    /// Algorithmic stereo reverb post-master (`TICKET-030`).
+    reverb: VintageReverb,
+
+    /// Lock-free SPSC DI tap producer (audio thread -> tuner processor).
+    tuner_tap: TunerTap,
+    /// Lock-free SPSC DI tap consumer (drained off-RT by `poll_tuner()`).
+    tuner_consumer: TunerConsumer,
+    /// Off-RT MPM pitch detector (`TICKET-028`).
+    tuner_processor: TunerProcessor,
+    /// Click-free 5 ms post-Global-Bypass mute ramp (`TUNER_ACTIVE && TUNER_MUTE`).
+    tuner_mute: TunerMuteRamp,
 
     /// Active neural model (`model`), owned by the audio thread.
     model: Option<Box<DynamicModel>>,
@@ -133,6 +154,7 @@ pub struct AidaEngine {
 impl AidaEngine {
     /// Creates an engine initialized at `48,000 Hz` with default parameters.
     pub fn new() -> Self {
+        let (tuner_tap, tuner_consumer) = create_tuner_ring(DEFAULT_TUNER_RING_CAPACITY);
         let mut engine = Self {
             sample_rate: 48_000.0,
             max_block_size: 1,
@@ -158,6 +180,12 @@ impl AidaEngine {
             treble_freq_smoother: FreqRamp::new(),
             dry: Vec::new(),
             cab_in: Vec::new(),
+            reverb_r: Vec::new(),
+            reverb: VintageReverb::new(48_000.0),
+            tuner_tap,
+            tuner_consumer,
+            tuner_processor: TunerProcessor::new(48_000.0),
+            tuner_mute: TunerMuteRamp::new(48_000.0),
             model: None,
             model_slot: Arc::new(ModelSlot::new()),
             param_first_run: true,
@@ -222,14 +250,19 @@ impl AidaEngine {
     /// `bufferSizeChanged()` + `sampleRateChanged()`: (re)allocate scratch buffers and
     /// recompute every coefficient. Not real-time safe.
     pub fn prepare(&mut self, sample_rate: f64, max_block_size: usize, params: &ParamSnapshot) {
-        self.sample_rate = sample_rate;
+        let sr = if sample_rate.is_finite() && sample_rate > 0.0 {
+            sample_rate
+        } else {
+            48_000.0
+        };
+        self.sample_rate = sr;
         let cap = max_block_size.max(1);
         self.max_block_size = cap;
         self.dry.resize(cap, 0.0);
         self.cab_in.resize(cap, 0.0);
+        self.reverb_r.resize(cap, 0.0);
         self.params = *params;
         let p = *params;
-        let sr = sample_rate;
 
         // AidaToneControl::setSampleRate()
         self.dc_blocker
@@ -300,6 +333,12 @@ impl AidaEngine {
 
         // max 60 fps meter refresh (`(uint32_t)(sr * 0.016666)`)
         self.meter_max_frame_count = meter_frame_count(sr);
+
+        self.reverb.prepare(sr, cap);
+        self.reverb.set_params(&p.reverb);
+        self.tuner_processor.prepare(sr);
+        self.tuner_processor.set_ref_a4(p.tuner.ref_a4);
+        self.tuner_mute.prepare(sr);
 
         self.reset();
     }
@@ -377,6 +416,10 @@ impl AidaEngine {
                 self.param2.target_value() as f32,
             );
         }
+        self.reverb.reset();
+        self.tuner_consumer.discard_all();
+        self.tuner_processor.reset();
+        self.tuner_mute.reset(self.params.tuner.should_mute());
         self.param_first_run = false;
     }
 
@@ -479,8 +522,41 @@ impl AidaEngine {
         if p.param2 != old.param2 {
             self.param2.set_target_value(p.param2 as f64);
         }
+        if p.reverb != old.reverb {
+            self.reverb.set_params(&p.reverb);
+        }
+        if p.tuner != old.tuner {
+            self.tuner_mute.set_muted(p.tuner.should_mute());
+            if p.tuner.ref_a4 != old.tuner.ref_a4 {
+                self.tuner_processor.set_ref_a4(p.tuner.ref_a4);
+            }
+            if p.tuner.active != old.tuner.active {
+                self.tuner_consumer.discard_all();
+                self.tuner_processor.reset();
+            }
+        }
         // NETBYPASS, EQBYPASS, EQPOS and DCBLOCKER are read from `self.params` in process().
         self.params = *p;
+    }
+
+    /// Drains queued raw DI samples from the tuner SPSC ring buffer, runs off-RT MPM pitch
+    /// detection, publishes to `outputs.tuner()`, and returns the latest snapshot.
+    ///
+    /// Call off the audio thread. When `TUNER_ACTIVE` is `false`, discards stale samples,
+    /// resets the pitch detector, clears `outputs.tuner()`, and returns an unlocked snapshot.
+    pub fn poll_tuner(&mut self, outputs: &EngineOutputs) -> TunerTelemetrySnapshot {
+        if !self.params.tuner.active {
+            self.tuner_consumer.discard_all();
+            self.tuner_processor.reset();
+            outputs.tuner().clear();
+            return TunerTelemetrySnapshot::unlocked();
+        }
+        self.tuner_processor.set_ref_a4(self.params.tuner.ref_a4);
+        let telemetry = outputs.tuner();
+        let _ = self
+            .tuner_processor
+            .drain_ring(&mut self.tuner_consumer, telemetry);
+        telemetry.snapshot()
     }
 
     /// Process one mono block in place. Blocks longer than the prepared maximum are split.
@@ -492,41 +568,60 @@ impl AidaEngine {
         }
     }
 
-    /// Processes channel `0` in place and mirrors the resulting mono signal into all
-    /// remaining output channels (`min(ch.len(), first.len())`), ignoring right/extra input
-    /// channels per the C++ stereo AU / standalone behavior (`src/aidadsp-plugin.cpp:1086-1087`).
+    /// Processes multi-channel audio in place.
+    ///
+    /// - `0` channels: installs pending model/cabinet handoffs only.
+    /// - `1` channel: mono [`Self::process`] (downmixing active stereo reverb `0.5 * (L + R)`).
+    /// - `>= 2` channels: true stereo [`Self::process_stereo`] on `(ch0, ch1)` (mono amp chain
+    ///   split to true stereo for post-master reverb, global bypass, and tuner mute), mirroring
+    ///   `ch0` into any additional channels `2..`.
     ///
     /// Zero-allocation and safe on empty channel lists or unequal slice lengths.
     pub fn process_channels(&mut self, channels: &mut [&mut [f32]], outputs: &EngineOutputs) {
-        if let Some((first, rest)) = channels.split_first_mut() {
-            self.process(first, outputs);
-            for ch in rest {
-                let n = ch.len().min(first.len());
-                ch[..n].copy_from_slice(&first[..n]);
+        match channels {
+            [] => self.take_pending(outputs),
+            [mono] => self.process(mono, outputs),
+            [left, right, rest @ ..] => {
+                self.process_stereo(left, right, outputs);
+                for ch in rest {
+                    let n = ch.len().min(left.len());
+                    ch[..n].copy_from_slice(&left[..n]);
+                }
             }
-        } else {
-            self.take_pending(outputs);
         }
     }
 
-    /// Convenience stereo wrapper: processes `left` in place and copies the result into
-    /// `right` (ignoring `right`'s input contents, as in C++ stereo AU).
+    /// True stereo processing: runs the mono amp/cab/master chain on `left`, splits to true
+    /// stereo `(left, right)` for post-master [`VintageReverb`], stereo Global Bypass, stereo
+    /// [`TunerMuteRamp`], and stereo peak metering.
+    ///
+    /// When reverb is idle and tuner mute is settled at unity, takes a bit-exact fast path
+    /// matching mono v1.2.x output (`left == right`). Safe on unequal slice lengths.
     pub fn process_stereo(&mut self, left: &mut [f32], right: &mut [f32], outputs: &EngineOutputs) {
-        self.process(left, outputs);
-        let n = right.len().min(left.len());
-        right[..n].copy_from_slice(&left[..n]);
+        self.take_pending(outputs);
+        let chunk = self.dry.len();
+        let n_common = left.len().min(right.len());
+
+        for (l_block, r_block) in left[..n_common]
+            .chunks_mut(chunk)
+            .zip(right[..n_common].chunks_mut(chunk))
+        {
+            self.process_block_stereo(l_block, r_block, outputs);
+        }
+
+        // Preserve edge-length behavior if `left` is longer than `right`.
+        if left.len() > n_common {
+            for block in left[n_common..].chunks_mut(chunk) {
+                self.process_block(block, outputs);
+            }
+        }
     }
 
-    fn process_block(&mut self, out: &mut [f32], outputs: &EngineOutputs) {
-        let n = out.len();
-        let p = self.params;
-        let smooth_freq = self.is_freq_smoothing_linear();
-        self.dry[..n].copy_from_slice(out);
-
+    fn begin_block_meters(&mut self, n: usize, outputs: &EngineOutputs) -> (f32, f32) {
         // Peak meters (`resetMeters.exchange(false)` or standalone `engine.reset()`)
         let external_reset = outputs.reset_meters.swap(false, Ordering::Relaxed);
         let internal_reset = std::mem::replace(&mut self.meter_reset_pending, false);
-        let (mut meter_in, mut meter_out);
+        let (mut meter_in, meter_out);
         if external_reset || internal_reset {
             outputs.clear_meter_published();
             let floor = db_to_coeff(MINIMUM_METER_DB) as f32;
@@ -541,15 +636,13 @@ impl AidaEngine {
             self.tmp_meter_frames = self.tmp_meter_frames.wrapping_add(n as u32);
         }
         meter_in = self.dry[..n].iter().fold(meter_in, |m, s| m.max(s.abs()));
+        (meter_in, meter_out)
+    }
 
-        // MOD_BUILD web variant early-out (`src/aidadsp-plugin.cpp:994-1001`):
-        // stop DSP processing when muted (< 0.001) and zero-fill output deterministically.
-        if self.bypass_mode == BypassMode::Mute && (self.bypass_gain.peek() as f32) < 0.001 {
-            self.bypass_gain.clear_to_target_value();
-            out.fill(0.0);
-            self.publish_meters(meter_in, meter_out, outputs);
-            return;
-        }
+    fn process_mono_chain(&mut self, out: &mut [f32]) {
+        let n = out.len();
+        let p = self.params;
+        let smooth_freq = self.is_freq_smoothing_linear();
 
         // High-frequency roll-off (anti-aliasing low-pass). `d_isNotZero(v)`: |v| >= FLT_EPSILON.
         let dry = &self.dry[..n];
@@ -601,24 +694,160 @@ impl AidaEngine {
         for s in out.iter_mut() {
             *s *= self.out_level.next() as f32;
         }
+    }
 
-        // Global bypass + output meter
+    fn process_block(&mut self, out: &mut [f32], outputs: &EngineOutputs) {
+        let n = out.len();
+        if n == 0 {
+            return;
+        }
+        self.dry[..n].copy_from_slice(out);
+        if self.params.tuner.active {
+            self.tuner_tap.push_slice(&self.dry[..n]);
+        }
+
+        let (meter_in, mut meter_out) = self.begin_block_meters(n, outputs);
+
+        // MOD_BUILD web variant early-out (`src/aidadsp-plugin.cpp:994-1001`):
+        // stop DSP processing when muted (< 0.001) and zero-fill output deterministically.
+        if self.bypass_mode == BypassMode::Mute && (self.bypass_gain.peek() as f32) < 0.001 {
+            self.bypass_gain.clear_to_target_value();
+            self.reverb.reset();
+            self.reverb.mark_audio_processed();
+            out.fill(0.0);
+            if !self.tuner_mute.is_unity_settled() {
+                self.tuner_mute.process_mono(out);
+            }
+            outputs.set_reverb_tail_level(0.0);
+            self.publish_meters(meter_in, meter_out, outputs);
+            return;
+        }
+
+        self.process_mono_chain(out);
+
+        // Post-master stereo reverb -> mono downmix (skipped when idle for bit-exact parity).
+        if !self.reverb.is_idle() {
+            self.reverb_r[..n].copy_from_slice(out);
+            self.reverb.process_stereo(out, &mut self.reverb_r[..n]);
+            for (l, &r) in out.iter_mut().zip(&self.reverb_r[..n]) {
+                *l = 0.5 * (*l + r);
+            }
+            outputs.set_reverb_tail_level(self.reverb.tail_level());
+        } else {
+            self.reverb.mark_audio_processed();
+            outputs.set_reverb_tail_level(0.0);
+        }
+
+        // Global bypass
         match self.bypass_mode {
             BypassMode::Crossfade => {
                 let dry = &self.dry[..n];
                 for (s, d) in out.iter_mut().zip(dry) {
                     let b = self.bypass_gain.next() as f32;
                     *s = *s * b + *d * (1.0 - b);
-                    meter_out = meter_out.max(s.abs());
                 }
             }
             BypassMode::Mute => {
                 for s in out.iter_mut() {
                     let b = self.bypass_gain.next() as f32;
                     *s *= b;
-                    meter_out = meter_out.max(s.abs());
                 }
             }
+        }
+
+        // Post-Global-Bypass tuner mute ramp (never defeated by Global Bypass).
+        if !self.tuner_mute.is_unity_settled() {
+            self.tuner_mute.process_mono(out);
+        }
+
+        for &s in out.iter() {
+            meter_out = meter_out.max(s.abs());
+        }
+
+        self.publish_meters(meter_in, meter_out, outputs);
+    }
+
+    fn process_block_stereo(
+        &mut self,
+        left: &mut [f32],
+        right: &mut [f32],
+        outputs: &EngineOutputs,
+    ) {
+        let n = left.len();
+        if n == 0 {
+            return;
+        }
+
+        // Bit-exact v1.2.x bypass fast path when reverb is idle and tuner mute is settled at 1.0.
+        if self.reverb.is_idle() && self.tuner_mute.is_unity_settled() {
+            self.process_block(left, outputs);
+            right.copy_from_slice(left);
+            return;
+        }
+
+        self.dry[..n].copy_from_slice(left);
+        if self.params.tuner.active {
+            self.tuner_tap.push_slice(&self.dry[..n]);
+        }
+
+        let (meter_in, mut meter_out) = self.begin_block_meters(n, outputs);
+
+        // MOD_BUILD web variant early-out
+        if self.bypass_mode == BypassMode::Mute && (self.bypass_gain.peek() as f32) < 0.001 {
+            self.bypass_gain.clear_to_target_value();
+            self.reverb.reset();
+            self.reverb.mark_audio_processed();
+            left.fill(0.0);
+            right.fill(0.0);
+            if !self.tuner_mute.is_unity_settled() {
+                self.tuner_mute.process_stereo(left, right);
+            }
+            outputs.set_reverb_tail_level(0.0);
+            self.publish_meters(meter_in, meter_out, outputs);
+            return;
+        }
+
+        // Mono amp/cab/master chain on L, then split to true stereo (L, R).
+        self.process_mono_chain(left);
+        right.copy_from_slice(left);
+
+        // Post-master true stereo reverb.
+        if !self.reverb.is_idle() {
+            self.reverb.process_stereo(left, right);
+            outputs.set_reverb_tail_level(self.reverb.tail_level());
+        } else {
+            self.reverb.mark_audio_processed();
+            outputs.set_reverb_tail_level(0.0);
+        }
+
+        // Stereo Global Bypass: advance `bypass_gain` ONCE per frame, apply to both L and R.
+        match self.bypass_mode {
+            BypassMode::Crossfade => {
+                let dry = &self.dry[..n];
+                for ((l, r), &d) in left.iter_mut().zip(right.iter_mut()).zip(dry) {
+                    let b = self.bypass_gain.next() as f32;
+                    let dry_term = d * (1.0 - b);
+                    *l = *l * b + dry_term;
+                    *r = *r * b + dry_term;
+                }
+            }
+            BypassMode::Mute => {
+                for (l, r) in left.iter_mut().zip(right.iter_mut()) {
+                    let b = self.bypass_gain.next() as f32;
+                    *l *= b;
+                    *r *= b;
+                }
+            }
+        }
+
+        // Post-Global-Bypass stereo tuner mute ramp (phase-locked L & R).
+        if !self.tuner_mute.is_unity_settled() {
+            self.tuner_mute.process_stereo(left, right);
+        }
+
+        // Stereo peak output meter.
+        for (&l, &r) in left.iter().zip(right.iter()) {
+            meter_out = meter_out.max(l.abs()).max(r.abs());
         }
 
         self.publish_meters(meter_in, meter_out, outputs);
@@ -1336,6 +1565,7 @@ mod tests {
             param1: 0.0,
             param2: 0.0,
             dc_blocker: true,
+            ..ParamSnapshot::default()
         };
         let input = noise(1024);
 

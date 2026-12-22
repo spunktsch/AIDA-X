@@ -2,12 +2,33 @@
 //! `nih_plug::prelude::ParamSetter`, [`crate::AidaParams`], and [`crate::FileLoader`]
 //! (`TICKET-007`).
 
-use aidadx_core::pipeline::{EqPosition, MidType, ParameterIndex};
+use aidadx_core::pipeline::{
+    EqPosition, MidType, ParameterIndex, ReverbColor, ReverbMode, TunerAccidentals,
+    TunerDisplayMode, REVERB_ATTACK_ID, REVERB_BYPASS_ID, REVERB_COLOR_ID, REVERB_DAMP_BF_ID,
+    REVERB_DAMP_BM_ID, REVERB_DAMP_HF_ID, REVERB_DAMP_HS_ID, REVERB_DECAY_ID, REVERB_DIFF_EARLY_ID,
+    REVERB_DIFF_LATE_ID, REVERB_FREEZE_ID, REVERB_HICUT_ID, REVERB_LOCUT_ID, REVERB_MIX_ID,
+    REVERB_MODE_ID, REVERB_MOD_DEPTH_ID, REVERB_MOD_RATE_ID, REVERB_PARAMETERS, REVERB_PREDELAY_ID,
+    REVERB_SIZE_ID, REVERB_TRAILS_ID, TUNER_ACCIDENTALS_ID, TUNER_ACTIVE_ID, TUNER_DISPLAY_ID,
+    TUNER_MUTE_ID, TUNER_PARAMETERS, TUNER_REF_A4_ID,
+};
 use aidadx_ui::model::{FileSlotKind, ParamEditSink, UiModel};
 use nih_plug::prelude::*;
 
 use crate::loader::{FileLoader, FileSource};
-use crate::parameters::{AidaParams, EqPositionParam, MidTypeParam};
+use crate::parameters::{
+    AidaParams, EqPositionParam, ExtendedParamDescriptor, MidTypeParam, ReverbColorParam,
+    ReverbModeParam, TunerAccidentalsParam, TunerDisplayModeParam,
+};
+
+fn extended_descriptor(id: u32) -> Option<&'static ExtendedParamDescriptor> {
+    if (TUNER_ACTIVE_ID..=TUNER_ACCIDENTALS_ID).contains(&id) {
+        Some(&TUNER_PARAMETERS[(id - TUNER_ACTIVE_ID) as usize])
+    } else if (REVERB_BYPASS_ID..=REVERB_TRAILS_ID).contains(&id) {
+        Some(&REVERB_PARAMETERS[(id - REVERB_BYPASS_ID) as usize])
+    } else {
+        None
+    }
+}
 
 /// Optional callback invoked when the user clicks the folder `LOAD` icon in one of the
 /// top-bar file slots (`NeuralModel` or `CabinetIr`).
@@ -77,6 +98,9 @@ impl ParamEditSink for NihPlugEditSink<'_, '_> {
     }
 
     fn set_parameter(&mut self, index: ParameterIndex, plain_value: f32) {
+        if !plain_value.is_finite() {
+            return;
+        }
         let desc = index.descriptor();
         let v = plain_value.clamp(desc.min, desc.max);
         match index {
@@ -148,6 +172,140 @@ impl ParamEditSink for NihPlugEditSink<'_, '_> {
         }
     }
 
+    fn begin_extended_edit(&mut self, id: u32) {
+        match id {
+            TUNER_ACTIVE_ID => self.setter.begin_set_parameter(&self.params.tuner_active),
+            TUNER_MUTE_ID => self.setter.begin_set_parameter(&self.params.tuner_mute),
+            TUNER_REF_A4_ID => self.setter.begin_set_parameter(&self.params.tuner_ref_a4),
+            TUNER_DISPLAY_ID => self.setter.begin_set_parameter(&self.params.tuner_display),
+            TUNER_ACCIDENTALS_ID => self
+                .setter
+                .begin_set_parameter(&self.params.tuner_accidentals),
+            REVERB_BYPASS_ID => self.setter.begin_set_parameter(&self.params.reverb_bypass),
+            REVERB_MODE_ID => self.setter.begin_set_parameter(&self.params.reverb_mode),
+            REVERB_COLOR_ID => self.setter.begin_set_parameter(&self.params.reverb_color),
+            REVERB_MIX_ID => self.setter.begin_set_parameter(&self.params.reverb_mix),
+            REVERB_PREDELAY_ID => self
+                .setter
+                .begin_set_parameter(&self.params.reverb_predelay),
+            REVERB_DECAY_ID => self.setter.begin_set_parameter(&self.params.reverb_decay),
+            REVERB_SIZE_ID => self.setter.begin_set_parameter(&self.params.reverb_size),
+            REVERB_ATTACK_ID => self.setter.begin_set_parameter(&self.params.reverb_attack),
+            REVERB_DIFF_EARLY_ID => self
+                .setter
+                .begin_set_parameter(&self.params.reverb_diff_early),
+            REVERB_DIFF_LATE_ID => self
+                .setter
+                .begin_set_parameter(&self.params.reverb_diff_late),
+            REVERB_DAMP_HF_ID => self.setter.begin_set_parameter(&self.params.reverb_damp_hf),
+            REVERB_DAMP_HS_ID => self.setter.begin_set_parameter(&self.params.reverb_damp_hs),
+            REVERB_DAMP_BF_ID => self.setter.begin_set_parameter(&self.params.reverb_damp_bf),
+            REVERB_DAMP_BM_ID => self.setter.begin_set_parameter(&self.params.reverb_damp_bm),
+            REVERB_MOD_RATE_ID => self
+                .setter
+                .begin_set_parameter(&self.params.reverb_mod_rate),
+            REVERB_MOD_DEPTH_ID => self
+                .setter
+                .begin_set_parameter(&self.params.reverb_mod_depth),
+            REVERB_LOCUT_ID => self.setter.begin_set_parameter(&self.params.reverb_locut),
+            REVERB_HICUT_ID => self.setter.begin_set_parameter(&self.params.reverb_hicut),
+            REVERB_FREEZE_ID => self.setter.begin_set_parameter(&self.params.reverb_freeze),
+            REVERB_TRAILS_ID => self.setter.begin_set_parameter(&self.params.reverb_trails),
+            _ => {}
+        }
+    }
+
+    fn set_extended_parameter(&mut self, id: u32, plain_value: f32) {
+        if !plain_value.is_finite() {
+            return;
+        }
+        let Some(desc) = extended_descriptor(id) else {
+            return;
+        };
+        let v = plain_value.clamp(desc.min, desc.max);
+        match id {
+            TUNER_ACTIVE_ID => self.setter.set_parameter(&self.params.tuner_active, v > 0.5),
+            TUNER_MUTE_ID => self.setter.set_parameter(&self.params.tuner_mute, v > 0.5),
+            TUNER_REF_A4_ID => self.setter.set_parameter(&self.params.tuner_ref_a4, v),
+            TUNER_DISPLAY_ID => self.setter.set_parameter(
+                &self.params.tuner_display,
+                TunerDisplayModeParam::from(TunerDisplayMode::from_value(v)),
+            ),
+            TUNER_ACCIDENTALS_ID => self.setter.set_parameter(
+                &self.params.tuner_accidentals,
+                TunerAccidentalsParam::from(TunerAccidentals::from_value(v)),
+            ),
+            REVERB_BYPASS_ID => self
+                .setter
+                .set_parameter(&self.params.reverb_bypass, v > 0.5),
+            REVERB_MODE_ID => self.setter.set_parameter(
+                &self.params.reverb_mode,
+                ReverbModeParam::from(ReverbMode::from_index(v.round() as u32)),
+            ),
+            REVERB_COLOR_ID => self.setter.set_parameter(
+                &self.params.reverb_color,
+                ReverbColorParam::from(ReverbColor::from_index(v.round() as u32)),
+            ),
+            REVERB_MIX_ID => self.setter.set_parameter(&self.params.reverb_mix, v),
+            REVERB_PREDELAY_ID => self.setter.set_parameter(&self.params.reverb_predelay, v),
+            REVERB_DECAY_ID => self.setter.set_parameter(&self.params.reverb_decay, v),
+            REVERB_SIZE_ID => self.setter.set_parameter(&self.params.reverb_size, v),
+            REVERB_ATTACK_ID => self.setter.set_parameter(&self.params.reverb_attack, v),
+            REVERB_DIFF_EARLY_ID => self.setter.set_parameter(&self.params.reverb_diff_early, v),
+            REVERB_DIFF_LATE_ID => self.setter.set_parameter(&self.params.reverb_diff_late, v),
+            REVERB_DAMP_HF_ID => self.setter.set_parameter(&self.params.reverb_damp_hf, v),
+            REVERB_DAMP_HS_ID => self.setter.set_parameter(&self.params.reverb_damp_hs, v),
+            REVERB_DAMP_BF_ID => self.setter.set_parameter(&self.params.reverb_damp_bf, v),
+            REVERB_DAMP_BM_ID => self.setter.set_parameter(&self.params.reverb_damp_bm, v),
+            REVERB_MOD_RATE_ID => self.setter.set_parameter(&self.params.reverb_mod_rate, v),
+            REVERB_MOD_DEPTH_ID => self.setter.set_parameter(&self.params.reverb_mod_depth, v),
+            REVERB_LOCUT_ID => self.setter.set_parameter(&self.params.reverb_locut, v),
+            REVERB_HICUT_ID => self.setter.set_parameter(&self.params.reverb_hicut, v),
+            REVERB_FREEZE_ID => self
+                .setter
+                .set_parameter(&self.params.reverb_freeze, v > 0.5),
+            REVERB_TRAILS_ID => self
+                .setter
+                .set_parameter(&self.params.reverb_trails, v > 0.5),
+            _ => {}
+        }
+    }
+
+    fn end_extended_edit(&mut self, id: u32) {
+        match id {
+            TUNER_ACTIVE_ID => self.setter.end_set_parameter(&self.params.tuner_active),
+            TUNER_MUTE_ID => self.setter.end_set_parameter(&self.params.tuner_mute),
+            TUNER_REF_A4_ID => self.setter.end_set_parameter(&self.params.tuner_ref_a4),
+            TUNER_DISPLAY_ID => self.setter.end_set_parameter(&self.params.tuner_display),
+            TUNER_ACCIDENTALS_ID => self
+                .setter
+                .end_set_parameter(&self.params.tuner_accidentals),
+            REVERB_BYPASS_ID => self.setter.end_set_parameter(&self.params.reverb_bypass),
+            REVERB_MODE_ID => self.setter.end_set_parameter(&self.params.reverb_mode),
+            REVERB_COLOR_ID => self.setter.end_set_parameter(&self.params.reverb_color),
+            REVERB_MIX_ID => self.setter.end_set_parameter(&self.params.reverb_mix),
+            REVERB_PREDELAY_ID => self.setter.end_set_parameter(&self.params.reverb_predelay),
+            REVERB_DECAY_ID => self.setter.end_set_parameter(&self.params.reverb_decay),
+            REVERB_SIZE_ID => self.setter.end_set_parameter(&self.params.reverb_size),
+            REVERB_ATTACK_ID => self.setter.end_set_parameter(&self.params.reverb_attack),
+            REVERB_DIFF_EARLY_ID => self
+                .setter
+                .end_set_parameter(&self.params.reverb_diff_early),
+            REVERB_DIFF_LATE_ID => self.setter.end_set_parameter(&self.params.reverb_diff_late),
+            REVERB_DAMP_HF_ID => self.setter.end_set_parameter(&self.params.reverb_damp_hf),
+            REVERB_DAMP_HS_ID => self.setter.end_set_parameter(&self.params.reverb_damp_hs),
+            REVERB_DAMP_BF_ID => self.setter.end_set_parameter(&self.params.reverb_damp_bf),
+            REVERB_DAMP_BM_ID => self.setter.end_set_parameter(&self.params.reverb_damp_bm),
+            REVERB_MOD_RATE_ID => self.setter.end_set_parameter(&self.params.reverb_mod_rate),
+            REVERB_MOD_DEPTH_ID => self.setter.end_set_parameter(&self.params.reverb_mod_depth),
+            REVERB_LOCUT_ID => self.setter.end_set_parameter(&self.params.reverb_locut),
+            REVERB_HICUT_ID => self.setter.end_set_parameter(&self.params.reverb_hicut),
+            REVERB_FREEZE_ID => self.setter.end_set_parameter(&self.params.reverb_freeze),
+            REVERB_TRAILS_ID => self.setter.end_set_parameter(&self.params.reverb_trails),
+            _ => {}
+        }
+    }
+
     fn select_model(&mut self, source: &str) {
         if let Ok(mut s) = self.params.model_file.write() {
             *s = source.to_owned();
@@ -199,5 +357,125 @@ mod tests {
         sync_ui_model_from_plugin(&mut ui, &params);
         assert_eq!(ui.format_trim_readout(ParameterIndex::INLPF), "66%");
         assert_eq!(ui.format_knob_readout(ParameterIndex::INLEVEL), "0.0 dB");
+        assert!(!ui.params.tuner.active);
+        assert!(ui.params.reverb.bypass);
+    }
+
+    struct MockGuiContext {
+        begins: std::sync::Mutex<Vec<ParamPtr>>,
+        sets: std::sync::Mutex<Vec<(ParamPtr, f32)>>,
+        ends: std::sync::Mutex<Vec<ParamPtr>>,
+    }
+
+    impl MockGuiContext {
+        fn new() -> Self {
+            Self {
+                begins: std::sync::Mutex::new(Vec::new()),
+                sets: std::sync::Mutex::new(Vec::new()),
+                ends: std::sync::Mutex::new(Vec::new()),
+            }
+        }
+    }
+
+    impl GuiContext for MockGuiContext {
+        fn plugin_api(&self) -> PluginApi {
+            PluginApi::Clap
+        }
+
+        fn request_resize(&self) -> bool {
+            false
+        }
+
+        unsafe fn raw_begin_set_parameter(&self, param: ParamPtr) {
+            self.begins.lock().unwrap().push(param);
+        }
+
+        unsafe fn raw_set_parameter_normalized(&self, param: ParamPtr, normalized: f32) {
+            self.sets.lock().unwrap().push((param, normalized));
+        }
+
+        unsafe fn raw_end_set_parameter(&self, param: ParamPtr) {
+            self.ends.lock().unwrap().push(param);
+        }
+
+        fn get_state(&self) -> PluginState {
+            PluginState {
+                version: String::new(),
+                params: Default::default(),
+                fields: Default::default(),
+            }
+        }
+
+        fn set_state(&self, _state: PluginState) {}
+    }
+
+    #[test]
+    fn nih_plug_edit_sink_round_trips_all_25_extended_params_and_rejects_nan() {
+        let engine = crate::AidaEngine::new();
+        let loader = crate::loader::spawn_loader(&engine);
+        let params = AidaParams::new(ParamIdScheme::Clap);
+        let ctx = MockGuiContext::new();
+        let setter = ParamSetter::new(&ctx);
+        let mut sink = NihPlugEditSink::new(&setter, &params, &loader);
+
+        for desc in TUNER_PARAMETERS.iter().chain(REVERB_PARAMETERS.iter()) {
+            let target = if desc.is_bool {
+                if desc.default > 0.5 {
+                    0.0
+                } else {
+                    1.0
+                }
+            } else if desc.is_enum {
+                desc.max
+            } else {
+                (desc.min + desc.max) * 0.5
+            };
+            sink.begin_extended_edit(desc.id);
+            sink.set_extended_parameter(desc.id, target);
+            sink.end_extended_edit(desc.id);
+
+            let (ptr, norm) = *ctx.sets.lock().unwrap().last().expect("set recorded");
+            // SAFETY: `params` outlives `ptr`.
+            let plain = unsafe { ptr.preview_plain(norm) };
+            assert!(
+                (plain - target).abs() < 1e-2,
+                "{} ({}): expected {target}, got {plain}",
+                desc.symbol,
+                desc.id
+            );
+
+            // Non-finite values must be ignored without dispatching any host automation event.
+            let sets_before = ctx.sets.lock().unwrap().len();
+            sink.set_extended_parameter(desc.id, f32::NAN);
+            sink.set_extended_parameter(desc.id, f32::INFINITY);
+            assert_eq!(ctx.sets.lock().unwrap().len(), sets_before);
+        }
+
+        assert_eq!(ctx.begins.lock().unwrap().len(), 25);
+        assert_eq!(ctx.sets.lock().unwrap().len(), 25);
+        assert_eq!(ctx.ends.lock().unwrap().len(), 25);
+
+        // Clamping check: out-of-range values clamp to [min, max].
+        sink.set_extended_parameter(TUNER_REF_A4_ID, 999.0);
+        let (ptr, norm) = *ctx.sets.lock().unwrap().last().unwrap();
+        assert!((unsafe { ptr.preview_plain(norm) } - 465.0).abs() < 1e-3);
+
+        sink.set_extended_parameter(REVERB_MIX_ID, -50.0);
+        let (ptr, norm) = *ctx.sets.lock().unwrap().last().unwrap();
+        assert!((unsafe { ptr.preview_plain(norm) } - 0.0).abs() < 1e-3);
+
+        // Unknown / gap IDs must be ignored cleanly.
+        let sets_before = ctx.sets.lock().unwrap().len();
+        sink.set_extended_parameter(24, 0.5);
+        sink.set_extended_parameter(40, 0.5);
+        sink.set_extended_parameter(76, 0.5);
+        assert_eq!(ctx.sets.lock().unwrap().len(), sets_before);
+
+        // Verify sync_ui_model_from_plugin propagates extended params into UiModel.
+        let outputs = Arc::new(EngineOutputs::new());
+        let mut ui = UiModel::new(outputs);
+        sync_ui_model_from_plugin(&mut ui, &params);
+        assert_eq!(ui.params, params.snapshot());
     }
 }
+

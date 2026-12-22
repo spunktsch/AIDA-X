@@ -1,6 +1,6 @@
 //! Comp 3 Boutique Amp-Head `egui` application shell (`AidaUiApp`, `TICKET-006`, `TICKET-007`).
 //!
-//! Composes the 7 interactive Comp 3 widgets from [`crate::widgets`] across the 4 horizontal
+//! Composes the 9 interactive Comp 3 widgets from [`crate::widgets`] across the 4 horizontal
 //! `16:9` bands (`StageLayout`).
 
 use std::sync::Arc;
@@ -16,12 +16,13 @@ use crate::theme::{
     StageLayout, ACID_LIME_BRIGHT, BAFFLE_BOT_BEVEL_START_UV, BAFFLE_INK, BAFFLE_INNER_BOT_UV,
     BAFFLE_INNER_TOP_UV, BAFFLE_SUB_INK, BAFFLE_TOP_BEVEL_END_UV, BAFFLE_TOP_BEVEL_START_UV,
     BAR_BORDER, CHASSIS_BAFFLE_TOP_UV, CHASSIS_FACEPLATE_TOP_UV, FACEPLATE_HEADERS,
-    HEADER_CHARCOAL, METER_GREEN, SILKSCREEN_BRASS, SILKSCREEN_IVORY, SILKSCREEN_MUTED,
-    STAGE_OBSIDIAN,
+    HEADER_CHARCOAL, METER_GREEN, PILL_ACTIVE_OLIVE, SILKSCREEN_BRASS, SILKSCREEN_IVORY,
+    SILKSCREEN_MUTED, SLOT_BORDER, SLOT_BORDER_HOVER, SLOT_RECESS, STAGE_OBSIDIAN, TUNER_IN_TUNE,
 };
 use crate::widgets::{
-    draw_gear_icon, paint_textured_rect_uv, AidaBatSwitch, AidaFineTuneBar, AidaHeaderFileSlot,
-    AidaKnob, AidaPowerJewel, AidaSignalChainStrip, AidaStandaloneSettingsModal,
+    draw_gear_icon, draw_tuning_fork_icon, paint_textured_rect_uv, AidaBatSwitch, AidaFineTuneBar,
+    AidaHeaderFileSlot, AidaKnob, AidaPowerJewel, AidaReverbBay, AidaSignalChainStrip,
+    AidaStandaloneSettingsModal, AidaTunerOverlay,
 };
 
 /// Named `egui::FontFamily` key for `Lexend` display lettering.
@@ -212,6 +213,43 @@ impl AidaUiApp {
         let _ = self.ensure_initialized(ctx);
         model.poll_engine_outputs();
 
+        if !ctx.wants_keyboard_input() {
+            let (toggle_tuner, pressed_esc) = ctx.input(|i| {
+                let no_global_mod = !i.modifiers.ctrl
+                    && !i.modifiers.command
+                    && !i.modifiers.mac_cmd
+                    && !i.modifiers.alt;
+                let bare_t = no_global_mod
+                    && i.events.iter().any(|ev| {
+                        matches!(
+                            ev,
+                            egui::Event::Key {
+                                key: egui::Key::T,
+                                pressed: true,
+                                repeat: false,
+                                modifiers,
+                                ..
+                            } if !modifiers.ctrl
+                                && !modifiers.command
+                                && !modifiers.mac_cmd
+                                && !modifiers.alt
+                        )
+                    });
+                (bare_t, i.key_pressed(egui::Key::Escape))
+            });
+            if toggle_tuner {
+                model.toggle_tuner_active(sink);
+            } else if pressed_esc {
+                if model.params.tuner.active {
+                    model.set_tuner_active(false, sink);
+                } else if model.reverb_bay_open {
+                    model.reverb_bay_open = false;
+                } else if let Some(audio) = &mut model.standalone_audio {
+                    audio.settings_open = false;
+                }
+            }
+        }
+
         let mut visuals = egui::Visuals::dark();
         visuals.panel_fill = STAGE_OBSIDIAN.to_color32();
         visuals.window_fill = HEADER_CHARCOAL.to_color32();
@@ -243,6 +281,8 @@ impl AidaUiApp {
             });
 
         AidaStandaloneSettingsModal::new(&layout).show(ctx, model, sink);
+        AidaReverbBay::new(&layout).show(ctx, model, sink);
+        AidaTunerOverlay::new(&layout).show(ctx, model, sink);
     }
 }
 
@@ -330,7 +370,95 @@ fn draw_top_header_bar(
     AidaHeaderFileSlot::new(layout, cab_slot_rect, FileSlotKind::CabinetIr, true)
         .show(ui, model, sink);
 
-    let right_edge = rect.right() - pad_x;
+    // Comp 3 Chromatic Tuner button (`TICKET-028`) positioned cleanly between CAB slot & host status.
+    let compact_header = rect.width() < 1080.0;
+    let tuner_w = if compact_header {
+        64.0
+    } else {
+        (rect.width() * 0.064).clamp(72.0, 84.0)
+    };
+    let tuner_h = (slot_h * 0.88).max(24.0);
+    let tuner_gap = if compact_header {
+        4.0
+    } else {
+        (rect.width() * 0.008).clamp(6.0, 10.0)
+    };
+    let tuner_x = cab_slot_rect.right() + tuner_gap;
+    let tuner_rect = Rect::from_min_size(
+        Pos2::new(tuner_x, rect.center().y - tuner_h * 0.5),
+        Vec2::new(tuner_w, tuner_h),
+    );
+    let tuner_active = model.params.tuner.active;
+    let tuner_resp = ui.interact(
+        tuner_rect,
+        Id::new("top_tuner_toggle"),
+        Sense::click().union(Sense::focusable_noninteractive()),
+    );
+    let tuner_fill = if tuner_active {
+        PILL_ACTIVE_OLIVE.to_color32()
+    } else {
+        SLOT_RECESS.to_color32()
+    };
+    let tuner_border = if tuner_active {
+        TUNER_IN_TUNE.to_color32()
+    } else if tuner_resp.hovered() {
+        SLOT_BORDER_HOVER.to_color32()
+    } else {
+        SLOT_BORDER.to_color32()
+    };
+    ui.painter()
+        .rect_filled(tuner_rect, Rounding::same(5.0), tuner_fill);
+    ui.painter().rect_stroke(
+        tuner_rect,
+        Rounding::same(5.0),
+        Stroke::new(if tuner_active { 1.25_f32 } else { 1.0_f32 }, tuner_border),
+    );
+    if tuner_resp.has_focus() {
+        ui.painter().rect_stroke(
+            tuner_rect.expand(1.5),
+            Rounding::same(6.0),
+            Stroke::new(1.5_f32, ACID_LIME_BRIGHT.to_color32()),
+        );
+    }
+    let fork_col = if tuner_active {
+        TUNER_IN_TUNE.to_color32()
+    } else if tuner_resp.hovered() {
+        SILKSCREEN_IVORY.to_color32()
+    } else {
+        SILKSCREEN_BRASS.to_color32()
+    };
+    draw_tuning_fork_icon(
+        ui.painter(),
+        Pos2::new(
+            tuner_rect.left() + if compact_header { 10.5 } else { 13.0 },
+            tuner_rect.center().y,
+        ),
+        (tuner_h * 0.25).clamp(5.5, 7.0),
+        fork_col,
+    );
+    ui.painter().text(
+        Pos2::new(
+            tuner_rect.left() + if compact_header { 19.0 } else { 23.0 },
+            tuner_rect.center().y,
+        ),
+        Align2::LEFT_CENTER,
+        "TUNER",
+        font_ui(layout.ui_font_px(0.0074)),
+        if tuner_active || tuner_resp.hovered() {
+            SILKSCREEN_IVORY.to_color32()
+        } else {
+            SILKSCREEN_BRASS.to_color32()
+        },
+    );
+    let tuner_resp = tuner_resp.on_hover_text("Chromatic Tuner (T) — click or press T to toggle");
+    if tuner_resp.clicked()
+        || (tuner_resp.has_focus()
+            && ui.input(|i| i.key_pressed(egui::Key::Space) || i.key_pressed(egui::Key::Enter)))
+    {
+        model.toggle_tuner_active(sink);
+    }
+
+    let right_edge = rect.right() - if compact_header { 6.0 } else { pad_x };
     let btn_w = (rect.width() * 0.020).max(24.0);
     let reset_rect = Rect::from_min_size(
         Pos2::new(right_edge - btn_w, rect.center().y - slot_h * 0.42),
@@ -382,17 +510,33 @@ fn draw_top_header_bar(
             && ui.input(|i| i.key_pressed(egui::Key::Space) || i.key_pressed(egui::Key::Enter)))
     {
         if let Some(audio) = &mut model.standalone_audio {
-            audio.settings_open = !audio.settings_open;
+            let next_open = !audio.settings_open;
+            audio.settings_open = next_open;
+            if next_open {
+                model.reverb_bay_open = false;
+                if model.params.tuner.active {
+                    model.set_tuner_active(false, sink);
+                }
+            }
         } else {
             model.reset_all_parameters(sink);
         }
     }
 
-    let cpu_bar_w = (rect.width() * 0.024).max(26.0);
+    let cpu_bar_w = if compact_header {
+        22.0
+    } else {
+        (rect.width() * 0.024).max(26.0)
+    };
     let cpu_bar_h = (rect.height() * 0.16).max(6.0);
+    let cpu_gap = if compact_header {
+        5.0
+    } else {
+        rect.width() * 0.008
+    };
     let cpu_bar_rect = Rect::from_min_size(
         Pos2::new(
-            reset_rect.left() - rect.width() * 0.008 - cpu_bar_w,
+            reset_rect.left() - cpu_gap - cpu_bar_w,
             rect.center().y - cpu_bar_h * 0.5,
         ),
         Vec2::new(cpu_bar_w, cpu_bar_h),
@@ -416,7 +560,10 @@ fn draw_top_header_bar(
         ui.painter()
             .rect_filled(fill_rect, Rounding::same(1.0), METER_GREEN.to_color32());
     }
-    let cpu_label_pos = Pos2::new(cpu_bar_rect.left() - 6.0, rect.center().y);
+    let cpu_label_pos = Pos2::new(
+        cpu_bar_rect.left() - if compact_header { 4.0 } else { 6.0 },
+        rect.center().y,
+    );
     let cpu_galley = ui.painter().layout_no_wrap(
         "CPU".to_owned(),
         font_ui(layout.ui_font_px(0.0076)),
@@ -429,12 +576,43 @@ fn draw_top_header_bar(
         SILKSCREEN_MUTED.to_color32(),
     );
 
-    ui.painter().text(
-        Pos2::new(cpu_left - rect.width() * 0.012, rect.center().y),
-        Align2::RIGHT_CENTER,
-        model.format_host_audio_status(),
-        font_mono(layout.ui_font_px(0.0080)),
-        SILKSCREEN_MUTED.to_color32(),
+    let host_gap = if compact_header {
+        6.0
+    } else {
+        rect.width() * 0.012
+    };
+    let host_right = cpu_left - host_gap;
+    let host_font = font_mono(layout.ui_font_px(0.0080));
+    let host_col = SILKSCREEN_MUTED.to_color32();
+    let host_galley = if compact_header {
+        ui.painter().layout_no_wrap(
+            model.format_host_audio_status_compact(),
+            host_font,
+            host_col,
+        )
+    } else {
+        let full = ui.painter().layout_no_wrap(
+            model.format_host_audio_status(),
+            host_font.clone(),
+            host_col,
+        );
+        if host_right - full.size().x >= tuner_rect.right() + 8.0 {
+            full
+        } else {
+            ui.painter().layout_no_wrap(
+                model.format_host_audio_status_compact(),
+                host_font,
+                host_col,
+            )
+        }
+    };
+    ui.painter().galley(
+        Pos2::new(
+            host_right - host_galley.size().x,
+            rect.center().y - host_galley.size().y * 0.5,
+        ),
+        host_galley,
+        host_col,
     );
 }
 

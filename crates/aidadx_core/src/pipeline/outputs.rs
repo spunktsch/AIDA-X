@@ -5,6 +5,7 @@ use std::fmt;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use super::params::{ModelInputSize, ParameterIndex};
+use super::tuner::AtomicTunerTelemetry;
 
 /// Lock-free `f32` backed by [`AtomicU32`] bit casts (`f32::to_bits` / `f32::from_bits`).
 ///
@@ -67,6 +68,10 @@ pub struct EngineOutputs {
     /// only arms [`Self::reset_meters`] once per published window (matching DPF
     /// `parameterChanged` -> `resetOnNextIdle` -> `uiIdle`).
     meter_published: AtomicBool,
+    /// Lock-free Chromatic Tuner pitch telemetry (`TICKET-028`).
+    tuner: AtomicTunerTelemetry,
+    /// Linear reverb tail energy level for UI pill glow (`TICKET-030`).
+    reverb_tail_level: AtomicF32,
 }
 
 impl EngineOutputs {
@@ -79,6 +84,8 @@ impl EngineOutputs {
             meter_out: AtomicF32::new(0.0),
             reset_meters: AtomicBool::new(true),
             meter_published: AtomicBool::new(false),
+            tuner: AtomicTunerTelemetry::new(),
+            reverb_tail_level: AtomicF32::new(0.0),
         }
     }
 
@@ -146,6 +153,30 @@ impl EngineOutputs {
             _ => None,
         }
     }
+
+    /// Returns a reference to the lock-free Chromatic Tuner telemetry bridge.
+    #[inline]
+    pub fn tuner(&self) -> &AtomicTunerTelemetry {
+        &self.tuner
+    }
+
+    /// Returns the latest linear reverb tail energy level (`>= 0.0`).
+    #[inline]
+    pub fn reverb_tail_level(&self) -> f32 {
+        self.reverb_tail_level.load(Ordering::Relaxed)
+    }
+
+    /// Publishes the latest linear reverb tail energy level (RT-safe; non-finite or
+    /// negative values are sanitized to `0.0`).
+    #[inline]
+    pub fn set_reverb_tail_level(&self, level: f32) {
+        let sanitized = if level.is_finite() && level > 0.0 {
+            level
+        } else {
+            0.0
+        };
+        self.reverb_tail_level.store(sanitized, Ordering::Relaxed);
+    }
 }
 
 impl Default for EngineOutputs {
@@ -206,5 +237,36 @@ mod tests {
         assert_eq!(out.take_meters(), (0.5, 0.6));
         assert!(!out.reset_meters.load(Ordering::Relaxed));
         assert!(format!("{out:?}").contains("0.5"));
+    }
+
+    #[test]
+    fn outputs_tuner_and_reverb_tail_level_round_trip_and_sanitize() {
+        use super::super::tuner::TunerTelemetrySnapshot;
+
+        let out = EngineOutputs::new();
+        assert_eq!(out.tuner().snapshot(), TunerTelemetrySnapshot::unlocked());
+        assert_eq!(out.reverb_tail_level(), 0.0);
+
+        let snap = TunerTelemetrySnapshot {
+            freq_hz: 440.0,
+            cents: -0.25,
+            clarity: 0.96,
+            midi_note: 69,
+            locked: true,
+        };
+        out.tuner().publish(&snap);
+        assert_eq!(out.tuner().snapshot(), snap);
+        out.tuner().clear();
+        assert_eq!(out.tuner().snapshot(), TunerTelemetrySnapshot::unlocked());
+
+        out.set_reverb_tail_level(0.35);
+        assert_eq!(out.reverb_tail_level(), 0.35);
+        out.set_reverb_tail_level(-0.5);
+        assert_eq!(out.reverb_tail_level(), 0.0);
+        out.set_reverb_tail_level(f32::NAN);
+        assert_eq!(out.reverb_tail_level(), 0.0);
+        out.set_reverb_tail_level(f32::INFINITY);
+        assert_eq!(out.reverb_tail_level(), 0.0);
+        assert!(format!("{out:?}").contains("reverb_tail_level"));
     }
 }
