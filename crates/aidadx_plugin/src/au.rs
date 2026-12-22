@@ -20,8 +20,9 @@ use std::time::Instant;
 use aidadx_core::pipeline::{
     create_tuner_ring, AidaEngine, ExtendedParamDescriptor, ParamSnapshot, ParameterIndex,
     TunerConsumer, TunerProcessor, TunerTap, TunerTelemetrySnapshot, DEFAULT_TUNER_RING_CAPACITY,
-    PARAMETERS, REVERB_BYPASS_ID, REVERB_PARAMETERS, REVERB_PARAM_COUNT, REVERB_TRAILS_ID,
-    STATE_DEFAULT_FILE, TUNER_ACCIDENTALS_ID, TUNER_ACTIVE_ID, TUNER_PARAMETERS, TUNER_PARAM_COUNT,
+    GATE_BYPASS_ID, GATE_LOOKAHEAD_ID, GATE_PARAMETERS, GATE_PARAM_COUNT, PARAMETERS,
+    REVERB_BYPASS_ID, REVERB_PARAMETERS, REVERB_PARAM_COUNT, REVERB_TRAILS_ID, STATE_DEFAULT_FILE,
+    TUNER_ACCIDENTALS_ID, TUNER_ACTIVE_ID, TUNER_PARAMETERS, TUNER_PARAM_COUNT,
 };
 
 use crate::audio::PluginOutputs;
@@ -46,35 +47,41 @@ pub const AU_COCOA_VIEW_CLASS_NAME: &str = "CocoaAUView_aufx_aida_Aida";
 
 /// Legacy DPF parameter count (`0..=20` inputs + `21..=23` read-only meter outputs).
 pub const AU_LEGACY_PARAMETER_COUNT: usize = PARAMETERS.len();
-/// Extended parameter count (`35..=39` Tuner + `56..=75` Reverb).
-pub const AU_EXTENDED_PARAMETER_COUNT: usize = TUNER_PARAM_COUNT + REVERB_PARAM_COUNT;
-/// Total parameter count exposed to Audio Unit hosts (`24` legacy + `25` extended = `49`).
+/// Extended parameter count (`24..=34` Gate + `35..=39` Tuner + `56..=75` Reverb).
+pub const AU_EXTENDED_PARAMETER_COUNT: usize =
+    GATE_PARAM_COUNT + TUNER_PARAM_COUNT + REVERB_PARAM_COUNT;
+/// Total parameter count exposed to Audio Unit hosts (`24` legacy + `36` extended = `60`).
 pub const AU_TOTAL_PARAMETERS: usize = AU_LEGACY_PARAMETER_COUNT + AU_EXTENDED_PARAMETER_COUNT;
-/// Canonical IDs of the 25 extended AU parameters (`35..=39`, `56..=75`).
+/// Canonical IDs of the 36 extended AU parameters (`24..=34`, `35..=39`, `56..=75`).
 pub const AU_EXTENDED_PARAMETER_IDS: [u32; AU_EXTENDED_PARAMETER_COUNT] = [
-    35, 36, 37, 38, 39, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74,
-    75,
+    24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 56, 57, 58, 59, 60, 61, 62, 63,
+    64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75,
 ];
-/// Canonical IDs of all 49 AU parameters (`0..=23`, `35..=39`, `56..=75`) returned by
+/// Canonical IDs of all 60 AU parameters (`0..=23`, `24..=34`, `35..=39`, `56..=75`) returned by
 /// `kAudioUnitProperty_ParameterList`.
 pub const AU_PARAMETER_IDS: [u32; AU_TOTAL_PARAMETERS] = [
-    0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 35, 36,
-    37, 38, 39, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75,
+    0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25,
+    26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65,
+    66, 67, 68, 69, 70, 71, 72, 73, 74, 75,
 ];
 
-/// Returns `true` when `id` is a valid canonical AU parameter ID (`0..=23`, `35..=39`, `56..=75`).
+/// Returns `true` when `id` is a valid canonical AU parameter ID (`0..=23`, `24..=34`, `35..=39`,
+/// `56..=75`).
 #[inline]
 pub const fn is_valid_au_param_id(id: u32) -> bool {
     id < AU_LEGACY_PARAMETER_COUNT as u32
+        || (id >= GATE_BYPASS_ID && id <= GATE_LOOKAHEAD_ID)
         || (id >= TUNER_ACTIVE_ID && id <= TUNER_ACCIDENTALS_ID)
         || (id >= REVERB_BYPASS_ID && id <= REVERB_TRAILS_ID)
 }
 
-/// Returns the static [`ExtendedParamDescriptor`] for an extended AU parameter ID (`35..=39` or
-/// `56..=75`), or `None` for legacy/gap IDs.
+/// Returns the static [`ExtendedParamDescriptor`] for an extended AU parameter ID (`24..=34`,
+/// `35..=39`, or `56..=75`), or `None` for legacy/gap IDs.
 #[inline]
 pub fn extended_descriptor(id: u32) -> Option<&'static ExtendedParamDescriptor> {
-    if (TUNER_ACTIVE_ID..=TUNER_ACCIDENTALS_ID).contains(&id) {
+    if (GATE_BYPASS_ID..=GATE_LOOKAHEAD_ID).contains(&id) {
+        Some(&GATE_PARAMETERS[(id - GATE_BYPASS_ID) as usize])
+    } else if (TUNER_ACTIVE_ID..=TUNER_ACCIDENTALS_ID).contains(&id) {
         Some(&TUNER_PARAMETERS[(id - TUNER_ACTIVE_ID) as usize])
     } else if (REVERB_BYPASS_ID..=REVERB_TRAILS_ID).contains(&id) {
         Some(&REVERB_PARAMETERS[(id - REVERB_BYPASS_ID) as usize])
@@ -906,7 +913,9 @@ impl AuPluginCore {
             };
             guard.params = snap.params;
         }
+        let prev_latency = self.engine.latency_samples();
         self.engine.set_params(&self.params_rt);
+        let new_latency = self.engine.latency_samples();
         self.engine.reset();
         self.outputs.reset_meters.store(true, Ordering::Relaxed);
         self.outputs.set_reverb_tail_level(0.0);
@@ -931,6 +940,13 @@ impl AuPluginCore {
             K_AUDIO_UNIT_SCOPE_GLOBAL,
             0,
         );
+        if prev_latency != new_latency {
+            self.notify_property_listeners(
+                K_AUDIO_UNIT_PROPERTY_LATENCY,
+                K_AUDIO_UNIT_SCOPE_GLOBAL,
+                0,
+            );
+        }
         self.notify_property_listeners(
             K_AUDIO_UNIT_PROPERTY_PRESENT_PRESET,
             K_AUDIO_UNIT_SCOPE_GLOBAL,
@@ -981,8 +997,10 @@ impl AuPluginCore {
 
         let cap = self.max_frames_per_slice as usize;
         self.resize_scratch(cap);
+        let prev_latency = self.engine.latency_samples();
         self.engine
             .prepare(self.in_sample_rate, cap, &self.params_rt);
+        let new_latency = self.engine.latency_samples();
         self.engine.reset();
         self.telemetry
             .sample_rate_hz
@@ -992,6 +1010,13 @@ impl AuPluginCore {
             .store(self.max_frames_per_slice, Ordering::Relaxed);
         self.queue_persisted_files();
         self.initialized = true;
+        if prev_latency != new_latency {
+            self.notify_property_listeners(
+                K_AUDIO_UNIT_PROPERTY_LATENCY,
+                K_AUDIO_UNIT_SCOPE_GLOBAL,
+                0,
+            );
+        }
         NO_ERR
     }
 
@@ -1107,13 +1132,22 @@ impl AuPluginCore {
             .params_rt
             .get_extended_param(param)
             .unwrap_or(desc.default);
+        let prev_latency = self.engine.latency_samples();
         let _ = self.params_rt.set_extended_param(param, clamped);
         self.engine.set_params(&self.params_rt);
+        let new_latency = self.engine.latency_samples();
         if let Ok(mut guard) = self.bridge.state.lock() {
             let _ = guard.params.set_extended_param(param, clamped);
         }
         if (prev - clamped).abs() > f32::EPSILON {
             self.notify_property_listeners(PROP_DPF_PARAM, K_AUDIO_UNIT_SCOPE_GLOBAL, param);
+        }
+        if prev_latency != new_latency {
+            self.notify_property_listeners(
+                K_AUDIO_UNIT_PROPERTY_LATENCY,
+                K_AUDIO_UNIT_SCOPE_GLOBAL,
+                0,
+            );
         }
         NO_ERR
     }
@@ -1535,6 +1569,8 @@ impl AuPluginCore {
                 let labels: &[&str] = match elem {
                     4 => &["POST", "PRE"],
                     10 => &["PEAK", "BANDPASS"],
+                    32 => &["PRE", "POST", "DUAL"],
+                    33 => &["MANUAL", "ADAPTIVE"],
                     38 => &["Needle", "Strobe"],
                     39 => &["Sharp", "Flat"],
                     57 => &[
@@ -1585,6 +1621,22 @@ impl AuPluginCore {
                             "BANDPASS".to_owned()
                         } else {
                             "PEAK".to_owned()
+                        }
+                    }
+                    32 => {
+                        const LABELS: [&str; 3] = ["PRE", "POST", "DUAL"];
+                        let idx = if val.is_finite() {
+                            val.round().clamp(0.0, (LABELS.len() - 1) as f32) as usize
+                        } else {
+                            2
+                        };
+                        LABELS[idx].to_owned()
+                    }
+                    33 => {
+                        if val > 0.5 {
+                            "ADAPTIVE".to_owned()
+                        } else {
+                            "MANUAL".to_owned()
                         }
                     }
                     38 => {
@@ -1663,7 +1715,17 @@ impl AuPluginCore {
                 ptr::write_unaligned(out_data.cast::<u32>(), count);
                 NO_ERR
             }
-            K_AUDIO_UNIT_PROPERTY_LATENCY | K_AUDIO_UNIT_PROPERTY_TAIL_TIME => {
+            K_AUDIO_UNIT_PROPERTY_LATENCY => {
+                let latency_secs = if self.out_sample_rate.is_finite() && self.out_sample_rate > 0.0
+                {
+                    self.engine.latency_samples() as f64 / self.out_sample_rate
+                } else {
+                    0.0
+                };
+                ptr::write_unaligned(out_data.cast::<f64>(), latency_secs);
+                NO_ERR
+            }
+            K_AUDIO_UNIT_PROPERTY_TAIL_TIME => {
                 ptr::write_unaligned(out_data.cast::<f64>(), 0.0);
                 NO_ERR
             }
@@ -2778,7 +2840,8 @@ mod macos_cf {
     use std::ptr;
 
     use aidadx_core::pipeline::{
-        ParamSnapshot, ParameterIndex, PARAMETERS, REVERB_PARAMETERS, TUNER_PARAMETERS,
+        ParamSnapshot, ParameterIndex, GATE_PARAMETERS, PARAMETERS, REVERB_PARAMETERS,
+        TUNER_PARAMETERS,
     };
 
     use super::{
@@ -3118,7 +3181,7 @@ mod macos_cf {
                 CFRelease(states_arr.cast_const());
             }
 
-            // `"params"` array: 21 legacy + 25 extended single-entry `{ SYMBOL: Float32 }` dicts
+            // `"params"` array: 21 legacy + 36 extended single-entry `{ SYMBOL: Float32 }` dicts
             let params_arr = CFArrayCreateMutable(
                 ptr::null(),
                 (21 + AU_EXTENDED_PARAMETER_COUNT) as isize,
@@ -3159,7 +3222,11 @@ mod macos_cf {
                         CFRelease(v_ref);
                     }
                 }
-                for desc in TUNER_PARAMETERS.iter().chain(REVERB_PARAMETERS.iter()) {
+                for desc in GATE_PARAMETERS
+                    .iter()
+                    .chain(TUNER_PARAMETERS.iter())
+                    .chain(REVERB_PARAMETERS.iter())
+                {
                     let val: f32 = snap.params.get_extended_param(desc.id).unwrap_or(desc.default);
                     let k_ref = cf_string_from_str(desc.symbol);
                     let v_ref = CFNumberCreate(
@@ -3287,7 +3354,7 @@ mod macos_cf {
             {
                 // Reset all parameters to canonical defaults before applying the saved array so
                 // legacy v1.2.x AU presets (containing only the 21 legacy DPF symbols) cleanly
-                // reset omitted Tuner/Reverb parameters to bypassed/inactive defaults while
+                // reset omitted Gate/Tuner/Reverb parameters to bypassed/inactive defaults while
                 // preserving auval's minimal-ClassInfo (no "data"/"params") behavior.
                 out_snap.params = ParamSnapshot::new();
                 let n = CFArrayGetCount(params_ptr);
@@ -3329,7 +3396,11 @@ mod macos_cf {
                         }
                     }
                     if !matched {
-                        for desc in TUNER_PARAMETERS.iter().chain(REVERB_PARAMETERS.iter()) {
+                        for desc in GATE_PARAMETERS
+                            .iter()
+                            .chain(TUNER_PARAMETERS.iter())
+                            .chain(REVERB_PARAMETERS.iter())
+                        {
                             if desc.symbol == sym {
                                 let _ = out_snap
                                     .params

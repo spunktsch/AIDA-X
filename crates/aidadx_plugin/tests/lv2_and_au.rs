@@ -1355,8 +1355,9 @@ fn au_plugin_factory_passes_auval_lifecycle_formats_parameters_render_and_state(
         );
         assert_eq!(in_place, 1);
 
-        // 4. `ParameterList` & all 49 `ParameterInfo` records (`0..=20` writable, `17` "Bypass",
-        //    `21..=23` `MeterReadOnly`, `35..=39` Tuner writable, `56..=75` Reverb writable).
+        // 4. `ParameterList` & all 60 `ParameterInfo` records (`0..=20` writable, `17` "Bypass",
+        //    `21..=23` `MeterReadOnly`, `24..=34` Gate writable, `35..=39` Tuner writable,
+        //    `56..=75` Reverb writable).
         let mut param_ids = [0u32; AU_TOTAL_PARAMETERS];
         let mut list_sz = mem::size_of_val(&param_ids) as u32;
         assert_eq!(
@@ -1401,7 +1402,7 @@ fn au_plugin_factory_passes_auval_lifecycle_formats_parameters_render_and_state(
             }
         }
         let mut bad_val = 0.0f32;
-        for gap_id in [24u32, 34, 40, 55, 76, 99] {
+        for gap_id in [40u32, 55, 76, 99] {
             assert_eq!(
                 get_param(
                     self_ptr,
@@ -1892,7 +1893,7 @@ fn auv2_extended_params_round_trip_and_stereo_reverb_render() {
         let render_fn: AuRenderFn =
             mem::transmute(((*iface_ptr).lookup)(K_AUDIO_UNIT_RENDER_SELECT));
 
-        // Round-trip every one of the 25 extended parameter IDs (35..=39, 56..=75).
+        // Round-trip every one of the 36 extended parameter IDs (24..=34, 35..=39, 56..=75).
         for &id in &AU_EXTENDED_PARAMETER_IDS {
             let desc = extended_descriptor(id).expect("descriptor must exist");
             let target = if desc.is_bool {
@@ -2459,6 +2460,268 @@ fn au_apply_class_info_resets_dirty_reverb_tail_and_tuner_mute_for_legacy_preset
     );
 
     assert_eq!(core.uninitialize(), NO_ERR);
+}
+
+#[test]
+fn auv2_gate_pdc_latency_property_and_class_info_persistence() {
+    use aidadx_plugin::au::{
+        AuClassInfoSnapshot, AudioStreamBasicDescription, K_AUDIO_UNIT_PROPERTY_CLASS_INFO,
+        K_AUDIO_UNIT_PROPERTY_LATENCY, K_AUDIO_UNIT_PROPERTY_STREAM_FORMAT,
+        K_AUDIO_UNIT_PROPERTY_TAIL_TIME, K_AUDIO_UNIT_SCOPE_INPUT, K_AUDIO_UNIT_SCOPE_OUTPUT,
+    };
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    static LATENCY_NOTIFICATIONS: AtomicU32 = AtomicU32::new(0);
+    unsafe extern "C" fn on_latency_changed(
+        _user_data: *mut c_void,
+        _unit: AudioUnit,
+        prop: u32,
+        _scope: u32,
+        _elem: u32,
+    ) {
+        if prop == K_AUDIO_UNIT_PROPERTY_LATENCY {
+            LATENCY_NOTIFICATIONS.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    unsafe {
+        LATENCY_NOTIFICATIONS.store(0, Ordering::Relaxed);
+        let desc = AudioComponentDescription {
+            component_type: AU_COMPONENT_TYPE,
+            component_sub_type: AU_COMPONENT_SUBTYPE,
+            component_manufacturer: AU_COMPONENT_MANUFACTURER,
+            component_flags: 0,
+            component_flags_mask: 0,
+        };
+        let open_instance = || -> *mut c_void {
+            let iface_ptr = create_au_instance(&desc);
+            assert!(!iface_ptr.is_null());
+            let self_ptr = iface_ptr.cast::<c_void>();
+            assert_eq!(((*iface_ptr).open)(self_ptr, self_ptr), NO_ERR);
+            self_ptr
+        };
+        let self_ptr = open_instance();
+        let iface_ptr = self_ptr.cast::<AudioComponentPlugInInterface>();
+        let lookup = (*iface_ptr).lookup;
+        let init_fn: AuInitFn = mem::transmute(lookup(K_AUDIO_UNIT_INITIALIZE_SELECT));
+        let uninit_fn: AuInitFn = mem::transmute(lookup(K_AUDIO_UNIT_UNINITIALIZE_SELECT));
+        let get_prop: AuGetPropFn = mem::transmute(lookup(K_AUDIO_UNIT_GET_PROPERTY_SELECT));
+        let set_prop: AuSetPropFn = mem::transmute(lookup(K_AUDIO_UNIT_SET_PROPERTY_SELECT));
+        let get_param: AuGetParamFn = mem::transmute(lookup(K_AUDIO_UNIT_GET_PARAMETER_SELECT));
+        let set_param: AuSetParamFn = mem::transmute(lookup(K_AUDIO_UNIT_SET_PARAMETER_SELECT));
+        let add_listener: AuAddPropListenerFn =
+            mem::transmute(lookup(K_AUDIO_UNIT_ADD_PROPERTY_LISTENER_SELECT));
+
+        let stereo_asbd = AudioStreamBasicDescription::canonical_float32(48_000.0, 2);
+        let asbd_sz = mem::size_of::<AudioStreamBasicDescription>() as u32;
+        assert_eq!(
+            set_prop(
+                self_ptr,
+                K_AUDIO_UNIT_PROPERTY_STREAM_FORMAT,
+                K_AUDIO_UNIT_SCOPE_INPUT,
+                0,
+                (&stereo_asbd as *const AudioStreamBasicDescription).cast(),
+                asbd_sz,
+            ),
+            NO_ERR
+        );
+        assert_eq!(
+            set_prop(
+                self_ptr,
+                K_AUDIO_UNIT_PROPERTY_STREAM_FORMAT,
+                K_AUDIO_UNIT_SCOPE_OUTPUT,
+                0,
+                (&stereo_asbd as *const AudioStreamBasicDescription).cast(),
+                asbd_sz,
+            ),
+            NO_ERR
+        );
+        assert_eq!(init_fn(self_ptr), NO_ERR);
+        assert_eq!(
+            add_listener(
+                self_ptr,
+                K_AUDIO_UNIT_PROPERTY_LATENCY,
+                on_latency_changed,
+                ptr::null_mut(),
+            ),
+            NO_ERR
+        );
+
+        let read_f64_prop = |inst: *mut c_void, prop: u32| -> f64 {
+            let iface = inst.cast::<AudioComponentPlugInInterface>();
+            let gp: AuGetPropFn = mem::transmute(((*iface).lookup)(K_AUDIO_UNIT_GET_PROPERTY_SELECT));
+            let mut val: f64 = -1.0;
+            let mut sz = mem::size_of::<f64>() as u32;
+            assert_eq!(
+                gp(
+                    inst,
+                    prop,
+                    K_AUDIO_UNIT_SCOPE_GLOBAL,
+                    0,
+                    (&mut val as *mut f64).cast(),
+                    &mut sz,
+                ),
+                NO_ERR
+            );
+            val
+        };
+
+        // Default: gate bypassed, lookahead OFF -> 0.0 s latency.
+        assert_eq!(read_f64_prop(self_ptr, K_AUDIO_UNIT_PROPERTY_LATENCY), 0.0);
+        assert_eq!(read_f64_prop(self_ptr, K_AUDIO_UNIT_PROPERTY_TAIL_TIME), 0.0);
+
+        // Enable lookahead while gate is still bypassed -> latency MUST remain 0.0 s.
+        assert_eq!(
+            set_param(self_ptr, 34, K_AUDIO_UNIT_SCOPE_GLOBAL, 0, 1.0, 0),
+            NO_ERR
+        );
+        assert_eq!(read_f64_prop(self_ptr, K_AUDIO_UNIT_PROPERTY_LATENCY), 0.0);
+        assert_eq!(LATENCY_NOTIFICATIONS.load(Ordering::Relaxed), 0);
+
+        // Unbypass gate -> active + lookahead ON @ 48 kHz = 72.0 / 48000.0 s (1.5 ms).
+        assert_eq!(
+            set_param(self_ptr, 24, K_AUDIO_UNIT_SCOPE_GLOBAL, 0, 0.0, 0),
+            NO_ERR
+        );
+        let active_lat = read_f64_prop(self_ptr, K_AUDIO_UNIT_PROPERTY_LATENCY);
+        let expected_lat = 72.0 / 48_000.0;
+        assert!(
+            (active_lat - expected_lat).abs() < 1e-12,
+            "expected latency {expected_lat}, got {active_lat}"
+        );
+        assert_eq!(LATENCY_NOTIFICATIONS.load(Ordering::Relaxed), 1);
+
+        // Configure non-default Gate params and capture ClassInfo snapshot.
+        assert_eq!(
+            set_param(self_ptr, 25, K_AUDIO_UNIT_SCOPE_GLOBAL, 0, -42.0, 0),
+            NO_ERR
+        );
+        assert_eq!(
+            set_param(self_ptr, 32, K_AUDIO_UNIT_SCOPE_GLOBAL, 0, 0.0, 0),
+            NO_ERR
+        ); // PRE
+        assert_eq!(
+            set_param(self_ptr, 33, K_AUDIO_UNIT_SCOPE_GLOBAL, 0, 0.0, 0),
+            NO_ERR
+        ); // MANUAL
+
+        let mut snap_ptr: *mut AuClassInfoSnapshot = ptr::null_mut();
+        let mut ptr_sz = mem::size_of::<*mut AuClassInfoSnapshot>() as u32;
+        assert_eq!(
+            get_prop(
+                self_ptr,
+                K_AUDIO_UNIT_PROPERTY_CLASS_INFO,
+                K_AUDIO_UNIT_SCOPE_GLOBAL,
+                0,
+                (&mut snap_ptr as *mut *mut AuClassInfoSnapshot).cast(),
+                &mut ptr_sz,
+            ),
+            NO_ERR
+        );
+        let snap = *Box::from_raw(snap_ptr);
+        assert!(!snap.params.gate.bypass);
+        assert!(snap.params.gate.lookahead);
+        assert!((snap.params.gate.threshold_db - (-42.0)).abs() < 1e-5);
+        assert_eq!(
+            snap.params.gate.position,
+            aidadx_core::pipeline::GatePosition::Pre
+        );
+        assert_eq!(
+            snap.params.gate.mode,
+            aidadx_core::pipeline::GateMode::Manual
+        );
+
+        // Disabling lookahead returns latency to 0.0 s and notifies listener.
+        assert_eq!(
+            set_param(self_ptr, 34, K_AUDIO_UNIT_SCOPE_GLOBAL, 0, 0.0, 0),
+            NO_ERR
+        );
+        assert_eq!(read_f64_prop(self_ptr, K_AUDIO_UNIT_PROPERTY_LATENCY), 0.0);
+        assert_eq!(LATENCY_NOTIFICATIONS.load(Ordering::Relaxed), 2);
+
+        // Restore saved ClassInfo onto a fresh 48 kHz instance -> restores Gate params & latency.
+        let self2 = open_instance();
+        let iface2 = self2.cast::<AudioComponentPlugInInterface>();
+        let lookup2 = (*iface2).lookup;
+        let init2: AuInitFn = mem::transmute(lookup2(K_AUDIO_UNIT_INITIALIZE_SELECT));
+        let uninit2: AuInitFn = mem::transmute(lookup2(K_AUDIO_UNIT_UNINITIALIZE_SELECT));
+        let set_prop2: AuSetPropFn = mem::transmute(lookup2(K_AUDIO_UNIT_SET_PROPERTY_SELECT));
+        let get_param2: AuGetParamFn = mem::transmute(lookup2(K_AUDIO_UNIT_GET_PARAMETER_SELECT));
+        assert_eq!(
+            set_prop2(
+                self2,
+                K_AUDIO_UNIT_PROPERTY_STREAM_FORMAT,
+                K_AUDIO_UNIT_SCOPE_INPUT,
+                0,
+                (&stereo_asbd as *const AudioStreamBasicDescription).cast(),
+                asbd_sz,
+            ),
+            NO_ERR
+        );
+        assert_eq!(
+            set_prop2(
+                self2,
+                K_AUDIO_UNIT_PROPERTY_STREAM_FORMAT,
+                K_AUDIO_UNIT_SCOPE_OUTPUT,
+                0,
+                (&stereo_asbd as *const AudioStreamBasicDescription).cast(),
+                asbd_sz,
+            ),
+            NO_ERR
+        );
+        assert_eq!(init2(self2), NO_ERR);
+        assert_eq!(
+            set_prop2(
+                self2,
+                K_AUDIO_UNIT_PROPERTY_CLASS_INFO,
+                K_AUDIO_UNIT_SCOPE_GLOBAL,
+                0,
+                (&(&snap as *const AuClassInfoSnapshot) as *const *const AuClassInfoSnapshot)
+                    .cast(),
+                mem::size_of::<*const AuClassInfoSnapshot>() as u32,
+            ),
+            NO_ERR
+        );
+        let restored_lat = read_f64_prop(self2, K_AUDIO_UNIT_PROPERTY_LATENCY);
+        assert!((restored_lat - expected_lat).abs() < 1e-12);
+        for (id, expected) in [(24u32, 0.0f32), (25, -42.0), (32, 0.0), (33, 0.0), (34, 1.0)] {
+            let mut got = -999.0f32;
+            assert_eq!(
+                get_param2(self2, id, K_AUDIO_UNIT_SCOPE_GLOBAL, 0, &mut got),
+                NO_ERR
+            );
+            assert!((got - expected).abs() < 1e-5, "param {id}: expected {expected}, got {got}");
+        }
+
+        // Restoring a legacy ClassInfo (defaults) resets Gate to bypassed & 0.0 s latency.
+        let legacy_snap = AuClassInfoSnapshot::default();
+        assert_eq!(
+            set_prop2(
+                self2,
+                K_AUDIO_UNIT_PROPERTY_CLASS_INFO,
+                K_AUDIO_UNIT_SCOPE_GLOBAL,
+                0,
+                (&(&legacy_snap as *const AuClassInfoSnapshot)
+                    as *const *const AuClassInfoSnapshot)
+                    .cast(),
+                mem::size_of::<*const AuClassInfoSnapshot>() as u32,
+            ),
+            NO_ERR
+        );
+        assert_eq!(read_f64_prop(self2, K_AUDIO_UNIT_PROPERTY_LATENCY), 0.0);
+        let mut bypass_val = 0.0f32;
+        assert_eq!(
+            get_param2(self2, 24, K_AUDIO_UNIT_SCOPE_GLOBAL, 0, &mut bypass_val),
+            NO_ERR
+        );
+        assert_eq!(bypass_val, 1.0);
+
+        let _ = get_param;
+        assert_eq!(uninit2(self2), NO_ERR);
+        assert_eq!(((*iface2).close)(self2), NO_ERR);
+        assert_eq!(uninit_fn(self_ptr), NO_ERR);
+        assert_eq!(((*iface_ptr).close)(self_ptr), NO_ERR);
+    }
 }
 
 

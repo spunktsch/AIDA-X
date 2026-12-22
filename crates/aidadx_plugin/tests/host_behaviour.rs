@@ -32,7 +32,8 @@ use clap_sys::stream::{clap_istream, clap_ostream};
 use clap_sys::version::CLAP_VERSION;
 
 use aidadx_plugin::parameters::{
-    PARAMETER_SYMBOLS, REVERB_PARAMETERS, TOTAL_NIH_PLUG_PARAMETERS, TUNER_PARAMETERS,
+    GATE_PARAMETERS, PARAMETER_SYMBOLS, REVERB_PARAMETERS, TOTAL_NIH_PLUG_PARAMETERS,
+    TUNER_PARAMETERS,
 };
 use aidadx_plugin::plugin_info::CLAP_ID;
 use aidadx_plugin::{AidaEngine, ParamSnapshot, PluginOutputs};
@@ -412,6 +413,14 @@ impl Instance {
             (ext.select.unwrap())(self.plugin, id)
         }
     }
+
+    fn latency(&self) -> u32 {
+        use clap_sys::ext::latency::{clap_plugin_latency, CLAP_EXT_LATENCY};
+        unsafe {
+            let ext = Self::ext::<clap_plugin_latency>(self.plugin, CLAP_EXT_LATENCY);
+            (ext.get.unwrap())(self.plugin)
+        }
+    }
 }
 
 impl Drop for Instance {
@@ -473,10 +482,18 @@ fn param_ids_are_dpf_indices() {
         let info = plugin.param_info(index);
         let expected_id = if (index as usize) < PARAMETER_SYMBOLS.len() {
             index
-        } else if (index as usize) < PARAMETER_SYMBOLS.len() + TUNER_PARAMETERS.len() {
-            TUNER_PARAMETERS[index as usize - PARAMETER_SYMBOLS.len()].id
+        } else if (index as usize) < PARAMETER_SYMBOLS.len() + GATE_PARAMETERS.len() {
+            GATE_PARAMETERS[index as usize - PARAMETER_SYMBOLS.len()].id
+        } else if (index as usize)
+            < PARAMETER_SYMBOLS.len() + GATE_PARAMETERS.len() + TUNER_PARAMETERS.len()
+        {
+            TUNER_PARAMETERS[index as usize - PARAMETER_SYMBOLS.len() - GATE_PARAMETERS.len()].id
         } else {
-            REVERB_PARAMETERS[index as usize - PARAMETER_SYMBOLS.len() - TUNER_PARAMETERS.len()].id
+            REVERB_PARAMETERS[index as usize
+                - PARAMETER_SYMBOLS.len()
+                - GATE_PARAMETERS.len()
+                - TUNER_PARAMETERS.len()]
+            .id
         };
         assert_eq!(info.id, expected_id, "CLAP id of parameter {index}");
         assert!(info.min_value <= info.default_value && info.default_value <= info.max_value);
@@ -1061,7 +1078,11 @@ fn extended_parameters_round_trip_through_clap_events_and_state() {
     a.activate(48_000.0, 64, 256);
 
     let mut targets: Vec<(clap_id, f64)> = Vec::new();
-    for desc in TUNER_PARAMETERS.iter().chain(REVERB_PARAMETERS.iter()) {
+    for desc in GATE_PARAMETERS
+        .iter()
+        .chain(TUNER_PARAMETERS.iter())
+        .chain(REVERB_PARAMETERS.iter())
+    {
         let v = if desc.is_bool {
             if desc.default > 0.5 {
                 0.0
@@ -1216,6 +1237,11 @@ fn legacy_preset_load_resets_dirty_tuner_and_reverb_on_live_instance() {
     let dirty_and_verify = |plugin: &mut Instance| {
         // First activate Reverb (unfrozen) and Tuner (unmuted so audio passes to verify L != R).
         let setup_ev = Events::param(&[
+            (24, 0.0),   // GATE_BYPASS = false (active)
+            (25, -40.0), // GATE_THRESH = -40 dB
+            (32, 0.0),   // GATE_POS = PRE
+            (33, 0.0),   // GATE_MODE = MANUAL
+            (34, 1.0),   // GATE_LOOKAHEAD = true
             (35, 1.0),   // TUNER_ACTIVE = true
             (36, 0.0),   // TUNER_MUTE = false
             (37, 432.0), // TUNER_REF_A4 = 432 Hz
@@ -1251,6 +1277,9 @@ fn legacy_preset_load_resets_dirty_tuner_and_reverb_on_live_instance() {
         let freeze_ev = Events::param(&[(74, 1.0)]);
         let _ = plugin.process(&[silence.clone(), silence.clone()], 512, &freeze_ev);
 
+        assert!((plugin.value(24) - 0.0).abs() < 1e-6, "GATE_BYPASS should be dirty (0.0)");
+        assert!((plugin.value(25) - (-40.0)).abs() < 1e-2, "GATE_THRESH should be dirty (-40.0)");
+        assert!((plugin.value(34) - 1.0).abs() < 1e-6, "GATE_LOOKAHEAD should be dirty (1.0)");
         assert!((plugin.value(35) - 1.0).abs() < 1e-6, "TUNER_ACTIVE should be dirty (1.0)");
         assert!((plugin.value(37) - 432.0).abs() < 1e-2, "TUNER_REF_A4 should be dirty (432.0)");
         assert!((plugin.value(56) - 0.0).abs() < 1e-6, "REVERB_BYPASS should be dirty (0.0)");
@@ -1259,7 +1288,11 @@ fn legacy_preset_load_resets_dirty_tuner_and_reverb_on_live_instance() {
     };
 
     let assert_all_extended_defaults = |plugin: &Instance, context: &str| {
-        for desc in TUNER_PARAMETERS.iter().chain(REVERB_PARAMETERS.iter()) {
+        for desc in GATE_PARAMETERS
+            .iter()
+            .chain(TUNER_PARAMETERS.iter())
+            .chain(REVERB_PARAMETERS.iter())
+        {
             let got = plugin.value(desc.id);
             let tol = if desc.is_bool || desc.is_enum { 1e-6 } else { 1e-2 };
             assert!(
@@ -1347,7 +1380,7 @@ fn legacy_preset_load_resets_dirty_tuner_and_reverb_on_live_instance() {
         );
     }
 
-    // 3. Verify v1.3+ state with explicit Reverb & Tuner values preserves those values.
+    // 3. Verify v1.3+ state with explicit Gate, Tuner & Reverb values preserves those values.
     dirty_and_verify(&mut plugin);
     let v13_saved = plugin.save();
     // Reset to defaults via legacy DPF blob first.
@@ -1355,6 +1388,11 @@ fn legacy_preset_load_resets_dirty_tuner_and_reverb_on_live_instance() {
     assert_all_extended_defaults(&plugin, "reset before v1.3+ restore");
     // Restore v1.3+ state and verify explicit extended values are NOT overwritten by defaults.
     assert!(plugin.load(&v13_saved, usize::MAX), "v1.3+ state must load");
+    assert!((plugin.value(24) - 0.0).abs() < 1e-6, "v1.3+ GATE_BYPASS must be preserved");
+    assert!((plugin.value(25) - (-40.0)).abs() < 1e-2, "v1.3+ GATE_THRESH must be preserved");
+    assert!((plugin.value(32) - 0.0).abs() < 1e-6, "v1.3+ GATE_POS must be preserved");
+    assert!((plugin.value(33) - 0.0).abs() < 1e-6, "v1.3+ GATE_MODE must be preserved");
+    assert!((plugin.value(34) - 1.0).abs() < 1e-6, "v1.3+ GATE_LOOKAHEAD must be preserved");
     assert!((plugin.value(35) - 1.0).abs() < 1e-6, "v1.3+ TUNER_ACTIVE must be preserved");
     assert!((plugin.value(36) - 0.0).abs() < 1e-6, "v1.3+ TUNER_MUTE must be preserved");
     assert!((plugin.value(37) - 432.0).abs() < 1e-2, "v1.3+ TUNER_REF_A4 must be preserved");
@@ -1367,6 +1405,49 @@ fn legacy_preset_load_resets_dirty_tuner_and_reverb_on_live_instance() {
     assert!((plugin.value(60) - 0.0).abs() < 1e-2, "v1.3+ REVERB_PREDELAY must be preserved");
     assert!((plugin.value(74) - 1.0).abs() < 1e-6, "v1.3+ REVERB_FREEZE must be preserved");
     assert!((plugin.value(75) - 0.0).abs() < 1e-6, "v1.3+ REVERB_TRAILS must be preserved");
+}
+
+#[test]
+fn clap_pdc_reports_gate_lookahead_latency() {
+    let mut plugin = Instance::new();
+    plugin.activate(48_000.0, 64, 256);
+    assert_eq!(plugin.latency(), 0, "default bypassed gate must report 0 latency");
+
+    let silence = vec![0.0f32; 64];
+    // Lookahead ON while bypassed -> latency must stay 0.
+    let ev = Events::param(&[(34, 1.0)]);
+    let _ = plugin.process(std::slice::from_ref(&silence), 64, &ev);
+    assert_eq!(
+        plugin.latency(),
+        0,
+        "lookahead ON while gate bypassed must report 0 latency"
+    );
+
+    // Activate gate with lookahead ON @ 48 kHz -> 72 samples (1.5 ms).
+    let ev = Events::param(&[(24, 0.0)]);
+    let _ = plugin.process(std::slice::from_ref(&silence), 64, &ev);
+    assert_eq!(
+        plugin.latency(),
+        72,
+        "active gate with lookahead ON @ 48 kHz must report 72 samples"
+    );
+
+    // Disable lookahead while gate stays active -> 0 samples.
+    let ev = Events::param(&[(34, 0.0)]);
+    let _ = plugin.process(std::slice::from_ref(&silence), 64, &ev);
+    assert_eq!(
+        plugin.latency(),
+        0,
+        "active gate with lookahead OFF must report 0 latency"
+    );
+
+    // Re-enable lookahead, then verify bypassing gate clears latency back to 0.
+    let ev = Events::param(&[(34, 1.0)]);
+    let _ = plugin.process(std::slice::from_ref(&silence), 64, &ev);
+    assert_eq!(plugin.latency(), 72);
+    let ev = Events::param(&[(24, 1.0)]);
+    let _ = plugin.process(&[silence], 64, &ev);
+    assert_eq!(plugin.latency(), 0);
 }
 
 

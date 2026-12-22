@@ -160,6 +160,7 @@ pub struct AidaX<F: HostFormat> {
     loader: Arc<FileLoader>,
     tuner_tap: TunerTap,
     tuner_poller: Arc<PluginTunerPoller>,
+    last_reported_latency: u32,
     _format: PhantomData<fn() -> F>,
 }
 
@@ -182,6 +183,7 @@ impl<F: HostFormat> Default for AidaX<F> {
             loader,
             tuner_tap,
             tuner_poller,
+            last_reported_latency: 0,
             _format: PhantomData,
         }
     }
@@ -328,7 +330,7 @@ impl<F: HostFormat> Plugin for AidaX<F> {
         &mut self,
         _audio_io_layout: &AudioIOLayout,
         buffer_config: &BufferConfig,
-        _context: &mut impl InitContext<Self>,
+        context: &mut impl InitContext<Self>,
     ) -> bool {
         self.telemetry.sample_rate_hz.store(
             buffer_config.sample_rate.round().max(1.0) as u32,
@@ -343,6 +345,9 @@ impl<F: HostFormat> Plugin for AidaX<F> {
             buffer_config.max_buffer_size as usize,
             &snapshot,
         );
+        let latency = self.engine.latency_samples() as u32;
+        context.set_latency_samples(latency);
+        self.last_reported_latency = latency;
         self.load_files_from_state(buffer_config.sample_rate as f64);
         true
     }
@@ -357,12 +362,17 @@ impl<F: HostFormat> Plugin for AidaX<F> {
         &mut self,
         buffer: &mut Buffer,
         _aux: &mut AuxiliaryBuffers,
-        _context: &mut impl ProcessContext<Self>,
+        context: &mut impl ProcessContext<Self>,
     ) -> ProcessStatus {
         let samples = buffer.samples();
         let t0 = Instant::now();
         let snapshot = self.params.snapshot();
         self.engine.set_params(&snapshot);
+        let latency = self.engine.latency_samples() as u32;
+        if latency != self.last_reported_latency {
+            context.set_latency_samples(latency);
+            self.last_reported_latency = latency;
+        }
 
         // Wait-free DI tap on channel 0 before DSP mutates the buffer (zero alloc, zero lock).
         if snapshot.tuner.active {
@@ -601,5 +611,41 @@ mod tests {
             locked_snap.locked && locked_snap.midi_note == 69 && (locked_snap.freq_hz - 440.0).abs() < 1.0,
             "expected clean 440 Hz lock after 96k->48k switch, got {locked_snap:?}"
         );
+    }
+
+    struct RecordingInitContext {
+        latencies: std::cell::RefCell<Vec<u32>>,
+    }
+
+    impl InitContext<AidaXClap> for RecordingInitContext {
+        fn plugin_api(&self) -> PluginApi {
+            PluginApi::Clap
+        }
+
+        fn execute(&self, _task: ()) {}
+
+        fn set_latency_samples(&self, samples: u32) {
+            self.latencies.borrow_mut().push(samples);
+        }
+
+        fn set_current_voice_capacity(&self, _capacity: u32) {}
+    }
+
+    #[test]
+    fn nih_plug_initialize_reports_initial_zero_latency() {
+        let mut plugin = AidaXClap::default();
+        let layout = AidaXClap::AUDIO_IO_LAYOUTS[0];
+        let cfg = BufferConfig {
+            sample_rate: 48_000.0,
+            min_buffer_size: Some(64),
+            max_buffer_size: 64,
+            process_mode: ProcessMode::Realtime,
+        };
+        let mut init_ctx = RecordingInitContext {
+            latencies: std::cell::RefCell::new(Vec::new()),
+        };
+        assert!(plugin.initialize(&layout, &cfg, &mut init_ctx));
+        assert_eq!(*init_ctx.latencies.borrow(), vec![0]);
+        assert_eq!(plugin.last_reported_latency, 0);
     }
 }

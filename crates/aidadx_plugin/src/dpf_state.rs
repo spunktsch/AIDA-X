@@ -432,6 +432,7 @@ mod tests {
             assert_eq!(params.eq_pos.value(), EqPositionParam::Pre);
             assert_eq!(params.mid_type.value(), MidTypeParam::Bandpass);
             let snap = params.snapshot();
+            assert!(snap.gate.bypass, "legacy preset must keep gate bypassed");
             assert!(!snap.tuner.active, "legacy preset must keep tuner inactive");
             assert!(snap.reverb.bypass, "legacy preset must keep reverb bypassed");
         }

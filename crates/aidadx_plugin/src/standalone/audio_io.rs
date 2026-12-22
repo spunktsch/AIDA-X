@@ -7,9 +7,10 @@ use std::time::Instant;
 
 use aidadx_core::pipeline::{
     create_tuner_ring, AudioGraph, EngineOutputs, ParamSnapshot, ParameterIndex, TunerConsumer,
-    TunerProcessor, TunerTap, DEFAULT_TUNER_RING_CAPACITY, PARAMETERS, REVERB_BYPASS_ID,
-    REVERB_PARAMETERS, REVERB_PARAM_COUNT, REVERB_TRAILS_ID, TUNER_ACCIDENTALS_ID, TUNER_ACTIVE_ID,
-    TUNER_PARAMETERS, TUNER_PARAM_COUNT,
+    TunerProcessor, TunerTap, DEFAULT_TUNER_RING_CAPACITY, GATE_BYPASS_ID, GATE_LOOKAHEAD_ID,
+    GATE_PARAMETERS, GATE_PARAM_COUNT, PARAMETERS, REVERB_BYPASS_ID, REVERB_PARAMETERS,
+    REVERB_PARAM_COUNT, REVERB_TRAILS_ID, TUNER_ACCIDENTALS_ID, TUNER_ACTIVE_ID, TUNER_PARAMETERS,
+    TUNER_PARAM_COUNT,
 };
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{BufferSize, SampleFormat, Stream, StreamConfig, SupportedBufferSize};
@@ -92,28 +93,31 @@ impl SpscSampleRing {
     }
 }
 
-/// Number of extended parameters (`5` Tuner + `20` Reverb = `25`).
-pub const EXTENDED_PARAM_COUNT: usize = TUNER_PARAM_COUNT + REVERB_PARAM_COUNT;
+/// Number of extended parameters (`11` Gate + `5` Tuner + `20` Reverb = `36`).
+pub const EXTENDED_PARAM_COUNT: usize = GATE_PARAM_COUNT + TUNER_PARAM_COUNT + REVERB_PARAM_COUNT;
 
-/// Canonical IDs of all 25 extended parameters (`35..=39`, `56..=75`) in dense slot order.
+/// Canonical IDs of all 36 extended parameters (`24..=34`, `35..=39`, `56..=75`) in dense slot order.
 pub const EXTENDED_PARAM_IDS: [u32; EXTENDED_PARAM_COUNT] = [
-    35, 36, 37, 38, 39, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74,
-    75,
+    24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 56, 57, 58, 59, 60, 61, 62, 63,
+    64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75,
 ];
 
-/// Maps a canonical extended parameter ID (`35..=39`, `56..=75`) to its dense slot (`0..25`).
+/// Maps a canonical extended parameter ID (`24..=34`, `35..=39`, `56..=75`) to its dense slot
+/// (`0..36`).
 #[inline]
 pub const fn extended_id_to_slot(id: u32) -> Option<usize> {
-    if id >= TUNER_ACTIVE_ID && id <= TUNER_ACCIDENTALS_ID {
-        Some((id - TUNER_ACTIVE_ID) as usize)
+    if id >= GATE_BYPASS_ID && id <= GATE_LOOKAHEAD_ID {
+        Some((id - GATE_BYPASS_ID) as usize)
+    } else if id >= TUNER_ACTIVE_ID && id <= TUNER_ACCIDENTALS_ID {
+        Some(GATE_PARAM_COUNT + (id - TUNER_ACTIVE_ID) as usize)
     } else if id >= REVERB_BYPASS_ID && id <= REVERB_TRAILS_ID {
-        Some(TUNER_PARAM_COUNT + (id - REVERB_BYPASS_ID) as usize)
+        Some(GATE_PARAM_COUNT + TUNER_PARAM_COUNT + (id - REVERB_BYPASS_ID) as usize)
     } else {
         None
     }
 }
 
-/// Wait-free UI -> audio thread bridge for all 21 legacy + 25 extended input parameters.
+/// Wait-free UI -> audio thread bridge for all 21 legacy + 36 extended input parameters.
 pub struct AtomicParamBridge {
     values: [AtomicU32; 21],
     extended_values: [AtomicU32; EXTENDED_PARAM_COUNT],
@@ -135,10 +139,12 @@ impl AtomicParamBridge {
         });
         let extended_values = std::array::from_fn(|slot| {
             let id = EXTENDED_PARAM_IDS[slot];
-            let default = if slot < TUNER_PARAM_COUNT {
-                TUNER_PARAMETERS[slot].default
+            let default = if slot < GATE_PARAM_COUNT {
+                GATE_PARAMETERS[slot].default
+            } else if slot < GATE_PARAM_COUNT + TUNER_PARAM_COUNT {
+                TUNER_PARAMETERS[slot - GATE_PARAM_COUNT].default
             } else {
-                REVERB_PARAMETERS[slot - TUNER_PARAM_COUNT].default
+                REVERB_PARAMETERS[slot - GATE_PARAM_COUNT - TUNER_PARAM_COUNT].default
             };
             let v = snapshot.get_extended_param(id).unwrap_or(default);
             AtomicU32::new(v.to_bits())
@@ -159,8 +165,8 @@ impl AtomicParamBridge {
         }
     }
 
-    /// Publishes a single extended parameter value (`35..=39`, `56..=75`) from the UI thread
-    /// without locking. Rejects non-finite values and unknown/gap IDs.
+    /// Publishes a single extended parameter value (`24..=34`, `35..=39`, `56..=75`) from the UI
+    /// thread without locking. Rejects non-finite values and unknown/gap IDs.
     pub fn store_extended_parameter(&self, id: u32, plain: f32) -> bool {
         if !plain.is_finite() {
             return false;
