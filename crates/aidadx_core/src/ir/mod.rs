@@ -23,6 +23,7 @@
 
 mod decode;
 mod resample;
+pub mod spatial;
 
 #[cfg(test)]
 mod tests;
@@ -36,6 +37,7 @@ use crate::convolver::{
 
 pub use decode::{decode_ir_bytes, DecodedIr, IrFormat};
 pub use resample::{resample, resampled_len};
+pub use spatial::{blend_irs, IrMicType, SpatialIrCoords, SpatialIrGrid};
 
 /// Error returned by the IR loader.
 #[derive(Debug)]
