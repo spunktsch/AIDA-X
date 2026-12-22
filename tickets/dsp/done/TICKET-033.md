@@ -1,6 +1,6 @@
 ---
 id: TICKET-033
-status: review
+status: done
 assignee: unassigned
 priority: high
 created: 2026-12-22
@@ -29,4 +29,4 @@ Port upstream `AidaDSP/AIDA-X` `feature/aidax-v1.2.0` (commit `260e3f4`) stacked
 - [x] Tests written
 - [x] Self-review passed
 - [x] PR created
-- [ ] Merged
+- [x] Merged
