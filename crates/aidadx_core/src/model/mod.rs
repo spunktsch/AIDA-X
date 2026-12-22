@@ -5,12 +5,14 @@
 //! `AtomicModel` need an inference backend: `rtneural` (default, real-time,
 //! C++ RTNeural via FFI) or `candle` (offline). See [`loader`] for details.
 
+pub mod fast_math;
 #[cfg(feature = "candle")]
 pub mod inference;
 pub mod loader;
 pub mod parser;
 pub mod types;
 
+pub use fast_math::{fast_sigmoid, fast_tanh};
 #[cfg(any(feature = "rtneural", feature = "candle"))]
 pub use loader::{create_model, custom_model_creator, AtomicModel, DynamicModel, BACKEND};
 pub use parser::parse_model;
