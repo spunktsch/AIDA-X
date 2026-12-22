@@ -52,6 +52,10 @@ pub struct ModelInfo {
     pub in_gain_linear: f32,
     pub out_gain_db: f32,
     pub out_gain_linear: f32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub input_level_dbu: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub output_level_dbu: Option<f32>,
     pub total_weights: usize,
     pub layers: Vec<LayerInfo>,
 }
@@ -104,6 +108,8 @@ pub fn model_info(path: &Path) -> Result<ModelInfo, CliError> {
         })
         .collect();
     let total_weights = layers.iter().map(|l| l.weight_count).sum();
+    let eff_in_db = config.effective_in_gain_db();
+    let eff_out_db = config.effective_out_gain_db();
 
     Ok(ModelInfo {
         path: path.display().to_string(),
@@ -112,10 +118,12 @@ pub fn model_info(path: &Path) -> Result<ModelInfo, CliError> {
         input_size: arch.input_size(),
         hidden_size: arch.hidden_size(),
         in_skip: config.in_skip != 0,
-        in_gain_db: config.in_gain,
-        in_gain_linear: db_to_coef(config.in_gain),
-        out_gain_db: config.out_gain,
-        out_gain_linear: db_to_coef(config.out_gain),
+        in_gain_db: eff_in_db,
+        in_gain_linear: db_to_coef(eff_in_db),
+        out_gain_db: eff_out_db,
+        out_gain_linear: db_to_coef(eff_out_db),
+        input_level_dbu: config.input_level_dbu,
+        output_level_dbu: config.output_level_dbu,
         total_weights,
         layers,
     })

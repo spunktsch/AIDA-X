@@ -300,8 +300,8 @@ mod runtime {
             arch,
             net: Net::new(config, arch)?,
             input_skip: config.in_skip != 0,
-            input_gain: db_to_coef(config.in_gain),
-            output_gain: db_to_coef(config.out_gain),
+            input_gain: db_to_coef(config.effective_in_gain_db()),
+            output_gain: db_to_coef(config.effective_out_gain_db()),
         })
     }
 

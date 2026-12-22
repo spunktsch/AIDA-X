@@ -143,8 +143,24 @@ pub fn parse_model_value(root: &Value) -> ModelResult<ModelConfig> {
     }
 
     let gain_db = |key: &str| match root.get(key) {
-        Some(Value::Number(n)) => n.as_f64().unwrap_or(0.0) as f32,
+        Some(Value::Number(n)) => {
+            let v = n.as_f64().unwrap_or(0.0) as f32;
+            if v.is_finite() { v } else { 0.0 }
+        }
         _ => 0.0,
+    };
+
+    let metadata = root.get("metadata").and_then(Value::as_object);
+    let level_dbu = |key: &str| -> Option<f32> {
+        let parse_finite = |v: &Value| {
+            v.as_f64()
+                .map(|x| x as f32)
+                .filter(|x| x.is_finite())
+        };
+        metadata
+            .and_then(|m| m.get(key))
+            .and_then(parse_finite)
+            .or_else(|| root.get(key).and_then(parse_finite))
     };
 
     let layers = root
@@ -160,6 +176,8 @@ pub fn parse_model_value(root: &Value) -> ModelResult<ModelConfig> {
         in_skip,
         in_gain: gain_db("in_gain"),
         out_gain: gain_db("out_gain"),
+        input_level_dbu: level_dbu("input_level_dbu"),
+        output_level_dbu: level_dbu("output_level_dbu"),
         layers,
     })
 }
