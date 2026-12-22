@@ -1,6 +1,6 @@
 ---
 id: TICKET-030
-status: review
+status: done
 assignee: unassigned
 priority: high
 created: 2026-12-21
@@ -30,4 +30,4 @@ Features an 8-channel unitary Fast Walsh-Hadamard FDN + 4-stage modulated all-pa
 - [x] Tests written
 - [x] Self-review passed
 - [x] PR created
-- [ ] Merged
+- [x] Merged

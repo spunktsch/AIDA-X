@@ -101,6 +101,9 @@ impl LayerConfig {
     }
 }
 
+/// Standard nominal reference instrument level (+12.0 dBu, MOD Dwarf / standard Hi-Z).
+pub const STANDARD_REF_DBU: f32 = 12.0;
+
 /// Parsed model file. Gains are kept in dB exactly as stored in the JSON.
 #[derive(Debug, Clone)]
 pub struct ModelConfig {
@@ -111,6 +114,12 @@ pub struct ModelConfig {
     pub in_gain: f32,
     /// Output gain in dB (0.0 when absent).
     pub out_gain: f32,
+    /// Optional capture input calibration level in dBu (`metadata.input_level_dbu` or top-level).
+    pub input_level_dbu: Option<f32>,
+    /// Optional capture output calibration level in dBu (`metadata.output_level_dbu` or top-level).
+    pub output_level_dbu: Option<f32>,
+    /// Native training sample rate in Hz (`48_000.0` when omitted).
+    pub sample_rate: f64,
     pub layers: Vec<LayerConfig>,
 }
 
@@ -123,6 +132,22 @@ impl ModelConfig {
     /// Hidden size of the recurrent (first) layer.
     pub fn hidden_size(&self) -> usize {
         self.layers.first().map(LayerConfig::units).unwrap_or(0)
+    }
+
+    /// Input gain in dB including `input_level_dbu` compensation vs [`STANDARD_REF_DBU`].
+    pub fn effective_in_gain_db(&self) -> f32 {
+        match self.input_level_dbu {
+            Some(dbu) => self.in_gain + (STANDARD_REF_DBU - dbu),
+            None => self.in_gain,
+        }
+    }
+
+    /// Output gain in dB including `output_level_dbu` compensation vs [`STANDARD_REF_DBU`].
+    pub fn effective_out_gain_db(&self) -> f32 {
+        match self.output_level_dbu {
+            Some(dbu) => self.out_gain + (dbu - STANDARD_REF_DBU),
+            None => self.out_gain,
+        }
     }
 }
 

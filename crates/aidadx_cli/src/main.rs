@@ -134,6 +134,12 @@ fn run(cli: Cli) -> Result<(), CliError> {
                     "Output gain:   {:+.2} dB ({:.4}x)",
                     info.out_gain_db, info.out_gain_linear
                 );
+                if let Some(in_dbu) = info.input_level_dbu {
+                    println!("In level dBu:  {:+.2} dBu", in_dbu);
+                }
+                if let Some(out_dbu) = info.output_level_dbu {
+                    println!("Out level dBu: {:+.2} dBu", out_dbu);
+                }
                 println!("Total weights: {}", info.total_weights);
                 println!("Layers:");
                 for layer in &info.layers {

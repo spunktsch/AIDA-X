@@ -1,6 +1,6 @@
 ---
 id: TICKET-027
-status: active
+status: review
 assignee: unassigned
 priority: high
 created: 2026-12-21
@@ -31,5 +31,5 @@ The gate taps the raw, uncompressed guitar DI as sidechain key input and support
 - [x] Code implemented
 - [x] Tests written
 - [x] Self-review passed
-- [ ] PR created
+- [x] PR created
 - [ ] Merged
