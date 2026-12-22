@@ -13,6 +13,7 @@ pub mod parser;
 pub mod sr_correction;
 pub mod stacked_rnn;
 pub mod types;
+pub mod wavenet;
 
 pub use fast_math::{fast_sigmoid, fast_tanh};
 #[cfg(any(feature = "rtneural", feature = "candle"))]
@@ -23,6 +24,10 @@ pub use sr_correction::{
 };
 pub use stacked_rnn::{StackedRnnModel, StackedRnnSpec};
 pub use types::{ModelArch, ModelConfig, ModelError, ModelResult};
+pub use wavenet::{
+    detect_wavenet_topology, model_is_wavenet, recurrent_warmup_samples, WaveNetModel,
+    WaveNetTopology, LEGACY_RECURRENT_WARMUP_SAMPLES,
+};
 
 #[cfg(test)]
 mod tests;
