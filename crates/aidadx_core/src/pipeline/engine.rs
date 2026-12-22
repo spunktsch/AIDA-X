@@ -121,6 +121,11 @@ pub struct AidaEngine {
     param_first_run: bool,
     /// Active cabinet convolver (`cabsim`), owned by the audio thread.
     cabinet: Option<Box<TwoStageConvolver>>,
+    /// Incoming cabinet convolver crossfaded over 15 ms (upstream v1.2.0 `f6f852c`).
+    cabinet_next: Option<Box<TwoStageConvolver>>,
+    cabinet_fade_buf: Vec<f32>,
+    cabinet_fade: LinearValueSmoother,
+    cabinet_fading: bool,
     cabinet_slot: Arc<CabinetSlot>,
 
     tmp_meter_in: f32,
@@ -162,6 +167,10 @@ impl AidaEngine {
             model_slot: Arc::new(ModelSlot::new()),
             param_first_run: true,
             cabinet: None,
+            cabinet_next: None,
+            cabinet_fade_buf: Vec::new(),
+            cabinet_fade: LinearValueSmoother::with_time_constant(0.015),
+            cabinet_fading: false,
             cabinet_slot: Arc::new(CabinetSlot::new()),
             tmp_meter_in: 0.0,
             tmp_meter_out: 0.0,
@@ -227,6 +236,7 @@ impl AidaEngine {
         self.max_block_size = cap;
         self.dry.resize(cap, 0.0);
         self.cab_in.resize(cap, 0.0);
+        self.cabinet_fade_buf.resize(cap, 0.0);
         self.params = *params;
         let p = *params;
         let sr = sample_rate;
@@ -282,6 +292,7 @@ impl AidaEngine {
         } else {
             CABINET_MAX_GAIN
         });
+        self.cabinet_fade.set_sample_rate(sr);
         self.param1.set_sample_rate(sr);
         self.param1.set_target_value(p.param1 as f64);
         self.param2.set_sample_rate(sr);
@@ -332,7 +343,12 @@ impl AidaEngine {
             // targets (`loadModelFromStream`); jump the smoothers like C++ does.
             self.param_first_run = true;
         }
-        self.cabinet_slot.take(&mut self.cabinet);
+        if self.cabinet.is_none() {
+            self.cabinet_slot.take_if_empty(&mut self.cabinet);
+            self.cabinet_fading = false;
+        } else if self.cabinet_next.is_none() && !self.cabinet_slot.has_retired() {
+            self.cabinet_slot.take_if_empty(&mut self.cabinet_next);
+        }
         // `kParameterModelInputSize`: 0 ("ERROR") until a model is loaded.
         let size = self.model.as_ref().map_or(0, |m| m.input_size() as u32);
         outputs.model_input_size.store(size, Ordering::Relaxed);
@@ -721,9 +737,42 @@ impl AidaEngine {
         let Some(cabinet) = self.cabinet.as_deref_mut() else {
             return;
         };
-        let dry = &mut self.cab_in[..buf.len()];
+        let n = buf.len();
+        let dry = &mut self.cab_in[..n];
         dry.copy_from_slice(buf);
         cabinet.process(dry, buf);
+
+        if let Some(next) = self.cabinet_next.as_deref_mut() {
+            if !self.cabinet_fading {
+                self.cabinet_fade.set_target_value(0.0);
+                self.cabinet_fade.clear_to_target_value();
+                self.cabinet_fade.set_target_value(1.0);
+                self.cabinet_fading = true;
+            }
+            let fade_buf = &mut self.cabinet_fade_buf[..n];
+            next.process(dry, fade_buf);
+            for (s, &nf) in buf.iter_mut().zip(fade_buf.iter()) {
+                let t = self.cabinet_fade.next_f32();
+                *s = *s * (1.0 - t) + nf * t;
+            }
+            if self.cabinet_fade.current_value() >= 1.0 - 1e-5 {
+                if let Some(next_owned) = self.cabinet_next.take() {
+                    if let Some(old) = self.cabinet.replace(next_owned) {
+                        if let Err(returned) = self.cabinet_slot.try_retire(old) {
+                            // Retired slot unexpectedly busy: keep fading safely without freeing on RT thread.
+                            if let Some(back) = self.cabinet.replace(returned) {
+                                self.cabinet_next = Some(back);
+                            }
+                        } else {
+                            self.cabinet_fading = false;
+                        }
+                    } else {
+                        self.cabinet_fading = false;
+                    }
+                }
+            }
+        }
+
         for (s, d) in buf.iter_mut().zip(dry.iter()) {
             let b = self.cabsim_gain.next_f32();
             *s = *s * b + *d * ((CABINET_MAX_GAIN_F32 - b) / CABINET_MAX_GAIN_F32);
@@ -1883,5 +1932,64 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn cabinet_swap_crossfades_smoothly_over_15ms_and_retires_old() {
+        let mut e = AidaEngine::new();
+        let out = EngineOutputs::default();
+        let params = ParamSnapshot {
+            bypass: false,
+            cabsim_bypass: false,
+            dc_blocker: false,
+            antialiasing: 0.0,
+            ..ParamSnapshot::default()
+        };
+        e.prepare(48_000.0, 256, &params);
+
+        let make_gain_cab = |gain: f32| {
+            let mut c = TwoStageConvolver::new();
+            c.init(128, 1024, &[gain]).unwrap();
+            Box::new(c)
+        };
+
+        // First cab installs immediately with gain 1.0 (scaled by CABINET_MAX_GAIN_F32).
+        e.cabinet_slot().publish(make_gain_cab(1.0));
+        let mut block = [1.0_f32; 256];
+        e.process(&mut block, &out);
+        assert!(e.cabinet().is_some());
+        assert!(e.cabinet_next.is_none());
+        let expected_old = CABINET_MAX_GAIN_F32;
+        assert!((block[255] - expected_old).abs() < 1e-3);
+
+        // Publish second cab (gain 0.0): should crossfade smoothly over ~15 ms (720 spl @ 48 kHz).
+        e.cabinet_slot().publish(make_gain_cab(0.0));
+        let mut prev = block[255];
+        let mut max_step = 0.0_f32;
+        let mut saw_mid = false;
+        for _ in 0..8 {
+            block.fill(1.0);
+            e.process(&mut block, &out);
+            for &s in &block {
+                max_step = max_step.max((s - prev).abs());
+                if s > 0.05 && s < expected_old - 0.05 {
+                    saw_mid = true;
+                }
+                prev = s;
+            }
+        }
+        assert!(saw_mid, "expected smooth intermediate crossfade values");
+        assert!(
+            max_step < 0.01,
+            "expected click-free crossfade, got max sample step {max_step}"
+        );
+        assert!(e.cabinet_next.is_none(), "crossfade should have completed");
+        assert!(
+            e.cabinet_slot().has_retired(),
+            "old convolver must be retired off-RT"
+        );
+        assert!(block[255].abs() < 1e-3);
+        e.cabinet_slot().collect_garbage();
+        assert!(!e.cabinet_slot().has_retired());
     }
 }

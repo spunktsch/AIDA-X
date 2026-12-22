@@ -156,6 +156,32 @@ impl<T> Handoff<T> {
         }
         true
     }
+
+    /// Consumer (single thread): moves a pending value into `slot` only if `slot` is
+    /// currently `None`. Returns `true` when installed. Real-time safe (0 allocs/frees).
+    pub fn take_if_empty(&self, slot: &mut Option<Box<T>>) -> bool {
+        if slot.is_some() {
+            return false;
+        }
+        let p = self.pending.swap(ptr::null_mut(), Ordering::Acquire);
+        if p.is_null() {
+            return false;
+        }
+        // SAFETY: `p` came from `Box::into_raw` in `publish`; swapping transferred ownership.
+        *slot = Some(unsafe { Box::from_raw(p) });
+        true
+    }
+
+    /// Consumer (single thread): parks `old` in the retired slot if it is empty so a
+    /// non-RT producer frees it later. Returns `Err(old)` if the retired slot is occupied.
+    /// Real-time safe (0 allocs/frees).
+    pub fn try_retire(&self, old: Box<T>) -> Result<(), Box<T>> {
+        if !self.retired.load(Ordering::Relaxed).is_null() {
+            return Err(old);
+        }
+        self.retired.store(Box::into_raw(old), Ordering::Release);
+        Ok(())
+    }
 }
 
 impl<T> Drop for Handoff<T> {
