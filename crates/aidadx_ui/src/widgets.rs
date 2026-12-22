@@ -18,7 +18,9 @@
 
 use std::f32::consts::PI;
 
-use aidadx_core::pipeline::{MeterReading, ParameterIndex};
+use aidadx_core::pipeline::{
+    MeterReading, ParameterIndex, ReverbColor, ReverbMode, TunerAccidentals, TunerDisplayMode,
+};
 use egui::{
     epaint::{Mesh, PathShape, Vertex},
     Align, Align2, Color32, FontId, Id, Key, Pos2, Rect, Response, Rounding, Sense, Shape, Stroke,
@@ -28,17 +30,22 @@ use egui::{
 use crate::app::{font_condensed, font_mono, font_ui, PlateTextureSet};
 use crate::assets::PlateAssetId;
 use crate::model::{
-    apply_keyboard_step, apply_knob_drag_delta, apply_scroll_delta, format_meter_db,
-    is_dial_tick_lit, segmented_meter_bar_color, DialScaleStyle, FaceplateKnobSpec,
-    FaceplateSwitchSpec, FileSlotKind, MicrophonePermissionState, ParamEditSink, UiModel,
-    FINETUNE_TRIMS, STANDALONE_BUFFER_SIZES,
+    advance_tuner_strobe_phase, apply_keyboard_step, apply_knob_drag_delta, apply_scroll_delta,
+    format_meter_db, format_reverb_param_value, format_tuner_cents, format_tuner_freq,
+    format_tuner_note, is_dial_tick_lit, is_tuner_in_tune, reverb_tail_glow_norm,
+    segmented_meter_bar_color, DialScaleStyle, FaceplateKnobSpec, FaceplateSwitchSpec,
+    FileSlotKind, MicrophonePermissionState, ParamEditSink, ReverbKnobSpec, UiModel,
+    FINETUNE_TRIMS, REVERB_DAMPING_KNOBS, REVERB_HERO_KNOBS, REVERB_MOD_EQ_KNOBS,
+    REVERB_SHAPE_KNOBS, STANDALONE_BUFFER_SIZES, TUNER_REF_A4_STEP_HZ,
 };
 use crate::theme::{
-    self, meter_color_rgba, StageLayout, ACID_LIME, ACID_LIME_BRIGHT, BAR_BORDER,
-    DIAL_NUMERAL_STROKE, DIAL_TICK_MINOR, FOOTER_CHARCOAL, HEADER_CHARCOAL, METER_GREEN, METER_RED,
-    METER_UNLIT, METER_WELL, PILL_ACTIVE_OLIVE, PILL_BORDER, PILL_SURFACE, SIGNAL_WIRE_OLIVE,
-    SILKSCREEN_BRASS, SILKSCREEN_IVORY, SILKSCREEN_MUTED, SLOT_BORDER, SLOT_BORDER_HOVER,
-    SLOT_RECESS, STAGE_OBSIDIAN,
+    self, meter_color_rgba, reverb_era_colors, StageLayout, ACID_LIME, ACID_LIME_BRIGHT,
+    BAR_BORDER, DIAL_NUMERAL_STROKE, DIAL_TICK_MINOR, FOOTER_CHARCOAL, HEADER_CHARCOAL,
+    METER_GREEN, METER_RED, METER_UNLIT, METER_WELL, PILL_ACTIVE_OLIVE, PILL_BORDER, PILL_SURFACE,
+    REVERB_FREEZE_ACCENT, REVERB_FREEZE_FILL, SIGNAL_WIRE_OLIVE, SILKSCREEN_BRASS,
+    SILKSCREEN_IVORY, SILKSCREEN_MUTED, SLOT_BORDER, SLOT_BORDER_HOVER, SLOT_RECESS,
+    STAGE_OBSIDIAN, TUNER_AMBER, TUNER_CRIMSON, TUNER_HOLD_DIM, TUNER_IN_TUNE,
+    TUNER_MUTE_CRIMSON_BG,
 };
 
 // ==================== 1. AIDA KNOB ====================
@@ -566,7 +573,7 @@ impl<'a> AidaSignalChainStrip<'a> {
 
         let pill_h = (strip.height() * 0.80).max(30.0);
         let pill_y = strip.center().y - pill_h * 0.5;
-        let meter_w = self.layout.stage.w * 0.132;
+        let meter_w = self.layout.stage.w * 0.128;
         let stage_btn_w = self.layout.stage.w * 0.086;
 
         let in_rect =
@@ -576,11 +583,12 @@ impl<'a> AidaSignalChainStrip<'a> {
             Vec2::new(meter_w, pill_h),
         );
 
-        let inner_span = (out_rect.left() - in_rect.right()).max(stage_btn_w * 3.0);
-        let gap = (inner_span - stage_btn_w * 3.0) / 4.0;
+        let inner_span = (out_rect.left() - in_rect.right()).max(stage_btn_w * 4.0);
+        let gap = (inner_span - stage_btn_w * 4.0) / 5.0;
         let n1_x = in_rect.right() + gap;
         let n2_x = n1_x + stage_btn_w + gap;
         let n3_x = n2_x + stage_btn_w + gap;
+        let n4_x = n3_x + stage_btn_w + gap;
 
         let chevron_col = if model.params.bypass {
             SILKSCREEN_MUTED.to_color32()
@@ -592,6 +600,7 @@ impl<'a> AidaSignalChainStrip<'a> {
             n1_x + stage_btn_w + gap * 0.5,
             n2_x + stage_btn_w + gap * 0.5,
             n3_x + stage_btn_w + gap * 0.5,
+            n4_x + stage_btn_w + gap * 0.5,
         ] {
             draw_chevron(ui.painter(), Pos2::new(cx, wire_y), 3.6, 1, chevron_col);
         }
@@ -633,6 +642,14 @@ impl<'a> AidaSignalChainStrip<'a> {
             "CAB IR",
             global_on && !model.params.cabsim_bypass,
             ParameterIndex::CABSIMBYPASS,
+            model,
+            sink,
+        );
+        draw_reverb_chain_pill(
+            ui,
+            self.layout,
+            Rect::from_min_size(Pos2::new(n4_x, pill_y), Vec2::new(stage_btn_w, pill_h)),
+            global_on,
             model,
             sink,
         );
@@ -1484,6 +1501,1782 @@ impl<'a> AidaStandaloneSettingsModal<'a> {
     }
 }
 
+// ==================== 9. AIDA TUNER OVERLAY (TICKET-028) ====================
+
+/// Non-destructive Comp 3 Chromatic Tuner modal overlay (`AidaTunerOverlay`, `TICKET-028`).
+///
+/// Renders `NEEDLE` (curved `-50..+50 ct` LED arc + pointer + Acid-Lime lock) and `STROBE`
+/// (60 fps scrolling dual-track strobe band) modes, large monospace note + octave subscript +
+/// vector lock chevrons (`▸ E2 ◂`), live frequency/cents readouts, hold-last-note dimming, and
+/// the bottom control bar (`MUTE/LIVE`, `A4` stepper, `NEEDLE/STROBE`, `#/b`, Close).
+pub struct AidaTunerOverlay<'a> {
+    pub layout: &'a StageLayout,
+}
+
+impl<'a> AidaTunerOverlay<'a> {
+    pub const fn new(layout: &'a StageLayout) -> Self {
+        Self { layout }
+    }
+
+    pub fn show(self, ctx: &egui::Context, model: &mut UiModel, sink: &mut dyn ParamEditSink) {
+        if !model.params.tuner.active {
+            return;
+        }
+
+        // Request continuous repaints while tuner is active so needle/strobe telemetry stays 60 fps.
+        ctx.request_repaint();
+
+        let telemetry = model.tuner_telemetry;
+        let in_tune = is_tuner_in_tune(&telemetry);
+        let has_note = (0..=127).contains(&telemetry.midi_note);
+        let is_holding = has_note && !telemetry.locked;
+
+        let dt = ctx.input(|i| i.stable_dt);
+        if model.params.tuner.display == TunerDisplayMode::Strobe {
+            model.tuner_strobe_phase =
+                advance_tuner_strobe_phase(model.tuner_strobe_phase, &telemetry, dt);
+        }
+
+        // Dimmed backdrop covering stage below top bar (click outside closes tuner).
+        let backdrop_rect = Rect::from_min_max(
+            Pos2::new(
+                self.layout.stage.x,
+                self.layout.stage.y + self.layout.top_bar.h,
+            ),
+            Pos2::new(
+                self.layout.stage.x + self.layout.stage.w,
+                self.layout.stage.y + self.layout.stage.h,
+            ),
+        );
+        egui::Area::new(Id::new("tuner_overlay_backdrop"))
+            .order(egui::Order::Middle)
+            .fade_in(false)
+            .fixed_pos(backdrop_rect.min)
+            .show(ctx, |ui| {
+                let (rect, resp) = ui.allocate_exact_size(backdrop_rect.size(), Sense::click());
+                ui.painter().rect_filled(
+                    rect,
+                    Rounding::ZERO,
+                    Color32::from_rgba_unmultiplied(8, 8, 7, 186),
+                );
+                if resp.clicked() {
+                    model.set_tuner_active(false, sink);
+                }
+            });
+
+        let stage_rect = self.layout.stage.to_egui();
+        let modal_w = (self.layout.stage.w * 0.48).clamp(460.0, 580.0);
+        let modal_pos = Pos2::new(
+            stage_rect.center().x - modal_w * 0.5,
+            self.layout.amp_head_unit.y + self.layout.amp_head_unit.h * 0.04,
+        );
+        let card_border = if in_tune {
+            TUNER_IN_TUNE.to_color32()
+        } else {
+            BAR_BORDER.to_color32()
+        };
+
+        egui::Area::new(Id::new("tuner_overlay_modal"))
+            .order(egui::Order::Middle)
+            .fade_in(false)
+            .fixed_pos(modal_pos)
+            .show(ctx, |ui| {
+                let pad = (14.0 * self.layout.scale).clamp(10.0, 16.0);
+                let frame = egui::Frame::none()
+                    .fill(HEADER_CHARCOAL.to_color32())
+                    .stroke(Stroke::new(1.3_f32, card_border))
+                    .rounding(Rounding::same(8.0))
+                    .inner_margin(egui::Margin::same(pad));
+
+                frame.show(ui, |ui| {
+                    let inner_w = modal_w - pad * 2.0;
+                    ui.set_width(inner_w);
+
+                    // 1. Header row
+                    ui.horizontal(|ui| {
+                        let (icon_rect, _) =
+                            ui.allocate_exact_size(Vec2::new(16.0, 16.0), Sense::hover());
+                        draw_tuning_fork_icon(
+                            ui.painter(),
+                            icon_rect.center(),
+                            6.8,
+                            if in_tune {
+                                TUNER_IN_TUNE.to_color32()
+                            } else {
+                                ACID_LIME.to_color32()
+                            },
+                        );
+                        ui.label(
+                            egui::RichText::new("CHROMATIC TUNER")
+                                .font(font_condensed(self.layout.ui_font_px(0.0115)))
+                                .color(SILKSCREEN_IVORY.to_color32()),
+                        );
+                        ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                            if ui
+                                .add(
+                                    egui::Button::new(
+                                        egui::RichText::new("CLOSE")
+                                            .font(font_ui(11.0))
+                                            .color(SILKSCREEN_IVORY.to_color32()),
+                                    )
+                                    .fill(SLOT_RECESS.to_color32())
+                                    .stroke(Stroke::new(1.0_f32, SLOT_BORDER.to_color32())),
+                                )
+                                .clicked()
+                            {
+                                model.set_tuner_active(false, sink);
+                            }
+                        });
+                    });
+
+                    ui.add_space((8.0 * self.layout.scale).max(6.0));
+
+                    // 2. Meter Canvas (NEEDLE or STROBE)
+                    let meter_h = (self.layout.stage.h * 0.145).clamp(76.0, 108.0);
+                    let (meter_rect, _) =
+                        ui.allocate_exact_size(Vec2::new(inner_w, meter_h), Sense::hover());
+                    ui.painter().rect_filled(
+                        meter_rect,
+                        Rounding::same(6.0),
+                        METER_WELL.to_color32(),
+                    );
+                    ui.painter().rect_stroke(
+                        meter_rect,
+                        Rounding::same(6.0),
+                        Stroke::new(1.0_f32, BAR_BORDER.to_color32()),
+                    );
+
+                    match model.params.tuner.display {
+                        TunerDisplayMode::Needle => {
+                            paint_tuner_needle_arc(
+                                ui.painter(),
+                                meter_rect,
+                                &telemetry,
+                                in_tune,
+                                is_holding,
+                            );
+                        }
+                        TunerDisplayMode::Strobe => {
+                            paint_tuner_strobe_band(
+                                ui.painter(),
+                                meter_rect,
+                                &telemetry,
+                                model.tuner_strobe_phase,
+                                in_tune,
+                                is_holding,
+                            );
+                        }
+                    }
+
+                    ui.add_space((8.0 * self.layout.scale).max(5.0));
+
+                    // 3. Large Note Readout Block + Vector Lock Chevrons + Freq & Cents
+                    let readout_h = (self.layout.stage.h * 0.140).clamp(74.0, 102.0);
+                    let (readout_rect, _) =
+                        ui.allocate_exact_size(Vec2::new(inner_w, readout_h), Sense::hover());
+                    paint_tuner_note_readout(
+                        ui.painter(),
+                        self.layout,
+                        readout_rect,
+                        &telemetry,
+                        model.params.tuner.accidentals,
+                        in_tune,
+                        is_holding,
+                    );
+
+                    ui.add_space((8.0 * self.layout.scale).max(5.0));
+                    let (sep_rect, _) =
+                        ui.allocate_exact_size(Vec2::new(inner_w, 1.0), Sense::hover());
+                    ui.painter().line_segment(
+                        [
+                            Pos2::new(sep_rect.left(), sep_rect.center().y),
+                            Pos2::new(sep_rect.right(), sep_rect.center().y),
+                        ],
+                        Stroke::new(1.0_f32, BAR_BORDER.to_color32()),
+                    );
+                    ui.add_space((8.0 * self.layout.scale).max(5.0));
+
+                    // 4. Bottom Control Bar
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 6.0;
+
+                        // MUTE / LIVE toggle (ID 36)
+                        let muted = model.params.tuner.mute;
+                        let mute_fill = if muted {
+                            TUNER_MUTE_CRIMSON_BG.to_color32()
+                        } else {
+                            PILL_ACTIVE_OLIVE.to_color32()
+                        };
+                        let mute_border = if muted {
+                            TUNER_CRIMSON.to_color32()
+                        } else {
+                            ACID_LIME.to_color32()
+                        };
+                        let mute_lbl = if muted { "MUTE" } else { "LIVE" };
+                        if ui
+                            .add(
+                                egui::Button::new(
+                                    egui::RichText::new(mute_lbl)
+                                        .font(font_ui(11.0))
+                                        .color(SILKSCREEN_IVORY.to_color32()),
+                                )
+                                .fill(mute_fill)
+                                .stroke(Stroke::new(1.1_f32, mute_border))
+                                .min_size(Vec2::new(54.0, 26.0)),
+                            )
+                            .on_hover_text("Toggle silent tuning (MUTE) vs live pass-through (LIVE)")
+                            .clicked()
+                        {
+                            model.toggle_tuner_mute(sink);
+                        }
+
+                        // A4 Reference Stepper (ID 37, 415..=465 Hz, 0.5 Hz steps, double-click reset)
+                        if ui
+                            .add(
+                                egui::Button::new(
+                                    egui::RichText::new("-")
+                                        .font(font_mono(12.0))
+                                        .color(SILKSCREEN_IVORY.to_color32()),
+                                )
+                                .fill(SLOT_RECESS.to_color32())
+                                .stroke(Stroke::new(1.0_f32, SLOT_BORDER.to_color32()))
+                                .min_size(Vec2::new(24.0, 26.0)),
+                            )
+                            .on_hover_text("Decrease A4 reference by 0.5 Hz")
+                            .clicked()
+                        {
+                            model.step_tuner_ref_a4(-TUNER_REF_A4_STEP_HZ, sink);
+                        }
+
+                        let a4_resp = ui
+                            .add(
+                                egui::Button::new(
+                                    egui::RichText::new(format!(
+                                        "A4 {:.1} Hz",
+                                        model.params.tuner.ref_a4
+                                    ))
+                                    .font(font_mono(11.0))
+                                    .color(SILKSCREEN_BRASS.to_color32()),
+                                )
+                                .fill(SLOT_RECESS.to_color32())
+                                .stroke(Stroke::new(1.0_f32, SLOT_BORDER.to_color32()))
+                                .min_size(Vec2::new(88.0, 26.0)),
+                            )
+                            .on_hover_text(
+                                "A4 reference pitch (415–465 Hz) — double-click to reset to 440.0 Hz",
+                            );
+                        if a4_resp.double_clicked() {
+                            model.reset_tuner_ref_a4(sink);
+                        }
+
+                        if ui
+                            .add(
+                                egui::Button::new(
+                                    egui::RichText::new("+")
+                                        .font(font_mono(12.0))
+                                        .color(SILKSCREEN_IVORY.to_color32()),
+                                )
+                                .fill(SLOT_RECESS.to_color32())
+                                .stroke(Stroke::new(1.0_f32, SLOT_BORDER.to_color32()))
+                                .min_size(Vec2::new(24.0, 26.0)),
+                            )
+                            .on_hover_text("Increase A4 reference by 0.5 Hz")
+                            .clicked()
+                        {
+                            model.step_tuner_ref_a4(TUNER_REF_A4_STEP_HZ, sink);
+                        }
+
+                        ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                            ui.spacing_mut().item_spacing.x = 4.0;
+
+                            // # / b accidental toggle (ID 39) — rendered with ASCII 'b' for Latin TTF safety
+                            let is_flat = model.params.tuner.accidentals == TunerAccidentals::Flat;
+                            if ui
+                                .add(
+                                    egui::Button::new(
+                                        egui::RichText::new("b")
+                                            .font(font_mono(11.5))
+                                            .color(SILKSCREEN_IVORY.to_color32()),
+                                    )
+                                    .fill(if is_flat {
+                                        PILL_ACTIVE_OLIVE.to_color32()
+                                    } else {
+                                        SLOT_RECESS.to_color32()
+                                    })
+                                    .stroke(Stroke::new(
+                                        1.0_f32,
+                                        if is_flat {
+                                            ACID_LIME.to_color32()
+                                        } else {
+                                            SLOT_BORDER.to_color32()
+                                        },
+                                    ))
+                                    .min_size(Vec2::new(26.0, 26.0)),
+                                )
+                                .on_hover_text("Display accidentals as flats")
+                                .clicked()
+                            {
+                                model.set_tuner_accidentals(TunerAccidentals::Flat, sink);
+                            }
+
+                            if ui
+                                .add(
+                                    egui::Button::new(
+                                        egui::RichText::new("#")
+                                            .font(font_mono(11.5))
+                                            .color(SILKSCREEN_IVORY.to_color32()),
+                                    )
+                                    .fill(if !is_flat {
+                                        PILL_ACTIVE_OLIVE.to_color32()
+                                    } else {
+                                        SLOT_RECESS.to_color32()
+                                    })
+                                    .stroke(Stroke::new(
+                                        1.0_f32,
+                                        if !is_flat {
+                                            ACID_LIME.to_color32()
+                                        } else {
+                                            SLOT_BORDER.to_color32()
+                                        },
+                                    ))
+                                    .min_size(Vec2::new(26.0, 26.0)),
+                                )
+                                .on_hover_text("Display accidentals as sharps")
+                                .clicked()
+                            {
+                                model.set_tuner_accidentals(TunerAccidentals::Sharp, sink);
+                            }
+
+                            ui.add_space(4.0);
+
+                            // NEEDLE / STROBE toggle (ID 38)
+                            let is_strobe = model.params.tuner.display == TunerDisplayMode::Strobe;
+                            if ui
+                                .add(
+                                    egui::Button::new(
+                                        egui::RichText::new("STROBE")
+                                            .font(font_ui(11.0))
+                                            .color(SILKSCREEN_IVORY.to_color32()),
+                                    )
+                                    .fill(if is_strobe {
+                                        PILL_ACTIVE_OLIVE.to_color32()
+                                    } else {
+                                        SLOT_RECESS.to_color32()
+                                    })
+                                    .stroke(Stroke::new(
+                                        1.0_f32,
+                                        if is_strobe {
+                                            ACID_LIME.to_color32()
+                                        } else {
+                                            SLOT_BORDER.to_color32()
+                                        },
+                                    ))
+                                    .min_size(Vec2::new(58.0, 26.0)),
+                                )
+                                .clicked()
+                            {
+                                model.set_tuner_display(TunerDisplayMode::Strobe, sink);
+                            }
+
+                            if ui
+                                .add(
+                                    egui::Button::new(
+                                        egui::RichText::new("NEEDLE")
+                                            .font(font_ui(11.0))
+                                            .color(SILKSCREEN_IVORY.to_color32()),
+                                    )
+                                    .fill(if !is_strobe {
+                                        PILL_ACTIVE_OLIVE.to_color32()
+                                    } else {
+                                        SLOT_RECESS.to_color32()
+                                    })
+                                    .stroke(Stroke::new(
+                                        1.0_f32,
+                                        if !is_strobe {
+                                            ACID_LIME.to_color32()
+                                        } else {
+                                            SLOT_BORDER.to_color32()
+                                        },
+                                    ))
+                                    .min_size(Vec2::new(58.0, 26.0)),
+                                )
+                                .clicked()
+                            {
+                                model.set_tuner_display(TunerDisplayMode::Needle, sink);
+                            }
+                        });
+                    });
+                });
+            });
+    }
+}
+
+fn paint_tuner_needle_arc(
+    painter: &egui::Painter,
+    meter_rect: Rect,
+    telemetry: &aidadx_core::pipeline::TunerTelemetrySnapshot,
+    in_tune: bool,
+    is_holding: bool,
+) {
+    let has_valid_cents = (0..=127).contains(&telemetry.midi_note) && telemetry.cents.is_finite();
+    let cents = if has_valid_cents {
+        telemetry.cents.clamp(-50.0, 50.0)
+    } else {
+        0.0
+    };
+    let arc_center = Pos2::new(
+        meter_rect.center().x,
+        meter_rect.bottom() + meter_rect.width() * 0.44,
+    );
+    let radius = meter_rect.width() * 0.52;
+    let half_span = 32.0_f32.to_radians();
+
+    if in_tune {
+        let lock_pt = Pos2::new(arc_center.x, arc_center.y - radius);
+        painter.circle_filled(
+            lock_pt,
+            18.0,
+            Color32::from_rgba_unmultiplied(0x53, 0xF7, 0x00, 44),
+        );
+    }
+
+    for i in -12_i32..=12_i32 {
+        let frac = (i as f32) / 12.0;
+        let seg_cents = frac * 50.0;
+        let angle = -PI * 0.5 + frac * half_span;
+        let inner_r = radius - if i == 0 { 16.0 } else { 12.0 };
+        let outer_r = radius + if i == 0 { 8.0 } else { 5.0 };
+        let p0 = Pos2::new(
+            arc_center.x + angle.cos() * inner_r,
+            arc_center.y + angle.sin() * inner_r,
+        );
+        let p1 = Pos2::new(
+            arc_center.x + angle.cos() * outer_r,
+            arc_center.y + angle.sin() * outer_r,
+        );
+
+        let lit = if !has_valid_cents {
+            false
+        } else if in_tune {
+            i.abs() <= 1
+        } else if cents < 0.0 {
+            seg_cents <= 0.0 && seg_cents >= cents - 2.2
+        } else {
+            seg_cents >= 0.0 && seg_cents <= cents + 2.2
+        };
+
+        let col = if !lit {
+            METER_UNLIT.to_color32()
+        } else if is_holding {
+            TUNER_HOLD_DIM.to_color32()
+        } else if in_tune {
+            TUNER_IN_TUNE.to_color32()
+        } else if seg_cents.abs() <= 15.0 {
+            TUNER_AMBER.to_color32()
+        } else {
+            TUNER_CRIMSON.to_color32()
+        };
+
+        let width = if i == 0 { 4.2_f32 } else { 3.2_f32 };
+        painter.line_segment([p0, p1], Stroke::new(width, col));
+    }
+
+    // Smooth needle pointer
+    if has_valid_cents {
+        let frac = cents / 50.0;
+        let angle = -PI * 0.5 + frac * half_span;
+        let p0 = Pos2::new(
+            arc_center.x + angle.cos() * (radius - 20.0),
+            arc_center.y + angle.sin() * (radius - 20.0),
+        );
+        let p1 = Pos2::new(
+            arc_center.x + angle.cos() * (radius + 11.0),
+            arc_center.y + angle.sin() * (radius + 11.0),
+        );
+        let needle_col = if is_holding {
+            TUNER_HOLD_DIM.to_color32()
+        } else if in_tune {
+            TUNER_IN_TUNE.to_color32()
+        } else {
+            SILKSCREEN_IVORY.to_color32()
+        };
+        painter.line_segment([p0, p1], Stroke::new(2.2_f32, needle_col));
+    }
+
+    // Scale labels along bottom of meter well
+    let lbl_y = meter_rect.bottom() - 10.0;
+    for &(lbl, frac) in &[
+        ("-50", -1.0_f32),
+        ("-25", -0.5_f32),
+        ("0", 0.0_f32),
+        ("+25", 0.5_f32),
+        ("+50", 1.0_f32),
+    ] {
+        let x = meter_rect.center().x + frac * (meter_rect.width() * 0.42);
+        let col = if lbl == "0" && in_tune {
+            TUNER_IN_TUNE.to_color32()
+        } else {
+            SILKSCREEN_MUTED.to_color32()
+        };
+        painter.text(
+            Pos2::new(x, lbl_y),
+            Align2::CENTER_CENTER,
+            lbl,
+            font_mono(11.0),
+            col,
+        );
+    }
+}
+
+fn paint_tuner_strobe_band(
+    painter: &egui::Painter,
+    meter_rect: Rect,
+    telemetry: &aidadx_core::pipeline::TunerTelemetrySnapshot,
+    strobe_phase: f32,
+    in_tune: bool,
+    is_holding: bool,
+) {
+    let has_note = (0..=127).contains(&telemetry.midi_note) && telemetry.cents.is_finite();
+    let strobe_phase = if strobe_phase.is_finite() {
+        strobe_phase.rem_euclid(1.0)
+    } else {
+        0.0
+    };
+    let clipped = painter.with_clip_rect(meter_rect.shrink(3.0));
+    let band_col = if !has_note {
+        METER_UNLIT.to_color32()
+    } else if is_holding {
+        TUNER_HOLD_DIM.to_color32()
+    } else if in_tune {
+        TUNER_IN_TUNE.to_color32()
+    } else if telemetry.cents.abs() <= 15.0 {
+        TUNER_AMBER.to_color32()
+    } else {
+        TUNER_CRIMSON.to_color32()
+    };
+
+    let inner = meter_rect.shrink2(Vec2::new(8.0, 12.0));
+    let upper_h = inner.height() * 0.46;
+    let lower_h = inner.height() * 0.28;
+    let upper_y = inner.top();
+    let lower_y = inner.top() + upper_h + 6.0;
+
+    // Upper primary strobe track (10 cells)
+    let period_u = inner.width() / 10.0;
+    let shift_u = strobe_phase * period_u;
+    for k in -1_i32..=11_i32 {
+        let x = inner.left() + (k as f32) * period_u + shift_u;
+        let cell = Rect::from_min_size(Pos2::new(x, upper_y), Vec2::new(period_u * 0.56, upper_h));
+        clipped.rect_filled(cell, Rounding::same(3.0), band_col);
+    }
+
+    // Lower 2x harmonic strobe track (20 cells, half alpha)
+    let period_l = inner.width() / 20.0;
+    let shift_l = (strobe_phase * 2.0).rem_euclid(1.0) * period_l;
+    let [r, g, b, a] = band_col.to_array();
+    let lower_col = Color32::from_rgba_unmultiplied(r, g, b, (a as f32 * 0.62) as u8);
+    for k in -1_i32..=21_i32 {
+        let x = inner.left() + (k as f32) * period_l + shift_l;
+        let cell = Rect::from_min_size(Pos2::new(x, lower_y), Vec2::new(period_l * 0.52, lower_h));
+        clipped.rect_filled(cell, Rounding::same(2.0), lower_col);
+    }
+
+    // Center reference line
+    let ref_col = if in_tune {
+        TUNER_IN_TUNE.to_color32()
+    } else {
+        BAR_BORDER.to_color32()
+    };
+    painter.line_segment(
+        [
+            Pos2::new(meter_rect.center().x, meter_rect.top() + 4.0),
+            Pos2::new(meter_rect.center().x, meter_rect.bottom() - 4.0),
+        ],
+        Stroke::new(1.5_f32, ref_col),
+    );
+    painter.text(
+        Pos2::new(meter_rect.left() + 10.0, meter_rect.bottom() - 9.0),
+        Align2::LEFT_CENTER,
+        "FLAT",
+        font_ui(11.0),
+        SILKSCREEN_MUTED.to_color32(),
+    );
+    painter.text(
+        Pos2::new(meter_rect.right() - 10.0, meter_rect.bottom() - 9.0),
+        Align2::RIGHT_CENTER,
+        "SHARP",
+        font_ui(11.0),
+        SILKSCREEN_MUTED.to_color32(),
+    );
+}
+
+fn paint_tuner_note_readout(
+    painter: &egui::Painter,
+    layout: &StageLayout,
+    rect: Rect,
+    telemetry: &aidadx_core::pipeline::TunerTelemetrySnapshot,
+    accidentals: TunerAccidentals,
+    in_tune: bool,
+    is_holding: bool,
+) {
+    let has_note = (0..=127).contains(&telemetry.midi_note);
+    let (note_raw, octave_str) = format_tuner_note(telemetry, accidentals);
+    // Replace U+266D with ASCII 'b' for embedded Latin TTFs (zero tofu boxes).
+    let note_display = note_raw.replace('\u{266D}', "b");
+
+    let note_col = if !has_note || is_holding {
+        TUNER_HOLD_DIM.to_color32()
+    } else if in_tune {
+        TUNER_IN_TUNE.to_color32()
+    } else {
+        SILKSCREEN_IVORY.to_color32()
+    };
+
+    let note_px = (layout.stage.w * 0.042).clamp(40.0, 54.0);
+    let oct_px = (layout.stage.w * 0.017).clamp(16.0, 22.0);
+    let note_cy = rect.top() + rect.height() * 0.42;
+
+    let note_galley = painter.layout_no_wrap(note_display, font_mono(note_px), note_col);
+    let note_sz = note_galley.size();
+    let oct_galley = if octave_str.is_empty() {
+        None
+    } else {
+        Some(painter.layout_no_wrap(octave_str, font_mono(oct_px), note_col))
+    };
+    let oct_w = oct_galley.as_ref().map_or(0.0, |g| g.size().x + 2.0);
+    let total_w = note_sz.x + oct_w;
+    let start_x = rect.center().x - total_w * 0.5;
+    let note_pos = Pos2::new(start_x, note_cy - note_sz.y * 0.5);
+    painter.galley(note_pos, note_galley, note_col);
+
+    if let Some(og) = oct_galley {
+        let oct_pos = Pos2::new(
+            start_x + note_sz.x + 2.0,
+            note_pos.y + note_sz.y - og.size().y - 4.0,
+        );
+        painter.galley(oct_pos, og, note_col);
+    }
+
+    // Vector-painted Acid-Lime lock chevrons (`▸ E2 ◂`) when locked in tune
+    if in_tune {
+        let chev_col = TUNER_IN_TUNE.to_color32();
+        let chev_sz = (9.0 * layout.scale).clamp(7.0, 10.0);
+        let left_cx = start_x - 16.0;
+        let right_cx = start_x + total_w + 16.0;
+        let left_tri = vec![
+            Pos2::new(left_cx - chev_sz * 0.6, note_cy - chev_sz * 0.65),
+            Pos2::new(left_cx + chev_sz * 0.6, note_cy),
+            Pos2::new(left_cx - chev_sz * 0.6, note_cy + chev_sz * 0.65),
+        ];
+        let right_tri = vec![
+            Pos2::new(right_cx + chev_sz * 0.6, note_cy - chev_sz * 0.65),
+            Pos2::new(right_cx - chev_sz * 0.6, note_cy),
+            Pos2::new(right_cx + chev_sz * 0.6, note_cy + chev_sz * 0.65),
+        ];
+        painter.add(Shape::convex_polygon(left_tri, chev_col, Stroke::NONE));
+        painter.add(Shape::convex_polygon(right_tri, chev_col, Stroke::NONE));
+    }
+
+    // Sub-row: live frequency (left of center) and signed cents (right of center)
+    let sub_y = rect.bottom() - 12.0;
+    let freq_col = if !has_note || is_holding {
+        TUNER_HOLD_DIM.to_color32()
+    } else {
+        SILKSCREEN_BRASS.to_color32()
+    };
+    let cents_col = if !has_note || is_holding || !telemetry.cents.is_finite() {
+        TUNER_HOLD_DIM.to_color32()
+    } else if in_tune {
+        TUNER_IN_TUNE.to_color32()
+    } else if telemetry.cents.abs() <= 15.0 {
+        TUNER_AMBER.to_color32()
+    } else {
+        TUNER_CRIMSON.to_color32()
+    };
+
+    painter.text(
+        Pos2::new(rect.center().x - 16.0, sub_y),
+        Align2::RIGHT_CENTER,
+        format_tuner_freq(telemetry),
+        font_mono(12.5),
+        freq_col,
+    );
+    painter.text(
+        Pos2::new(rect.center().x + 16.0, sub_y),
+        Align2::LEFT_CENTER,
+        format_tuner_cents(telemetry),
+        font_mono(12.5),
+        cents_col,
+    );
+}
+
+// ==================== 10. AIDA REVERB BAY (TICKET-030) ====================
+
+/// Valhalla-style 3-zone Comp 3 Reverb FX Bay overlay (`AidaReverbBay`, `TICKET-030`).
+///
+/// Zero-scroll layout from `960x540` through `1280x720+`:
+/// - **Hero Left**: oversized `MIX` (59), `PRE-DELAY` (60), `DECAY` (61, log-skewed) knobs.
+/// - **Right Mini-Sections**: `DAMPING` (66–69), `SHAPE & DIFF` (62–65), `MOD & EQ` (70–73).
+/// - **Bottom Character Bar**: `MODE` 8-way dropdown (57), `COLOR` 3-way era switch (58) with
+///   subtle era accent tint, `FREEZE` latch (74), `TRAILS` toggle (75).
+pub struct AidaReverbBay<'a> {
+    pub layout: &'a StageLayout,
+}
+
+impl<'a> AidaReverbBay<'a> {
+    pub const fn new(layout: &'a StageLayout) -> Self {
+        Self { layout }
+    }
+
+    pub fn show(self, ctx: &egui::Context, model: &mut UiModel, sink: &mut dyn ParamEditSink) {
+        if !model.reverb_bay_open {
+            return;
+        }
+
+        // Dimmed backdrop covering amp head & bottom bar (keeps top bar + signal chain clickable).
+        let backdrop_top = self.layout.amp_head_unit.y;
+        let backdrop_rect = Rect::from_min_max(
+            Pos2::new(self.layout.stage.x, backdrop_top),
+            Pos2::new(
+                self.layout.stage.x + self.layout.stage.w,
+                self.layout.stage.y + self.layout.stage.h,
+            ),
+        );
+        egui::Area::new(Id::new("reverb_bay_backdrop"))
+            .order(egui::Order::Middle)
+            .fade_in(false)
+            .fixed_pos(backdrop_rect.min)
+            .show(ctx, |ui| {
+                let (rect, resp) = ui.allocate_exact_size(backdrop_rect.size(), Sense::click());
+                ui.painter().rect_filled(
+                    rect,
+                    Rounding::ZERO,
+                    Color32::from_rgba_unmultiplied(8, 8, 7, 186),
+                );
+                if resp.clicked() {
+                    model.reverb_bay_open = false;
+                }
+            });
+
+        let bay_rect = self
+            .layout
+            .amp_head_unit
+            .sub_rect(0.025, 0.035, 0.950, 0.930)
+            .to_egui();
+        let (era_accent_rgba, era_fill_rgba) = reverb_era_colors(model.params.reverb.color);
+        let era_accent = era_accent_rgba.to_color32();
+        let era_fill = era_fill_rgba.to_color32();
+        let active_accent = if model.params.reverb.bypass {
+            SILKSCREEN_MUTED.to_color32()
+        } else {
+            era_accent
+        };
+
+        egui::Area::new(Id::new("reverb_bay_panel"))
+            .order(egui::Order::Middle)
+            .fade_in(false)
+            .fixed_pos(bay_rect.min)
+            .show(ctx, |ui| {
+                let scale = self.layout.scale;
+                let pad = (12.0 * scale).clamp(8.0, 14.0);
+                let frame = egui::Frame::none()
+                    .fill(HEADER_CHARCOAL.to_color32())
+                    .stroke(Stroke::new(1.2_f32, BAR_BORDER.to_color32()))
+                    .rounding(Rounding::same(8.0))
+                    .inner_margin(egui::Margin::ZERO);
+
+                frame.show(ui, |ui| {
+                    let (panel_rect, _) =
+                        ui.allocate_exact_size(bay_rect.size(), Sense::hover());
+
+                    // Top subtle era accent hairline
+                    ui.painter().line_segment(
+                        [
+                            Pos2::new(panel_rect.left() + 8.0, panel_rect.top() + 1.5),
+                            Pos2::new(panel_rect.right() - 8.0, panel_rect.top() + 1.5),
+                        ],
+                        Stroke::new(2.0_f32, active_accent),
+                    );
+
+                    let inner = panel_rect.shrink(pad);
+                    let gap = (8.0 * scale).clamp(6.0, 10.0);
+                    let header_h = (28.0 * scale).clamp(24.0, 30.0);
+                    let char_h = (42.0 * scale).clamp(36.0, 46.0);
+                    let body_h = (inner.height() - header_h - char_h - gap * 2.0).max(160.0);
+
+                    let header_rect = Rect::from_min_size(
+                        inner.min,
+                        Vec2::new(inner.width(), header_h),
+                    );
+                    let body_rect = Rect::from_min_size(
+                        Pos2::new(inner.left(), header_rect.bottom() + gap),
+                        Vec2::new(inner.width(), body_h),
+                    );
+                    let char_rect = Rect::from_min_size(
+                        Pos2::new(inner.left(), body_rect.bottom() + gap),
+                        Vec2::new(inner.width(), char_h),
+                    );
+
+                    // --- 1. Header Strip ---
+                    draw_reverb_bay_header(
+                        ui,
+                        self.layout,
+                        header_rect,
+                        era_accent,
+                        era_fill,
+                        model,
+                        sink,
+                    );
+
+                    // --- 2. Split Body: Hero Left (38%) + Right Mini-Sections (62%) ---
+                    let hero_w = (body_rect.width() * 0.375).floor();
+                    let hero_rect = Rect::from_min_size(
+                        body_rect.min,
+                        Vec2::new(hero_w, body_rect.height()),
+                    );
+                    let right_rect = Rect::from_min_size(
+                        Pos2::new(hero_rect.right() + gap, body_rect.top()),
+                        Vec2::new(body_rect.width() - hero_w - gap, body_rect.height()),
+                    );
+
+                    // Hero Left surface
+                    ui.painter().rect_filled(
+                        hero_rect,
+                        Rounding::same(6.0),
+                        SLOT_RECESS.to_color32(),
+                    );
+                    ui.painter().rect_stroke(
+                        hero_rect,
+                        Rounding::same(6.0),
+                        Stroke::new(1.0_f32, BAR_BORDER.to_color32()),
+                    );
+                    ui.painter().text(
+                        Pos2::new(hero_rect.left() + 10.0, hero_rect.top() + 12.0),
+                        Align2::LEFT_CENTER,
+                        "MAIN",
+                        font_condensed(self.layout.ui_font_px(0.0088)),
+                        SILKSCREEN_MUTED.to_color32(),
+                    );
+
+                    let hero_col_w = hero_rect.width() / 3.0;
+                    let hero_dial_d = (86.0 * scale).clamp(58.0, 92.0);
+                    let hero_knobs_rect = Rect::from_min_max(
+                        Pos2::new(hero_rect.left(), hero_rect.top() + 20.0),
+                        Pos2::new(hero_rect.right(), hero_rect.bottom() - 6.0),
+                    );
+                    for (idx, spec) in REVERB_HERO_KNOBS.iter().enumerate() {
+                        let slot = Rect::from_min_size(
+                            Pos2::new(
+                                hero_knobs_rect.left() + (idx as f32) * hero_col_w,
+                                hero_knobs_rect.top(),
+                            ),
+                            Vec2::new(hero_col_w, hero_knobs_rect.height()),
+                        );
+                        draw_reverb_knob(
+                            ui,
+                            self.layout,
+                            slot,
+                            hero_dial_d,
+                            spec,
+                            active_accent,
+                            true,
+                            model,
+                            sink,
+                        );
+                    }
+
+                    // Right Mini-Sections (3 stacked horizontal cards)
+                    let sec_gap = (6.0 * scale).clamp(5.0, 8.0);
+                    let sec_h = (right_rect.height() - sec_gap * 2.0) / 3.0;
+                    let sections: [(&str, &[ReverbKnobSpec; 4]); 3] = [
+                        ("DAMPING", &REVERB_DAMPING_KNOBS),
+                        ("SHAPE & DIFF", &REVERB_SHAPE_KNOBS),
+                        ("MOD & EQ", &REVERB_MOD_EQ_KNOBS),
+                    ];
+                    let mini_dial_d = (44.0 * scale).clamp(32.0, 48.0);
+                    for (s_idx, (title, specs)) in sections.iter().enumerate() {
+                        let sec_rect = Rect::from_min_size(
+                            Pos2::new(
+                                right_rect.left(),
+                                right_rect.top() + (s_idx as f32) * (sec_h + sec_gap),
+                            ),
+                            Vec2::new(right_rect.width(), sec_h),
+                        );
+                        ui.painter().rect_filled(
+                            sec_rect,
+                            Rounding::same(6.0),
+                            SLOT_RECESS.to_color32(),
+                        );
+                        ui.painter().rect_stroke(
+                            sec_rect,
+                            Rounding::same(6.0),
+                            Stroke::new(1.0_f32, BAR_BORDER.to_color32()),
+                        );
+
+                        let title_w = (88.0 * scale).clamp(66.0, 96.0);
+                        ui.painter().text(
+                            Pos2::new(sec_rect.left() + 10.0, sec_rect.center().y),
+                            Align2::LEFT_CENTER,
+                            *title,
+                            font_condensed(self.layout.ui_font_px(0.0086)),
+                            SILKSCREEN_BRASS.to_color32(),
+                        );
+                        let knob_area_x = sec_rect.left() + title_w;
+                        let knob_area_w = (sec_rect.width() - title_w - 6.0).max(120.0);
+                        let col_w = knob_area_w / 4.0;
+                        for (k_idx, spec) in specs.iter().enumerate() {
+                            let slot = Rect::from_min_size(
+                                Pos2::new(knob_area_x + (k_idx as f32) * col_w, sec_rect.top()),
+                                Vec2::new(col_w, sec_rect.height()),
+                            );
+                            draw_reverb_knob(
+                                ui,
+                                self.layout,
+                                slot,
+                                mini_dial_d,
+                                spec,
+                                active_accent,
+                                false,
+                                model,
+                                sink,
+                            );
+                        }
+                    }
+
+                    // --- 3. Bottom Character Bar ---
+                    draw_reverb_character_bar(
+                        ui,
+                        self.layout,
+                        char_rect,
+                        era_accent,
+                        era_fill,
+                        model,
+                        sink,
+                    );
+                });
+            });
+    }
+}
+
+fn draw_reverb_chain_pill(
+    ui: &mut Ui,
+    layout: &StageLayout,
+    rect: Rect,
+    global_on: bool,
+    model: &mut UiModel,
+    sink: &mut dyn ParamEditSink,
+) {
+    let engaged = global_on && !model.params.reverb.bypass;
+    let tail_glow = reverb_tail_glow_norm(model.reverb_tail_level);
+    let (era_accent_rgba, _) = reverb_era_colors(model.params.reverb.color);
+    let era_accent = era_accent_rgba.to_color32();
+
+    let power_w = (22.0 * layout.scale).clamp(18.0, 24.0);
+    let power_rect = Rect::from_min_size(rect.min, Vec2::new(power_w, rect.height()));
+    let body_rect = Rect::from_min_max(
+        Pos2::new(power_rect.right(), rect.top()),
+        rect.max,
+    );
+
+    let power_resp = ui.interact(
+        power_rect,
+        Id::new("chain_reverb_power"),
+        Sense::click().union(Sense::focusable_noninteractive()),
+    );
+    let body_resp = ui.interact(
+        body_rect,
+        Id::new("chain_reverb_open"),
+        Sense::click().union(Sense::focusable_noninteractive()),
+    );
+
+    // Tail activity Acid-Lime glow halo (active during reverb processing & TRAILS decay)
+    if tail_glow > 0.02 {
+        ui.painter().rect_stroke(
+            rect.expand(1.5),
+            Rounding::same(7.0),
+            Stroke::new(
+                1.4 + tail_glow * 1.4,
+                Color32::from_rgba_unmultiplied(0x9E, 0xF9, 0x02, (tail_glow * 150.0) as u8),
+            ),
+        );
+    }
+
+    let fill = if engaged {
+        PILL_ACTIVE_OLIVE.to_color32()
+    } else {
+        PILL_SURFACE.to_color32()
+    };
+    let border = if model.reverb_bay_open {
+        era_accent
+    } else if engaged {
+        ACID_LIME.to_color32()
+    } else if power_resp.hovered() || body_resp.hovered() {
+        SLOT_BORDER_HOVER.to_color32()
+    } else {
+        PILL_BORDER.to_color32()
+    };
+    let border_w = if model.reverb_bay_open { 1.5_f32 } else { 1.1_f32 };
+
+    ui.painter().rect_filled(rect, Rounding::same(6.0), fill);
+    ui.painter()
+        .rect_stroke(rect, Rounding::same(6.0), Stroke::new(border_w, border));
+
+    if power_resp.has_focus() || body_resp.has_focus() {
+        ui.painter().rect_stroke(
+            rect.expand(2.0),
+            Rounding::same(7.0),
+            Stroke::new(1.5_f32, ACID_LIME_BRIGHT.to_color32()),
+        );
+    }
+
+    // Power LED indicator inside left hit target
+    let led_center = Pos2::new(power_rect.center().x + 1.0, rect.center().y);
+    if engaged {
+        ui.painter()
+            .circle_filled(led_center, 3.2, ACID_LIME_BRIGHT.to_color32());
+    } else {
+        ui.painter().circle_stroke(
+            led_center,
+            3.2,
+            Stroke::new(1.2_f32, SILKSCREEN_MUTED.to_color32()),
+        );
+    }
+
+    // Label in right hit target
+    let text_col = if engaged || model.reverb_bay_open {
+        SILKSCREEN_IVORY.to_color32()
+    } else {
+        SILKSCREEN_MUTED.to_color32()
+    };
+    let font = font_ui(layout.ui_font_px(0.0074));
+    let galley = ui
+        .painter()
+        .layout_no_wrap("REVERB".to_owned(), font, text_col);
+    let text_pos = Pos2::new(
+        body_rect.center().x - galley.size().x * 0.5 - 2.0,
+        body_rect.center().y - galley.size().y * 0.5,
+    );
+    let strike_y = body_rect.center().y;
+    let strike_x0 = text_pos.x;
+    let strike_x1 = text_pos.x + galley.size().x;
+    ui.painter().galley(text_pos, galley, text_col);
+    if !engaged && tail_glow <= 0.02 {
+        ui.painter().line_segment(
+            [Pos2::new(strike_x0, strike_y), Pos2::new(strike_x1, strike_y)],
+            Stroke::new(1.1_f32, SILKSCREEN_MUTED.to_color32()),
+        );
+    }
+
+    // Bottom interior Acid-Lime tail activity bar
+    if tail_glow > 0.02 {
+        let bar_w = (rect.width() - 10.0) * tail_glow;
+        let bar_rect = Rect::from_min_size(
+            Pos2::new(rect.left() + 5.0, rect.bottom() - 2.5),
+            Vec2::new(bar_w, 2.0),
+        );
+        ui.painter().rect_filled(
+            bar_rect,
+            Rounding::same(1.0),
+            Color32::from_rgba_unmultiplied(0xCD, 0xFF, 0x05, (tail_glow * 220.0) as u8),
+        );
+    }
+
+    let power_resp = power_resp.on_hover_text("Toggle Reverb bypass (ON / BYP)");
+    if power_resp.clicked()
+        || (power_resp.has_focus()
+            && ui.input(|i| i.key_pressed(Key::Space) || i.key_pressed(Key::Enter)))
+    {
+        model.toggle_reverb_bypass(sink);
+    }
+
+    let body_resp = body_resp.on_hover_text("Open / close Comp 3 Reverb FX Bay");
+    if body_resp.clicked()
+        || (body_resp.has_focus()
+            && ui.input(|i| i.key_pressed(Key::Space) || i.key_pressed(Key::Enter)))
+    {
+        let next_open = !model.reverb_bay_open;
+        model.reverb_bay_open = next_open;
+        if next_open {
+            if model.params.tuner.active {
+                model.set_tuner_active(false, sink);
+            }
+            if let Some(audio) = &mut model.standalone_audio {
+                audio.settings_open = false;
+            }
+        }
+    }
+}
+
+fn draw_reverb_bay_header(
+    ui: &mut Ui,
+    layout: &StageLayout,
+    rect: Rect,
+    era_accent: Color32,
+    era_fill: Color32,
+    model: &mut UiModel,
+    sink: &mut dyn ParamEditSink,
+) {
+    let engaged = !model.params.reverb.bypass;
+    let pwr_rect = Rect::from_min_size(rect.min, Vec2::new(54.0, rect.height()));
+    let pwr_resp = ui.interact(
+        pwr_rect,
+        Id::new("reverb_bay_power"),
+        Sense::click().union(Sense::focusable_noninteractive()),
+    );
+    ui.painter().rect_filled(
+        pwr_rect,
+        Rounding::same(5.0),
+        if engaged {
+            era_fill
+        } else {
+            SLOT_RECESS.to_color32()
+        },
+    );
+    ui.painter().rect_stroke(
+        pwr_rect,
+        Rounding::same(5.0),
+        Stroke::new(
+            1.1_f32,
+            if engaged {
+                era_accent
+            } else {
+                SLOT_BORDER.to_color32()
+            },
+        ),
+    );
+    ui.painter().text(
+        pwr_rect.center(),
+        Align2::CENTER_CENTER,
+        if engaged { "ON" } else { "BYP" },
+        font_ui(11.0),
+        if engaged {
+            SILKSCREEN_IVORY.to_color32()
+        } else {
+            SILKSCREEN_MUTED.to_color32()
+        },
+    );
+    if pwr_resp.clicked() {
+        model.toggle_reverb_bypass(sink);
+    }
+
+    let title_x = pwr_rect.right() + 10.0;
+    ui.painter().text(
+        Pos2::new(title_x, rect.center().y),
+        Align2::LEFT_CENTER,
+        format!(
+            "REVERB  ·  {}  ·  {}",
+            model.params.reverb.mode.label(),
+            model.params.reverb.color.label()
+        ),
+        font_condensed(layout.ui_font_px(0.0110)),
+        SILKSCREEN_IVORY.to_color32(),
+    );
+
+    // Close & Reset buttons on right
+    let close_rect = Rect::from_min_size(
+        Pos2::new(rect.right() - 58.0, rect.top()),
+        Vec2::new(58.0, rect.height()),
+    );
+    let close_resp = ui.interact(close_rect, Id::new("reverb_bay_close"), Sense::click());
+    ui.painter()
+        .rect_filled(close_rect, Rounding::same(4.0), SLOT_RECESS.to_color32());
+    ui.painter().rect_stroke(
+        close_rect,
+        Rounding::same(4.0),
+        Stroke::new(
+            1.0_f32,
+            if close_resp.hovered() {
+                SLOT_BORDER_HOVER.to_color32()
+            } else {
+                SLOT_BORDER.to_color32()
+            },
+        ),
+    );
+    ui.painter().text(
+        close_rect.center(),
+        Align2::CENTER_CENTER,
+        "CLOSE",
+        font_ui(11.0),
+        SILKSCREEN_IVORY.to_color32(),
+    );
+    if close_resp.clicked() {
+        model.reverb_bay_open = false;
+    }
+
+    let reset_rect = Rect::from_min_size(
+        Pos2::new(close_rect.left() - 64.0, rect.top()),
+        Vec2::new(58.0, rect.height()),
+    );
+    let reset_resp = ui.interact(reset_rect, Id::new("reverb_bay_reset"), Sense::click());
+    ui.painter()
+        .rect_filled(reset_rect, Rounding::same(4.0), SLOT_RECESS.to_color32());
+    ui.painter().rect_stroke(
+        reset_rect,
+        Rounding::same(4.0),
+        Stroke::new(
+            1.0_f32,
+            if reset_resp.hovered() {
+                SLOT_BORDER_HOVER.to_color32()
+            } else {
+                SLOT_BORDER.to_color32()
+            },
+        ),
+    );
+    ui.painter().text(
+        reset_rect.center(),
+        Align2::CENTER_CENTER,
+        "RESET",
+        font_ui(11.0),
+        SILKSCREEN_MUTED.to_color32(),
+    );
+    if reset_resp
+        .on_hover_text("Reset Reverb parameters to defaults")
+        .clicked()
+    {
+        model.reset_all_reverb_params(sink);
+    }
+
+    // Compact tail activity bar next to Reset
+    let tail_glow = reverb_tail_glow_norm(model.reverb_tail_level);
+    let meter_w = 56.0;
+    let meter_h = 6.0;
+    let meter_rect = Rect::from_min_size(
+        Pos2::new(reset_rect.left() - meter_w - 12.0, rect.center().y - meter_h * 0.5),
+        Vec2::new(meter_w, meter_h),
+    );
+    ui.painter()
+        .rect_filled(meter_rect, Rounding::same(2.0), METER_WELL.to_color32());
+    ui.painter().rect_stroke(
+        meter_rect,
+        Rounding::same(2.0),
+        Stroke::new(1.0_f32, BAR_BORDER.to_color32()),
+    );
+    if tail_glow > 0.01 {
+        let fill_w = (meter_rect.width() - 2.0) * tail_glow;
+        ui.painter().rect_filled(
+            Rect::from_min_size(
+                Pos2::new(meter_rect.left() + 1.0, meter_rect.top() + 1.0),
+                Vec2::new(fill_w, meter_rect.height() - 2.0),
+            ),
+            Rounding::same(1.0),
+            ACID_LIME.to_color32(),
+        );
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_reverb_knob(
+    ui: &mut Ui,
+    layout: &StageLayout,
+    slot_rect: Rect,
+    dial_diameter: f32,
+    spec: &ReverbKnobSpec,
+    accent: Color32,
+    is_hero: bool,
+    model: &mut UiModel,
+    sink: &mut dyn ParamEditSink,
+) {
+    let param = spec.param;
+    let id = param.id();
+    let label_px = if is_hero {
+        layout.ui_font_px(0.0088)
+    } else {
+        layout.ui_font_px(0.0076)
+    };
+    let val_px = if is_hero {
+        layout.ui_font_px(0.0092)
+    } else {
+        layout.ui_font_px(0.0078)
+    };
+
+    let center = Pos2::new(slot_rect.center().x, slot_rect.center().y);
+    let r = dial_diameter * 0.5;
+    let dial_rect = Rect::from_center_size(center, Vec2::splat(dial_diameter));
+
+    let resp = ui.interact(
+        slot_rect,
+        Id::new(("reverb_knob", id)),
+        Sense::click_and_drag().union(Sense::focusable_noninteractive()),
+    );
+
+    let shift_fine = ui.input(|i| i.modifiers.shift);
+    if resp.drag_started() {
+        sink.begin_extended_edit(id);
+    }
+    if resp.dragged() {
+        let dy_up = -resp.drag_delta().y;
+        if dy_up.abs() > 0.0 {
+            let cur_norm = model.reverb_normalized_value(param);
+            let next_norm = apply_knob_drag_delta(cur_norm, dy_up, shift_fine);
+            model.set_reverb_normalized(param, next_norm, sink);
+        }
+    }
+    if resp.drag_stopped() {
+        sink.end_extended_edit(id);
+    }
+    if resp.double_clicked() {
+        model.reset_reverb_param(param, sink);
+    }
+    if resp.hovered() {
+        let scroll_y = ui.input(|i| i.smooth_scroll_delta.y);
+        if scroll_y.abs() > 0.0 {
+            let cur_norm = model.reverb_normalized_value(param);
+            let next_norm = apply_scroll_delta(cur_norm, scroll_y, shift_fine);
+            sink.begin_extended_edit(id);
+            model.set_reverb_normalized(param, next_norm, sink);
+            sink.end_extended_edit(id);
+        }
+    }
+    if resp.has_focus() {
+        handle_extended_keyboard_keys(ui, id, shift_fine, model, sink);
+    }
+
+    let norm = model.reverb_normalized_value(param);
+    let painter = ui.painter();
+
+    // Label above knob
+    let label_y = (dial_rect.top() - label_px * 0.65).max(slot_rect.top() + label_px * 0.55);
+    painter.text(
+        Pos2::new(center.x, label_y),
+        Align2::CENTER_CENTER,
+        spec.label,
+        font_ui(label_px),
+        if is_hero {
+            SILKSCREEN_IVORY.to_color32()
+        } else {
+            SILKSCREEN_MUTED.to_color32()
+        },
+    );
+
+    // Outer 270° track arc (-225°..+45° in screen radians where 0 = right, -PI/2 = up)
+    let start_rad = (-135.0 - 90.0_f32).to_radians();
+    let sweep_rad = 270.0_f32.to_radians();
+    let arc_r = r + if is_hero { 3.5 } else { 2.5 };
+    let arc_stroke_w = if is_hero { 3.0_f32 } else { 2.2_f32 };
+
+    paint_arc(
+        painter,
+        center,
+        arc_r,
+        start_rad,
+        start_rad + sweep_rad,
+        24,
+        Stroke::new(arc_stroke_w, BAR_BORDER.to_color32()),
+    );
+    if norm > 0.005 {
+        paint_arc(
+            painter,
+            center,
+            arc_r,
+            start_rad,
+            start_rad + sweep_rad * norm,
+            24,
+            Stroke::new(arc_stroke_w, accent),
+        );
+    }
+
+    // Machined dark dial body
+    painter.circle_filled(center, r - 1.5, PILL_SURFACE.to_color32());
+    painter.circle_stroke(
+        center,
+        r - 1.5,
+        Stroke::new(
+            1.1_f32,
+            if resp.hovered() || resp.dragged() {
+                accent
+            } else {
+                SLOT_BORDER.to_color32()
+            },
+        ),
+    );
+    if resp.has_focus() {
+        painter.circle_stroke(
+            center,
+            arc_r + 2.5,
+            Stroke::new(1.4_f32, ACID_LIME_BRIGHT.to_color32()),
+        );
+    }
+
+    // Pointer indicator line
+    let ptr_angle = start_rad + sweep_rad * norm;
+    let p0 = Pos2::new(
+        center.x + ptr_angle.cos() * (r * 0.25),
+        center.y + ptr_angle.sin() * (r * 0.25),
+    );
+    let p1 = Pos2::new(
+        center.x + ptr_angle.cos() * (r * 0.78),
+        center.y + ptr_angle.sin() * (r * 0.78),
+    );
+    painter.line_segment(
+        [p0, p1],
+        Stroke::new(
+            if is_hero { 2.6_f32 } else { 2.0_f32 },
+            if resp.hovered() || resp.dragged() {
+                accent
+            } else {
+                SILKSCREEN_IVORY.to_color32()
+            },
+        ),
+    );
+
+    // Value readout below knob
+    let plain = model
+        .params
+        .get_extended_param(id)
+        .unwrap_or_else(|| param.descriptor().default);
+    let val_str = format_reverb_param_value(param, plain);
+    let val_y = (dial_rect.bottom() + val_px * 0.70).min(slot_rect.bottom() - val_px * 0.55);
+    painter.text(
+        Pos2::new(center.x, val_y),
+        Align2::CENTER_CENTER,
+        val_str,
+        font_mono(val_px),
+        SILKSCREEN_BRASS.to_color32(),
+    );
+
+    let _ = resp.on_hover_text(format!(
+        "{} — drag to adjust, Shift for fine, double-click to reset",
+        param.descriptor().name
+    ));
+}
+
+fn draw_reverb_character_bar(
+    ui: &mut Ui,
+    layout: &StageLayout,
+    rect: Rect,
+    era_accent: Color32,
+    era_fill: Color32,
+    model: &mut UiModel,
+    sink: &mut dyn ParamEditSink,
+) {
+    ui.painter()
+        .rect_filled(rect, Rounding::same(6.0), SLOT_RECESS.to_color32());
+    ui.painter().rect_stroke(
+        rect,
+        Rounding::same(6.0),
+        Stroke::new(1.0_f32, BAR_BORDER.to_color32()),
+    );
+
+    let scale = layout.scale;
+    let btn_h = (rect.height() - 10.0).max(24.0);
+    let btn_y = rect.center().y - btn_h * 0.5;
+
+    // 1. Left: MODE 8-way dropdown (ID 57)
+    let mode_lbl_x = rect.left() + 10.0;
+    ui.painter().text(
+        Pos2::new(mode_lbl_x, rect.center().y),
+        Align2::LEFT_CENTER,
+        "MODE",
+        font_condensed(layout.ui_font_px(0.0086)),
+        SILKSCREEN_MUTED.to_color32(),
+    );
+    let mode_box_x = mode_lbl_x + (38.0 * scale).clamp(32.0, 42.0);
+    let mode_box_w = (168.0 * scale).clamp(132.0, 185.0);
+    let mode_rect = Rect::from_min_size(Pos2::new(mode_box_x, btn_y), Vec2::new(mode_box_w, btn_h));
+
+    let mode_popup_id = ui.make_persistent_id("reverb_mode_popup");
+    let mode_resp = ui.interact(
+        mode_rect,
+        Id::new("reverb_mode_select"),
+        Sense::click().union(Sense::focusable_noninteractive()),
+    );
+    ui.painter().rect_filled(
+        mode_rect,
+        Rounding::same(4.0),
+        HEADER_CHARCOAL.to_color32(),
+    );
+    ui.painter().rect_stroke(
+        mode_rect,
+        Rounding::same(4.0),
+        Stroke::new(
+            1.0_f32,
+            if mode_resp.hovered() {
+                era_accent
+            } else {
+                SLOT_BORDER.to_color32()
+            },
+        ),
+    );
+    ui.painter().text(
+        Pos2::new(mode_rect.left() + 8.0, mode_rect.center().y),
+        Align2::LEFT_CENTER,
+        model.params.reverb.mode.label(),
+        font_mono(layout.ui_font_px(0.0084)),
+        SILKSCREEN_IVORY.to_color32(),
+    );
+    draw_chevron(
+        ui.painter(),
+        Pos2::new(mode_rect.right() - 10.0, mode_rect.center().y),
+        3.5,
+        0,
+        SILKSCREEN_BRASS.to_color32(),
+    );
+    if mode_resp.clicked() {
+        ui.memory_mut(|m| m.toggle_popup(mode_popup_id));
+    }
+    egui::popup_below_widget(
+        ui,
+        mode_popup_id,
+        &mode_resp,
+        egui::PopupCloseBehavior::CloseOnClick,
+        |ui| {
+            ui.set_min_width(mode_box_w);
+            for mode in ReverbMode::ALL {
+                let selected = model.params.reverb.mode == mode;
+                if ui
+                    .selectable_label(
+                        selected,
+                        egui::RichText::new(mode.label())
+                            .font(font_mono(11.5))
+                            .color(if selected {
+                                era_accent
+                            } else {
+                                SILKSCREEN_IVORY.to_color32()
+                            }),
+                    )
+                    .clicked()
+                {
+                    model.set_reverb_mode(mode, sink);
+                }
+            }
+        },
+    );
+
+    // 2. Center: COLOR 3-way era switch (`1970s` | `1980s` | `NOW`, ID 58)
+    let seg_w = (58.0 * scale).clamp(48.0, 66.0);
+    let seg_gap = 4.0;
+    let group_w = seg_w * 3.0 + seg_gap * 2.0;
+    let color_x0 = rect.center().x - group_w * 0.5 + 16.0;
+    ui.painter().text(
+        Pos2::new(color_x0 - 8.0, rect.center().y),
+        Align2::RIGHT_CENTER,
+        "COLOR",
+        font_condensed(layout.ui_font_px(0.0086)),
+        SILKSCREEN_MUTED.to_color32(),
+    );
+    for (idx, era) in ReverbColor::ALL.iter().enumerate() {
+        let seg_rect = Rect::from_min_size(
+            Pos2::new(color_x0 + (idx as f32) * (seg_w + seg_gap), btn_y),
+            Vec2::new(seg_w, btn_h),
+        );
+        let seg_resp = ui.interact(
+            seg_rect,
+            Id::new(("reverb_color_seg", idx)),
+            Sense::click().union(Sense::focusable_noninteractive()),
+        );
+        let active = model.params.reverb.color == *era;
+        let (acc, fl) = reverb_era_colors(*era);
+        ui.painter().rect_filled(
+            seg_rect,
+            Rounding::same(4.0),
+            if active {
+                fl.to_color32()
+            } else {
+                HEADER_CHARCOAL.to_color32()
+            },
+        );
+        ui.painter().rect_stroke(
+            seg_rect,
+            Rounding::same(4.0),
+            Stroke::new(
+                if active { 1.3_f32 } else { 1.0_f32 },
+                if active {
+                    acc.to_color32()
+                } else if seg_resp.hovered() {
+                    SLOT_BORDER_HOVER.to_color32()
+                } else {
+                    SLOT_BORDER.to_color32()
+                },
+            ),
+        );
+        ui.painter().text(
+            seg_rect.center(),
+            Align2::CENTER_CENTER,
+            era.label(),
+            font_mono(11.0),
+            if active {
+                acc.to_color32()
+            } else {
+                SILKSCREEN_MUTED.to_color32()
+            },
+        );
+        if seg_resp.clicked() {
+            model.set_reverb_color(*era, sink);
+        }
+    }
+
+    // 3. Right: FREEZE latch (ID 74) + TRAILS toggle (ID 75)
+    let toggle_w = (68.0 * scale).clamp(58.0, 76.0);
+    let trails_rect = Rect::from_min_size(
+        Pos2::new(rect.right() - 10.0 - toggle_w, btn_y),
+        Vec2::new(toggle_w, btn_h),
+    );
+    let freeze_rect = Rect::from_min_size(
+        Pos2::new(trails_rect.left() - 8.0 - toggle_w, btn_y),
+        Vec2::new(toggle_w, btn_h),
+    );
+
+    let freeze_on = model.params.reverb.freeze;
+    let freeze_resp = ui.interact(
+        freeze_rect,
+        Id::new("reverb_freeze_btn"),
+        Sense::click().union(Sense::focusable_noninteractive()),
+    );
+    ui.painter().rect_filled(
+        freeze_rect,
+        Rounding::same(5.0),
+        if freeze_on {
+            REVERB_FREEZE_FILL.to_color32()
+        } else {
+            HEADER_CHARCOAL.to_color32()
+        },
+    );
+    ui.painter().rect_stroke(
+        freeze_rect,
+        Rounding::same(5.0),
+        Stroke::new(
+            if freeze_on { 1.3_f32 } else { 1.0_f32 },
+            if freeze_on {
+                REVERB_FREEZE_ACCENT.to_color32()
+            } else if freeze_resp.hovered() {
+                SLOT_BORDER_HOVER.to_color32()
+            } else {
+                SLOT_BORDER.to_color32()
+            },
+        ),
+    );
+    ui.painter().text(
+        freeze_rect.center(),
+        Align2::CENTER_CENTER,
+        "FREEZE",
+        font_ui(11.0),
+        if freeze_on {
+            REVERB_FREEZE_ACCENT.to_color32()
+        } else {
+            SILKSCREEN_MUTED.to_color32()
+        },
+    );
+    if freeze_resp
+        .on_hover_text("Latch infinite sustained reverb tank freeze")
+        .clicked()
+    {
+        model.toggle_reverb_freeze(sink);
+    }
+
+    let trails_on = model.params.reverb.trails;
+    let trails_resp = ui.interact(
+        trails_rect,
+        Id::new("reverb_trails_btn"),
+        Sense::click().union(Sense::focusable_noninteractive()),
+    );
+    ui.painter().rect_filled(
+        trails_rect,
+        Rounding::same(5.0),
+        if trails_on {
+            era_fill
+        } else {
+            HEADER_CHARCOAL.to_color32()
+        },
+    );
+    ui.painter().rect_stroke(
+        trails_rect,
+        Rounding::same(5.0),
+        Stroke::new(
+            if trails_on { 1.3_f32 } else { 1.0_f32 },
+            if trails_on {
+                era_accent
+            } else if trails_resp.hovered() {
+                SLOT_BORDER_HOVER.to_color32()
+            } else {
+                SLOT_BORDER.to_color32()
+            },
+        ),
+    );
+    ui.painter().text(
+        trails_rect.center(),
+        Align2::CENTER_CENTER,
+        "TRAILS",
+        font_ui(11.0),
+        if trails_on {
+            SILKSCREEN_IVORY.to_color32()
+        } else {
+            SILKSCREEN_MUTED.to_color32()
+        },
+    );
+    if trails_resp
+        .on_hover_text("Allow natural reverb tail decay when bypassed")
+        .clicked()
+    {
+        model.toggle_reverb_trails(sink);
+    }
+}
+
+fn paint_arc(
+    painter: &egui::Painter,
+    center: Pos2,
+    radius: f32,
+    start_rad: f32,
+    end_rad: f32,
+    segments: usize,
+    stroke: Stroke,
+) {
+    let steps = segments.max(2);
+    let mut pts = Vec::with_capacity(steps + 1);
+    for i in 0..=steps {
+        let t = (i as f32) / (steps as f32);
+        let a = start_rad + (end_rad - start_rad) * t;
+        pts.push(Pos2::new(
+            center.x + a.cos() * radius,
+            center.y + a.sin() * radius,
+        ));
+    }
+    painter.add(Shape::Path(PathShape::line(pts, stroke)));
+}
+
+fn handle_extended_keyboard_keys(
+    ui: &Ui,
+    id: u32,
+    shift_fine: bool,
+    model: &mut UiModel,
+    sink: &mut dyn ParamEditSink,
+) {
+    let step_dir = ui.input(|i| {
+        if i.key_pressed(Key::ArrowUp) || i.key_pressed(Key::ArrowRight) {
+            Some(1.0_f32)
+        } else if i.key_pressed(Key::ArrowDown) || i.key_pressed(Key::ArrowLeft) {
+            Some(-1.0_f32)
+        } else {
+            None
+        }
+    });
+    if let Some(dir) = step_dir {
+        let cur_norm = model.extended_normalized_value(id);
+        let next_norm = apply_keyboard_step(cur_norm, dir, shift_fine);
+        sink.begin_extended_edit(id);
+        model.set_extended_normalized(id, next_norm, sink);
+        sink.end_extended_edit(id);
+        return;
+    }
+    let special = ui.input(|i| {
+        if i.key_pressed(Key::Home) {
+            Some(0.0_f32)
+        } else if i.key_pressed(Key::End) {
+            Some(1.0_f32)
+        } else {
+            None
+        }
+    });
+    if let Some(norm) = special {
+        sink.begin_extended_edit(id);
+        model.set_extended_normalized(id, norm, sink);
+        sink.end_extended_edit(id);
+        return;
+    }
+    if ui.input(|i| i.key_pressed(Key::Backspace) || i.key_pressed(Key::Delete)) {
+        model.reset_extended_parameter(id, sink);
+    }
+}
+
 // ==================== SHARED WIDGET HELPERS & PRIMITIVES ====================
 
 fn handle_parameter_keyboard_keys(
@@ -2157,4 +3950,35 @@ pub(crate) fn draw_gear_icon(painter: &egui::Painter, center: Pos2, r: f32, colo
         let p2 = Pos2::new(center.x + th.cos() * r, center.y + th.sin() * r);
         painter.line_segment([p1, p2], stroke);
     }
+}
+
+/// Vector-painted tuning-fork icon for the Comp 3 Chromatic Tuner button and modal header.
+pub(crate) fn draw_tuning_fork_icon(painter: &egui::Painter, center: Pos2, r: f32, color: Color32) {
+    let stroke = Stroke::new(1.45_f32, color);
+    let prong_x = r * 0.42;
+    let top_y = center.y - r * 0.92;
+    let bend_y = center.y + r * 0.02;
+    let stem_bot = center.y + r * 0.85;
+
+    // U-shaped prongs + bottom curve
+    let u_pts = vec![
+        Pos2::new(center.x - prong_x, top_y),
+        Pos2::new(center.x - prong_x, bend_y - r * 0.12),
+        Pos2::new(center.x - prong_x * 0.55, bend_y + r * 0.22),
+        Pos2::new(center.x, bend_y + r * 0.30),
+        Pos2::new(center.x + prong_x * 0.55, bend_y + r * 0.22),
+        Pos2::new(center.x + prong_x, bend_y - r * 0.12),
+        Pos2::new(center.x + prong_x, top_y),
+    ];
+    painter.add(Shape::Path(PathShape::line(u_pts, stroke)));
+
+    // Stem + base bead
+    painter.line_segment(
+        [
+            Pos2::new(center.x, bend_y + r * 0.30),
+            Pos2::new(center.x, stem_bot),
+        ],
+        stroke,
+    );
+    painter.circle_filled(Pos2::new(center.x, stem_bot), (r * 0.20).max(1.3), color);
 }

@@ -8,6 +8,11 @@
 //!   - [`outputs`]: `std`-only lock-free [`AtomicF32`] and [`EngineOutputs`].
 //!   - [`meter`]: 60 fps frame count, [`MeterColor`], [`MeterBallistics`], [`MeterReading`],
 //!     and [`meter::normalized_level`].
+//!   - [`tuner`]: Chromatic Tuner DSP, [`TunerParams`], [`TunerParamId`], [`TUNER_PARAMETERS`],
+//!     [`AtomicTunerTelemetry`], [`TunerTap`], [`TunerConsumer`], [`TunerProcessor`], and
+//!     [`TunerMuteRamp`].
+//!   - [`reverb`]: Algorithmic Stereo Reverb DSP, [`ReverbParams`], [`ReverbParamId`],
+//!     [`REVERB_PARAMETERS`], [`ReverbMode`], [`ReverbColor`], and [`VintageReverb`].
 //! - **Backend-gated** (`#[cfg(any(feature = "rtneural", feature = "candle"))]`) — requires a
 //!   neural inference backend:
 //!   - [`AidaEngine`], [`BypassMode`], [`FrequencySmoothing`], [`AudioGraph`],
@@ -16,8 +21,10 @@
 pub mod meter;
 pub mod outputs;
 pub mod params;
+pub mod reverb;
 #[doc(hidden)]
 pub mod test_models;
+pub mod tuner;
 
 #[cfg(any(feature = "rtneural", feature = "candle"))]
 pub mod engine;
@@ -35,6 +42,21 @@ pub use params::{
     EqPosition, MidType, ModelInputSize, ParamDescriptor, ParamKind, ParamSmoothing, ParamSnapshot,
     ParameterIndex, INPUT_PARAMETER_COUNT, PARAMETERS, PARAMETER_COUNT, STATE_DEFAULT_FILE,
     STATE_KEY_CABINET, STATE_KEY_MODEL,
+};
+pub use reverb::{
+    ReverbColor, ReverbMode, ReverbParamId, ReverbParams, VintageReverb, REVERB_ATTACK_ID,
+    REVERB_BYPASS_ID, REVERB_COLOR_ID, REVERB_DAMP_BF_ID, REVERB_DAMP_BM_ID, REVERB_DAMP_HF_ID,
+    REVERB_DAMP_HS_ID, REVERB_DECAY_ID, REVERB_DIFF_EARLY_ID, REVERB_DIFF_LATE_ID,
+    REVERB_FREEZE_ID, REVERB_HICUT_ID, REVERB_LOCUT_ID, REVERB_MIX_ID, REVERB_MODE_ID,
+    REVERB_MOD_DEPTH_ID, REVERB_MOD_RATE_ID, REVERB_PARAMETERS, REVERB_PARAM_COUNT,
+    REVERB_PREDELAY_ID, REVERB_SIZE_ID, REVERB_TRAILS_ID,
+};
+pub use tuner::{
+    create_tuner_ring, AtomicTunerTelemetry, ExtendedParamDescriptor, TunerAccidentals,
+    TunerConsumer, TunerDisplayMode, TunerMuteRamp, TunerParamId, TunerParams, TunerProcessor,
+    TunerTap, TunerTelemetrySnapshot, DEFAULT_TUNER_RING_CAPACITY, TUNER_ACCIDENTALS_ID,
+    TUNER_ACTIVE_ID, TUNER_DISPLAY_ID, TUNER_MUTE_ID, TUNER_MUTE_RAMP_SECONDS, TUNER_PARAMETERS,
+    TUNER_PARAM_COUNT, TUNER_REF_A4_DEFAULT, TUNER_REF_A4_ID, TUNER_REF_A4_MAX, TUNER_REF_A4_MIN,
 };
 
 /// Bundled default neural model (`files/tw40_california_clean_deerinkstudios.json`).

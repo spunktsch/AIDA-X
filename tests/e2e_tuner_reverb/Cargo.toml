@@ -1,0 +1,20 @@
+[workspace]
+
+[package]
+name = "e2e_tuner_reverb"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.75"
+publish = false
+
+[dependencies]
+aidadx_core = { path = "../../crates/aidadx_core" }
+aidadx_ui = { path = "../../crates/aidadx_ui", default-features = false }
+aidadx_plugin = { path = "../../crates/aidadx_plugin", default-features = false, features = ["clap", "vst3"] }
+nih_plug = { path = "../../vendor/nih-plug" }
+realfft = "3.5.1"
+
+[patch."https://github.com/robbert-vdh/nih-plug"]
+nih_plug = { path = "../../vendor/nih-plug" }
+nih_plug_derive = { path = "../../vendor/nih-plug/nih_plug_derive" }
+nih_plug_xtask = { path = "../../vendor/nih-plug/nih_plug_xtask" }

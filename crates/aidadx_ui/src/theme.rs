@@ -4,7 +4,7 @@
 //!
 //! Shared across desktop (`egui` + `wgpu`), Web/WASM, and iOS (`SwiftUI` via `aidadx_ios`).
 
-use aidadx_core::pipeline::MeterColor;
+use aidadx_core::pipeline::{MeterColor, ReverbColor};
 
 /// Simple `[R, G, B, A]` sRGB color token usable with or without `egui`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -102,6 +102,45 @@ pub const SILKSCREEN_MUTED: RgbaColor = RgbaColor::rgb(0xA6, 0xA5, 0x9C);
 pub const CABINET_BADGE_INK: RgbaColor = RgbaColor::rgb(0xA7, 0xA2, 0x95);
 /// Locked conditioning knob tint (`#7E7A70`).
 pub const KNOB_LOCKED: RgbaColor = RgbaColor::rgb(0x7E, 0x7A, 0x70);
+
+// ==================== TUNER & REVERB COMP 3 TOKENS ====================
+
+/// Acid-Lime in-tune center lock (`#53F700`, `|cents| <= 2.0`, `TICKET-028`).
+pub const TUNER_IN_TUNE: RgbaColor = RgbaColor::rgb(0x53, 0xF7, 0x00);
+/// Tuner mild flat/sharp warning amber (`#F5A623`, `2.0 < |cents| <= 15.0`).
+pub const TUNER_AMBER: RgbaColor = RgbaColor::rgb(0xF5, 0xA6, 0x23);
+/// Tuner strong flat/sharp crimson (`#E83B45`, `|cents| > 15.0`).
+pub const TUNER_CRIMSON: RgbaColor = RgbaColor::rgb(0xE8, 0x3B, 0x45);
+/// Tuner dimmed hold-last-note & idle (`—`) readout ink (`#6E6D66`).
+pub const TUNER_HOLD_DIM: RgbaColor = RgbaColor::rgb(0x6E, 0x6D, 0x66);
+/// Tuner active `MUTE` pill recessed crimson ground (`#3B1618`).
+pub const TUNER_MUTE_CRIMSON_BG: RgbaColor = RgbaColor::rgb(0x3B, 0x16, 0x18);
+
+/// Reverb `1970s` era warm amber-cream accent (`#E8B96A`, `TICKET-030`).
+pub const REVERB_ERA_1970S_ACCENT: RgbaColor = RgbaColor::rgb(0xE8, 0xB9, 0x6A);
+/// Reverb `1970s` era dark warm recessed surface (`#2D2414`).
+pub const REVERB_ERA_1970S_FILL: RgbaColor = RgbaColor::rgb(0x2D, 0x24, 0x14);
+/// Reverb `1980s` era cool retro cyan-slate accent (`#6EC4D8`).
+pub const REVERB_ERA_1980S_ACCENT: RgbaColor = RgbaColor::rgb(0x6E, 0xC4, 0xD8);
+/// Reverb `1980s` era dark cool recessed surface (`#16272E`).
+pub const REVERB_ERA_1980S_FILL: RgbaColor = RgbaColor::rgb(0x16, 0x27, 0x2E);
+/// Reverb `NOW` era canonical Acid-Lime accent (`#9EF902`).
+pub const REVERB_ERA_NOW_ACCENT: RgbaColor = ACID_LIME;
+/// Reverb `NOW` era dark olive surface (`#2A3911`).
+pub const REVERB_ERA_NOW_FILL: RgbaColor = PILL_ACTIVE_OLIVE;
+/// Reverb `FREEZE` latch icy-cyan accent (`#7CE8FF`).
+pub const REVERB_FREEZE_ACCENT: RgbaColor = RgbaColor::rgb(0x7C, 0xE8, 0xFF);
+/// Reverb `FREEZE` latch recessed icy-blue surface (`#142933`).
+pub const REVERB_FREEZE_FILL: RgbaColor = RgbaColor::rgb(0x14, 0x29, 0x33);
+
+/// Maps a [`ReverbColor`] era to its `(accent, fill)` Comp 3 tint pair.
+pub const fn reverb_era_colors(color: ReverbColor) -> (RgbaColor, RgbaColor) {
+    match color {
+        ReverbColor::Era1970s => (REVERB_ERA_1970S_ACCENT, REVERB_ERA_1970S_FILL),
+        ReverbColor::Era1980s => (REVERB_ERA_1980S_ACCENT, REVERB_ERA_1980S_FILL),
+        ReverbColor::Now => (REVERB_ERA_NOW_ACCENT, REVERB_ERA_NOW_FILL),
+    }
+}
 
 /// Maps a core [`MeterColor`] directly to its single-source `DESIGN.md` [`RgbaColor`].
 pub const fn meter_color_rgba(color: MeterColor) -> RgbaColor {
@@ -212,7 +251,7 @@ pub struct StageLayout {
     pub scale: f32,
     /// Zone 1: Top Studio Utility Header (`6.667%` of stage height, ~48 px at 720p).
     pub top_bar: LogicalRect,
-    /// Zone 2: Centered Signal-Chain Strip (`left: 21.4%, top: 8.056%, width: 57.2%, height: 6.944%`).
+    /// Zone 2: Centered Signal-Chain Strip (`left: 17.5%, top: 8.056%, width: 65.0%, height: 6.944%`).
     pub signal_chain_strip: LogicalRect,
     /// Zone 3: Physical Black-Tolex Amp-Head Cabinet (`left: 2.381%, top: 16.389%, width: 95.238%, height: 70.0%`).
     pub amp_head_unit: LogicalRect,
@@ -246,7 +285,7 @@ impl StageLayout {
         let scale = stage.w / DEFAULT_STAGE_WIDTH;
 
         let top_bar = stage.sub_rect(0.0, 0.0, 1.0, 0.06667);
-        let signal_chain_strip = stage.sub_rect(0.214, 0.08056, 0.572, 0.06944);
+        let signal_chain_strip = stage.sub_rect(0.175, 0.08056, 0.650, 0.06944);
         let amp_head_unit = stage.sub_rect(0.02381, 0.16389, 0.95238, 0.70000);
         // 3-slice vertical split inside `amp_head_unit` (504 px total at 720p):
         // - top tolex + handle: `0.00000..0.13690` (69 px at 720p, natural 1:1)

@@ -31,7 +31,9 @@ use clap_sys::process::{clap_process, CLAP_PROCESS_ERROR};
 use clap_sys::stream::{clap_istream, clap_ostream};
 use clap_sys::version::CLAP_VERSION;
 
-use aidadx_plugin::parameters::PARAMETER_SYMBOLS;
+use aidadx_plugin::parameters::{
+    PARAMETER_SYMBOLS, REVERB_PARAMETERS, TOTAL_NIH_PLUG_PARAMETERS, TUNER_PARAMETERS,
+};
 use aidadx_plugin::plugin_info::CLAP_ID;
 use aidadx_plugin::{AidaEngine, ParamSnapshot, PluginOutputs};
 
@@ -281,6 +283,54 @@ impl Instance {
         outputs
     }
 
+    /// Process `input.len()` input channels into `out_channels` output channels (prefilled with
+    /// `f32::NAN` so every output sample must be written by the plugin).
+    fn process_asymmetric(
+        &self,
+        input: &[Vec<f32>],
+        out_channels: usize,
+        frames: usize,
+        events: &Events,
+    ) -> Vec<Vec<f32>> {
+        let mut inputs: Vec<Vec<f32>> = input.iter().map(|c| c[..frames].to_vec()).collect();
+        let mut outputs: Vec<Vec<f32>> = vec![vec![f32::NAN; frames.max(1)]; out_channels];
+        let mut in_ptrs: Vec<*mut f32> = inputs.iter_mut().map(|c| c.as_mut_ptr()).collect();
+        let mut out_ptrs: Vec<*mut f32> = outputs.iter_mut().map(|c| c.as_mut_ptr()).collect();
+        let in_buf = clap_audio_buffer {
+            data32: in_ptrs.as_mut_ptr(),
+            data64: ptr::null_mut(),
+            channel_count: input.len() as u32,
+            latency: 0,
+            constant_mask: 0,
+        };
+        let mut out_buf = clap_audio_buffer {
+            data32: out_ptrs.as_mut_ptr(),
+            data64: ptr::null_mut(),
+            channel_count: out_channels as u32,
+            latency: 0,
+            constant_mask: 0,
+        };
+        let in_events = events.as_input();
+        let out_events = output_events();
+        let process = clap_process {
+            steady_time: -1,
+            frames_count: frames as u32,
+            transport: ptr::null(),
+            audio_inputs: &in_buf,
+            audio_outputs: &mut out_buf,
+            audio_inputs_count: 1,
+            audio_outputs_count: 1,
+            in_events: &in_events,
+            out_events: &out_events,
+        };
+        let status = unsafe { ((*self.plugin).process.unwrap())(self.plugin, &process) };
+        assert_ne!(status, CLAP_PROCESS_ERROR, "process_asymmetric({frames})");
+        for c in &mut outputs {
+            c.truncate(frames);
+        }
+        outputs
+    }
+
     fn flush(&self, events: &Events) {
         let in_events = events.as_input();
         let out_events = output_events();
@@ -418,10 +468,17 @@ fn factory_exposes_one_plugin_with_expected_id() {
 #[test]
 fn param_ids_are_dpf_indices() {
     let plugin = Instance::new();
-    assert_eq!(plugin.param_count() as usize, PARAMETER_SYMBOLS.len());
+    assert_eq!(plugin.param_count() as usize, TOTAL_NIH_PLUG_PARAMETERS);
     for index in 0..plugin.param_count() {
         let info = plugin.param_info(index);
-        assert_eq!(info.id, index, "CLAP id of parameter {index}");
+        let expected_id = if (index as usize) < PARAMETER_SYMBOLS.len() {
+            index
+        } else if (index as usize) < PARAMETER_SYMBOLS.len() + TUNER_PARAMETERS.len() {
+            TUNER_PARAMETERS[index as usize - PARAMETER_SYMBOLS.len()].id
+        } else {
+            REVERB_PARAMETERS[index as usize - PARAMETER_SYMBOLS.len() - TUNER_PARAMETERS.len()].id
+        };
+        assert_eq!(info.id, expected_id, "CLAP id of parameter {index}");
         assert!(info.min_value <= info.default_value && info.default_value <= info.max_value);
     }
 }
@@ -997,3 +1054,320 @@ fn oversized_unprefixed_state_is_rejected() {
     assert!(!ok, "oversized unprefixed stream must be rejected");
     assert_eq!(plugin.save(), before);
 }
+
+#[test]
+fn extended_parameters_round_trip_through_clap_events_and_state() {
+    let mut a = Instance::new();
+    a.activate(48_000.0, 64, 256);
+
+    let mut targets: Vec<(clap_id, f64)> = Vec::new();
+    for desc in TUNER_PARAMETERS.iter().chain(REVERB_PARAMETERS.iter()) {
+        let v = if desc.is_bool {
+            if desc.default > 0.5 {
+                0.0
+            } else {
+                1.0
+            }
+        } else if desc.is_enum {
+            desc.max as f64
+        } else {
+            ((desc.min + desc.max) * 0.5) as f64
+        };
+        targets.push((desc.id, v));
+    }
+
+    let events = Events::param(&targets);
+    let _ = a.process(&[vec![0.0; 64]], 64, &events);
+
+    for &(id, expected) in &targets {
+        let got = a.value(id);
+        assert!(
+            (got - expected).abs() < 1e-2,
+            "extended param {id}: expected {expected}, got {got}"
+        );
+    }
+
+    let saved = a.save();
+    let b = Instance::new();
+    assert!(b.load(&saved, 64));
+    for &(id, expected) in &targets {
+        let got = b.value(id);
+        assert!(
+            (got - expected).abs() < 1e-2,
+            "restored extended param {id}: expected {expected}, got {got}"
+        );
+    }
+}
+
+#[test]
+fn stereo_reverb_active_produces_true_stereo_and_bypass_is_bit_exact() {
+    let mut plugin = Instance::new();
+    assert!(plugin.select_audio_ports_config(1)); // {2, 2} stereo
+    plugin.activate(48_000.0, 64, 512);
+
+    let mut mono = vec![0.0f32; 512];
+    mono[0] = 0.8;
+    mono[1] = -0.5;
+    mono[2] = 0.3;
+
+    // 1. Default state (REVERB_BYPASS = 1): L and R must be bit-exact identical.
+    let out_bypass = plugin.process(&[mono.clone(), mono.clone()], 512, &Events::param(&[]));
+    assert_eq!(
+        out_bypass[0], out_bypass[1],
+        "bypassed reverb must keep L == R bit-exact"
+    );
+
+    // 2. Enable Reverb (ID 56 = 0.0) with Mix 50% (ID 59 = 50.0), Pre-Delay 0 ms (ID 60 = 0.0).
+    let enable_reverb = Events::param(&[(56, 0.0), (59, 50.0), (60, 0.0)]);
+    let empty = Events::param(&[]);
+    let mut max_lr_diff = 0.0f32;
+    let silence = vec![0.0f32; 512];
+    for block in 0..8 {
+        let input = if block == 0 {
+            vec![mono.clone(), mono.clone()]
+        } else {
+            vec![silence.clone(), silence.clone()]
+        };
+        let ev = if block == 0 { &enable_reverb } else { &empty };
+        let out = plugin.process(&input, 512, ev);
+        for (&l, &r) in out[0].iter().zip(out[1].iter()) {
+            assert!(l.is_finite() && r.is_finite());
+            max_lr_diff = max_lr_diff.max((l - r).abs());
+        }
+    }
+    assert!(
+        max_lr_diff > 1e-4,
+        "active stereo reverb must decorrelate L and R (max |L - R| = {max_lr_diff})"
+    );
+}
+
+#[test]
+fn mono_to_stereo_clap_config_2_bypass_bit_exact_and_reverb_decorrelated() {
+    let mut plugin = Instance::new();
+    assert!(plugin.select_audio_ports_config(2)); // {1, 2} mono-in, stereo-out
+    plugin.activate(48_000.0, 64, 512);
+
+    let mut mono = vec![0.0f32; 512];
+    mono[0] = 0.8;
+    mono[1] = -0.5;
+    mono[2] = 0.3;
+
+    // 1. Default state (REVERB_BYPASS = 1): output ch1 starts as NaN; plugin must overwrite both
+    //    channels cleanly and keep L == R bit-exact.
+    let out_bypass = plugin.process_asymmetric(&[mono.clone()], 2, 512, &Events::param(&[]));
+    assert_eq!(out_bypass.len(), 2);
+    for (&l, &r) in out_bypass[0].iter().zip(out_bypass[1].iter()) {
+        assert!(l.is_finite() && r.is_finite(), "NaN/Inf leaked in {{1,2}} bypass");
+        assert!(
+            l == 0.0 || l.abs() >= f32::MIN_POSITIVE,
+            "subnormal in {{1,2}} bypass L: {l:e}"
+        );
+    }
+    assert_eq!(
+        out_bypass[0], out_bypass[1],
+        "bypassed reverb in {{1,2}} must keep L == R bit-exact"
+    );
+
+    // 2. Enable Reverb (ID 56 = 0.0), Mix 50% (ID 59 = 50.0), Pre-Delay 0 ms (ID 60 = 0.0).
+    let enable_reverb = Events::param(&[(56, 0.0), (59, 50.0), (60, 0.0)]);
+    let empty = Events::param(&[]);
+    let silence = vec![0.0f32; 512];
+    let mut max_lr_diff = 0.0f32;
+    for block in 0..8 {
+        let input = if block == 0 {
+            vec![mono.clone()]
+        } else {
+            vec![silence.clone()]
+        };
+        let ev = if block == 0 { &enable_reverb } else { &empty };
+        let out = plugin.process_asymmetric(&input, 2, 512, ev);
+        for (&l, &r) in out[0].iter().zip(out[1].iter()) {
+            assert!(l.is_finite() && r.is_finite(), "NaN/Inf in {{1,2}} active reverb");
+            assert!(
+                (l == 0.0 || l.abs() >= f32::MIN_POSITIVE)
+                    && (r == 0.0 || r.abs() >= f32::MIN_POSITIVE),
+                "subnormal in {{1,2}} active reverb: L={l:e}, R={r:e}"
+            );
+            max_lr_diff = max_lr_diff.max((l - r).abs());
+        }
+    }
+    assert!(
+        max_lr_diff > 1e-4,
+        "active {{1,2}} stereo reverb must decorrelate L and R (max |L - R| = {max_lr_diff})"
+    );
+}
+
+#[test]
+fn legacy_preset_load_resets_dirty_tuner_and_reverb_on_live_instance() {
+    use aidadx_plugin::parameters::ParamIdScheme;
+
+    let mut plugin = Instance::new();
+    assert!(plugin.select_audio_ports_config(1)); // {2, 2} stereo
+    plugin.activate(48_000.0, 64, 512);
+
+    let mut impulse = vec![0.0f32; 512];
+    impulse[0] = 0.8;
+    impulse[1] = -0.5;
+    impulse[2] = 0.3;
+    let silence = vec![0.0f32; 512];
+    let empty = Events::param(&[]);
+
+    // Helper to dirty Tuner & Reverb on the live instance and verify stereo L != R.
+    let dirty_and_verify = |plugin: &mut Instance| {
+        // First activate Reverb (unfrozen) and Tuner (unmuted so audio passes to verify L != R).
+        let setup_ev = Events::param(&[
+            (35, 1.0),   // TUNER_ACTIVE = true
+            (36, 0.0),   // TUNER_MUTE = false
+            (37, 432.0), // TUNER_REF_A4 = 432 Hz
+            (38, 1.0),   // TUNER_DISPLAY = Strobe
+            (39, 1.0),   // TUNER_ACCIDENTALS = Flat
+            (56, 0.0),   // REVERB_BYPASS = false (active)
+            (57, 7.0),   // REVERB_MODE = Cathedral
+            (58, 2.0),   // REVERB_COLOR = Now
+            (59, 60.0),  // REVERB_MIX = 60%
+            (60, 0.0),   // REVERB_PREDELAY = 0 ms
+            (75, 0.0),   // REVERB_TRAILS = false
+        ]);
+        let mut max_lr_diff = 0.0f32;
+        for block in 0..6 {
+            let input = if block == 0 {
+                vec![impulse.clone(), impulse.clone()]
+            } else {
+                vec![silence.clone(), silence.clone()]
+            };
+            let ev = if block == 0 { &setup_ev } else { &empty };
+            let out = plugin.process(&input, 512, ev);
+            for (&l, &r) in out[0].iter().zip(out[1].iter()) {
+                assert!(l.is_finite() && r.is_finite());
+                max_lr_diff = max_lr_diff.max((l - r).abs());
+            }
+        }
+        assert!(
+            max_lr_diff > 1e-4,
+            "dirty active reverb must decorrelate L and R (max |L - R| = {max_lr_diff})"
+        );
+
+        // Now also engage REVERB_FREEZE = true (74 = 1.0) and flush.
+        let freeze_ev = Events::param(&[(74, 1.0)]);
+        let _ = plugin.process(&[silence.clone(), silence.clone()], 512, &freeze_ev);
+
+        assert!((plugin.value(35) - 1.0).abs() < 1e-6, "TUNER_ACTIVE should be dirty (1.0)");
+        assert!((plugin.value(37) - 432.0).abs() < 1e-2, "TUNER_REF_A4 should be dirty (432.0)");
+        assert!((plugin.value(56) - 0.0).abs() < 1e-6, "REVERB_BYPASS should be dirty (0.0)");
+        assert!((plugin.value(59) - 60.0).abs() < 1e-2, "REVERB_MIX should be dirty (60.0)");
+        assert!((plugin.value(74) - 1.0).abs() < 1e-6, "REVERB_FREEZE should be dirty (1.0)");
+    };
+
+    let assert_all_extended_defaults = |plugin: &Instance, context: &str| {
+        for desc in TUNER_PARAMETERS.iter().chain(REVERB_PARAMETERS.iter()) {
+            let got = plugin.value(desc.id);
+            let tol = if desc.is_bool || desc.is_enum { 1e-6 } else { 1e-2 };
+            assert!(
+                (got - desc.default as f64).abs() < tol,
+                "{context}: extended param {} ({}) expected default {}, got {got}",
+                desc.id,
+                desc.symbol,
+                desc.default
+            );
+        }
+    };
+
+    // 1. Dirty the live instance, then load a legacy C++/DPF wire blob.
+    dirty_and_verify(&mut plugin);
+    let dpf_blob = build_dpf_clap_blob(
+        &[],
+        &[("PREGAIN", "3.0"), ("EQPOS", "1"), ("DCBLOCKER", "1")],
+    );
+    assert!(plugin.load(&dpf_blob, usize::MAX), "legacy DPF blob must load");
+    assert!((plugin.value(ID_PREGAIN) - 3.0).abs() < 1e-3);
+    assert!((plugin.value(ID_EQPOS) - 1.0).abs() < 1e-6);
+    assert_all_extended_defaults(&plugin, "after legacy DPF blob load");
+
+    // Process stereo audio and verify bit-exact L == R (reverb bypassed & reset, tuner inactive).
+    for block in 0..4 {
+        let input = if block == 0 {
+            vec![impulse.clone(), impulse.clone()]
+        } else {
+            vec![silence.clone(), silence.clone()]
+        };
+        let out = plugin.process(&input, 512, &empty);
+        assert_eq!(
+            out[0], out[1],
+            "stereo output after legacy DPF blob load must be bit-exact L == R (block {block})"
+        );
+    }
+
+    // 2. Re-dirty Tuner & Reverb, then load a legacy v1.2.0 Rust JSON state (21 legacy params only).
+    dirty_and_verify(&mut plugin);
+    let clap_ids = ParamIdScheme::Clap.string_ids();
+    let legacy_json = format!(
+        r#"{{"version":"1.2.0","params":{{"{id0}":{{"f32":66.216}},"{id1}":{{"f32":4.5}},"{id2}":{{"bool":false}},"{id3}":{{"bool":false}},"{id4}":{{"string":"post"}},"{id5}":{{"f32":0.0}},"{id6}":{{"f32":305.0}},"{id7}":{{"f32":0.0}},"{id8}":{{"f32":750.0}},"{id9}":{{"f32":0.707}},"{id10}":{{"string":"peak"}},"{id11}":{{"f32":0.0}},"{id12}":{{"f32":2000.0}},"{id13}":{{"f32":0.0}},"{id14}":{{"f32":0.0}},"{id15}":{{"f32":0.0}},"{id16}":{{"bool":false}},"{id17}":{{"bool":false}},"{id18}":{{"f32":0.0}},"{id19}":{{"f32":0.0}},"{id20}":{{"bool":true}}}},"fields":{{}}}}"#,
+        id0 = clap_ids[0],
+        id1 = clap_ids[1],
+        id2 = clap_ids[2],
+        id3 = clap_ids[3],
+        id4 = clap_ids[4],
+        id5 = clap_ids[5],
+        id6 = clap_ids[6],
+        id7 = clap_ids[7],
+        id8 = clap_ids[8],
+        id9 = clap_ids[9],
+        id10 = clap_ids[10],
+        id11 = clap_ids[11],
+        id12 = clap_ids[12],
+        id13 = clap_ids[13],
+        id14 = clap_ids[14],
+        id15 = clap_ids[15],
+        id16 = clap_ids[16],
+        id17 = clap_ids[17],
+        id18 = clap_ids[18],
+        id19 = clap_ids[19],
+        id20 = clap_ids[20],
+    );
+    let mut legacy_json_clap_blob = Vec::with_capacity(8 + legacy_json.len());
+    legacy_json_clap_blob.extend_from_slice(&(legacy_json.len() as u64).to_le_bytes());
+    legacy_json_clap_blob.extend_from_slice(legacy_json.as_bytes());
+    assert!(
+        plugin.load(&legacy_json_clap_blob, usize::MAX),
+        "legacy v1.2.0 JSON state must load"
+    );
+    assert!((plugin.value(ID_PREGAIN) - 4.5).abs() < 1e-3);
+    assert_all_extended_defaults(&plugin, "after legacy v1.2.0 JSON load");
+
+    for block in 0..4 {
+        let input = if block == 0 {
+            vec![impulse.clone(), impulse.clone()]
+        } else {
+            vec![silence.clone(), silence.clone()]
+        };
+        let out = plugin.process(&input, 512, &empty);
+        assert_eq!(
+            out[0], out[1],
+            "stereo output after legacy v1.2.0 JSON load must be bit-exact L == R (block {block})"
+        );
+    }
+
+    // 3. Verify v1.3+ state with explicit Reverb & Tuner values preserves those values.
+    dirty_and_verify(&mut plugin);
+    let v13_saved = plugin.save();
+    // Reset to defaults via legacy DPF blob first.
+    assert!(plugin.load(&dpf_blob, usize::MAX));
+    assert_all_extended_defaults(&plugin, "reset before v1.3+ restore");
+    // Restore v1.3+ state and verify explicit extended values are NOT overwritten by defaults.
+    assert!(plugin.load(&v13_saved, usize::MAX), "v1.3+ state must load");
+    assert!((plugin.value(35) - 1.0).abs() < 1e-6, "v1.3+ TUNER_ACTIVE must be preserved");
+    assert!((plugin.value(36) - 0.0).abs() < 1e-6, "v1.3+ TUNER_MUTE must be preserved");
+    assert!((plugin.value(37) - 432.0).abs() < 1e-2, "v1.3+ TUNER_REF_A4 must be preserved");
+    assert!((plugin.value(38) - 1.0).abs() < 1e-6, "v1.3+ TUNER_DISPLAY must be preserved");
+    assert!((plugin.value(39) - 1.0).abs() < 1e-6, "v1.3+ TUNER_ACCIDENTALS must be preserved");
+    assert!((plugin.value(56) - 0.0).abs() < 1e-6, "v1.3+ REVERB_BYPASS must be preserved");
+    assert!((plugin.value(57) - 7.0).abs() < 1e-6, "v1.3+ REVERB_MODE must be preserved");
+    assert!((plugin.value(58) - 2.0).abs() < 1e-6, "v1.3+ REVERB_COLOR must be preserved");
+    assert!((plugin.value(59) - 60.0).abs() < 1e-2, "v1.3+ REVERB_MIX must be preserved");
+    assert!((plugin.value(60) - 0.0).abs() < 1e-2, "v1.3+ REVERB_PREDELAY must be preserved");
+    assert!((plugin.value(74) - 1.0).abs() < 1e-6, "v1.3+ REVERB_FREEZE must be preserved");
+    assert!((plugin.value(75) - 0.0).abs() < 1e-6, "v1.3+ REVERB_TRAILS must be preserved");
+}
+
+
+

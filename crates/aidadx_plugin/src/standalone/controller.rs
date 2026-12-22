@@ -249,6 +249,11 @@ impl StandaloneController {
             }
         }
 
+        self.audio_backend
+            .poll_tuner(&self.ui_model.params, &self.outputs);
+        if let Some(graph) = self.offline_graph.as_mut() {
+            let _ = graph.poll_tuner();
+        }
         self.ui_model.model_error = self.loader.last_model_error();
         self.ui_model.cabinet_error = self.loader.last_cabinet_error();
     }
@@ -737,6 +742,20 @@ impl ParamEditSink for StandaloneSinkBorrow<'_> {
     }
 
     fn end_edit(&mut self, _index: ParameterIndex) {}
+
+    fn begin_extended_edit(&mut self, _id: u32) {}
+
+    fn set_extended_parameter(&mut self, id: u32, plain_value: f32) {
+        if !plain_value.is_finite() {
+            return;
+        }
+        self.param_bridge.store_extended_parameter(id, plain_value);
+        if let Some(graph) = self.offline_graph.as_mut() {
+            let _ = graph.set_extended_parameter(id, plain_value);
+        }
+    }
+
+    fn end_extended_edit(&mut self, _id: u32) {}
 
     fn select_model(&mut self, source: &str) {
         self.pending_actions

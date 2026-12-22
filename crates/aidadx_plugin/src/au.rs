@@ -18,7 +18,10 @@ use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use aidadx_core::pipeline::{
-    AidaEngine, ParamSnapshot, ParameterIndex, PARAMETERS, STATE_DEFAULT_FILE,
+    create_tuner_ring, AidaEngine, ExtendedParamDescriptor, ParamSnapshot, ParameterIndex,
+    TunerConsumer, TunerProcessor, TunerTap, TunerTelemetrySnapshot, DEFAULT_TUNER_RING_CAPACITY,
+    PARAMETERS, REVERB_BYPASS_ID, REVERB_PARAMETERS, REVERB_PARAM_COUNT, REVERB_TRAILS_ID,
+    STATE_DEFAULT_FILE, TUNER_ACCIDENTALS_ID, TUNER_ACTIVE_ID, TUNER_PARAMETERS, TUNER_PARAM_COUNT,
 };
 
 use crate::audio::PluginOutputs;
@@ -41,8 +44,45 @@ pub const AU_FACTORY_FUNCTION: &str = "PluginAUFactory";
 /// Exported Objective-C `AUCocoaUIBase` view-factory class name matching DPF.
 pub const AU_COCOA_VIEW_CLASS_NAME: &str = "CocoaAUView_aufx_aida_Aida";
 
-/// Total parameter count exposed to Audio Unit hosts (`21` inputs + `3` read-only outputs).
-pub const AU_TOTAL_PARAMETERS: usize = PARAMETERS.len();
+/// Legacy DPF parameter count (`0..=20` inputs + `21..=23` read-only meter outputs).
+pub const AU_LEGACY_PARAMETER_COUNT: usize = PARAMETERS.len();
+/// Extended parameter count (`35..=39` Tuner + `56..=75` Reverb).
+pub const AU_EXTENDED_PARAMETER_COUNT: usize = TUNER_PARAM_COUNT + REVERB_PARAM_COUNT;
+/// Total parameter count exposed to Audio Unit hosts (`24` legacy + `25` extended = `49`).
+pub const AU_TOTAL_PARAMETERS: usize = AU_LEGACY_PARAMETER_COUNT + AU_EXTENDED_PARAMETER_COUNT;
+/// Canonical IDs of the 25 extended AU parameters (`35..=39`, `56..=75`).
+pub const AU_EXTENDED_PARAMETER_IDS: [u32; AU_EXTENDED_PARAMETER_COUNT] = [
+    35, 36, 37, 38, 39, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74,
+    75,
+];
+/// Canonical IDs of all 49 AU parameters (`0..=23`, `35..=39`, `56..=75`) returned by
+/// `kAudioUnitProperty_ParameterList`.
+pub const AU_PARAMETER_IDS: [u32; AU_TOTAL_PARAMETERS] = [
+    0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 35, 36,
+    37, 38, 39, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75,
+];
+
+/// Returns `true` when `id` is a valid canonical AU parameter ID (`0..=23`, `35..=39`, `56..=75`).
+#[inline]
+pub const fn is_valid_au_param_id(id: u32) -> bool {
+    id < AU_LEGACY_PARAMETER_COUNT as u32
+        || (id >= TUNER_ACTIVE_ID && id <= TUNER_ACCIDENTALS_ID)
+        || (id >= REVERB_BYPASS_ID && id <= REVERB_TRAILS_ID)
+}
+
+/// Returns the static [`ExtendedParamDescriptor`] for an extended AU parameter ID (`35..=39` or
+/// `56..=75`), or `None` for legacy/gap IDs.
+#[inline]
+pub fn extended_descriptor(id: u32) -> Option<&'static ExtendedParamDescriptor> {
+    if (TUNER_ACTIVE_ID..=TUNER_ACCIDENTALS_ID).contains(&id) {
+        Some(&TUNER_PARAMETERS[(id - TUNER_ACTIVE_ID) as usize])
+    } else if (REVERB_BYPASS_ID..=REVERB_TRAILS_ID).contains(&id) {
+        Some(&REVERB_PARAMETERS[(id - REVERB_BYPASS_ID) as usize])
+    } else {
+        None
+    }
+}
+
 /// Parameter index designated as global bypass (`ParameterIndex::GlobalBypass` = `17`).
 pub const AU_BYPASS_PARAMETER_ID: u32 = 17;
 /// Default maximum frames per slice before the host configures `MaximumFramesPerSlice` (`1156` in CoreAudio).
@@ -556,13 +596,19 @@ struct AuSharedState {
     preset_name: String,
 }
 
+struct AuTunerPoller {
+    consumer: TunerConsumer,
+    processor: TunerProcessor,
+    sample_rate: f64,
+}
+
 pub(crate) struct AuSharedBridge {
     state: Mutex<AuSharedState>,
-    #[cfg_attr(not(all(target_os = "macos", feature = "ui")), allow(dead_code))]
     pub(crate) outputs: Arc<PluginOutputs>,
     #[cfg_attr(not(all(target_os = "macos", feature = "ui")), allow(dead_code))]
     pub(crate) telemetry: Arc<PluginHostTelemetry>,
     loader: Arc<FileLoader>,
+    tuner_poller: Mutex<AuTunerPoller>,
 }
 
 impl AuSharedBridge {
@@ -570,7 +616,14 @@ impl AuSharedBridge {
         loader: Arc<FileLoader>,
         outputs: Arc<PluginOutputs>,
         telemetry: Arc<PluginHostTelemetry>,
+        tuner_consumer: TunerConsumer,
+        sample_rate: f64,
     ) -> Self {
+        let sr = if sample_rate > 0.0 {
+            sample_rate
+        } else {
+            44_100.0
+        };
         Self {
             state: Mutex::new(AuSharedState {
                 params: ParamSnapshot::new(),
@@ -581,6 +634,43 @@ impl AuSharedBridge {
             outputs,
             telemetry,
             loader,
+            tuner_poller: Mutex::new(AuTunerPoller {
+                consumer: tuner_consumer,
+                processor: TunerProcessor::new(sr),
+                sample_rate: sr,
+            }),
+        }
+    }
+
+    /// Drains any pending DI samples pushed by [`AuPluginCore::render`] and updates
+    /// `self.outputs.tuner()` off the real-time audio thread.
+    pub(crate) fn poll_tuner(&self, sample_rate_hz: f64) -> TunerTelemetrySnapshot {
+        let Ok(mut guard) = self.tuner_poller.lock() else {
+            return self.outputs.tuner().snapshot();
+        };
+        if sample_rate_hz > 0.0 && (sample_rate_hz - guard.sample_rate).abs() > 1e-3 {
+            guard.sample_rate = sample_rate_hz;
+            guard.consumer.discard_all();
+            guard.processor.prepare(sample_rate_hz);
+            self.outputs.tuner().clear();
+        }
+        let (active, ref_a4) = if let Ok(state) = self.state.lock() {
+            (state.params.tuner.active, state.params.tuner.ref_a4)
+        } else {
+            (false, 440.0)
+        };
+        if active {
+            guard.processor.set_ref_a4(ref_a4);
+            let inner = &mut *guard;
+            let _ = inner
+                .processor
+                .drain_ring(&mut inner.consumer, self.outputs.tuner());
+            self.outputs.tuner().snapshot()
+        } else {
+            guard.consumer.discard_all();
+            guard.processor.reset();
+            self.outputs.tuner().clear();
+            TunerTelemetrySnapshot::unlocked()
         }
     }
 
@@ -635,6 +725,13 @@ impl AuSharedBridge {
             guard.params.set(index, value);
         }
     }
+
+    #[cfg(all(target_os = "macos", feature = "ui"))]
+    pub(crate) fn set_extended_param_from_ui(&self, id: u32, value: f32) {
+        if let Ok(mut guard) = self.state.lock() {
+            let _ = guard.params.set_extended_param(id, value);
+        }
+    }
 }
 
 // =================================================================================================
@@ -648,6 +745,7 @@ pub struct AuPluginCore {
     outputs: Arc<PluginOutputs>,
     telemetry: Arc<PluginHostTelemetry>,
     bridge: Arc<AuSharedBridge>,
+    tuner_tap: TunerTap,
     params_rt: ParamSnapshot,
     in_sample_rate: f64,
     out_sample_rate: f64,
@@ -664,6 +762,7 @@ pub struct AuPluginCore {
     scratch_in: [Vec<f32>; 2],
     scratch_out: [Vec<f32>; 2],
     scratch_mono: Vec<f32>,
+    scratch_right: Vec<f32>,
 }
 
 impl AuPluginCore {
@@ -684,10 +783,13 @@ impl AuPluginCore {
             .block_size
             .store(AU_DEFAULT_MAX_FRAMES, Ordering::Relaxed);
 
+        let (tuner_tap, tuner_consumer) = create_tuner_ring(DEFAULT_TUNER_RING_CAPACITY);
         let bridge = Arc::new(AuSharedBridge::new(
             Arc::clone(&loader),
             Arc::clone(&outputs),
             Arc::clone(&telemetry),
+            tuner_consumer,
+            default_sr,
         ));
 
         let mut core = Self {
@@ -697,6 +799,7 @@ impl AuPluginCore {
             outputs,
             telemetry,
             bridge,
+            tuner_tap,
             params_rt: initial_params,
             in_sample_rate: default_sr,
             out_sample_rate: default_sr,
@@ -713,9 +816,21 @@ impl AuPluginCore {
             scratch_in: [vec![0.0; cap], vec![0.0; cap]],
             scratch_out: [vec![0.0; cap], vec![0.0; cap]],
             scratch_mono: vec![0.0; cap],
+            scratch_right: vec![0.0; cap],
         };
         core.queue_persisted_files();
         core
+    }
+
+    /// Drains any pending DI samples tapped during [`Self::render`] and returns the updated
+    /// off-RT [`TunerTelemetrySnapshot`].
+    pub fn poll_tuner(&self) -> TunerTelemetrySnapshot {
+        self.bridge.poll_tuner(self.in_sample_rate)
+    }
+
+    /// Returns the most recently published stereo reverb tail level (`0.0` when idle/bypassed).
+    pub fn reverb_tail_level(&self) -> f32 {
+        self.outputs.reverb_tail_level()
     }
 
     fn queue_persisted_files(&mut self) {
@@ -752,6 +867,7 @@ impl AuPluginCore {
             self.scratch_out[ch].resize(cap, 0.0);
         }
         self.scratch_mono.resize(cap, 0.0);
+        self.scratch_right.resize(cap, 0.0);
     }
 
     pub fn capture_class_info(&self) -> AuClassInfoSnapshot {
@@ -791,11 +907,22 @@ impl AuPluginCore {
             guard.params = snap.params;
         }
         self.engine.set_params(&self.params_rt);
+        self.engine.reset();
+        self.outputs.reset_meters.store(true, Ordering::Relaxed);
+        self.outputs.set_reverb_tail_level(0.0);
+        self.outputs.tuner().clear();
+        if let Ok(mut poller) = self.bridge.tuner_poller.lock() {
+            poller.consumer.discard_all();
+            poller.processor.reset();
+        }
         self.bridge.select_model(&snap.model_path);
         self.bridge.select_cabinet(&snap.cabinet_path);
 
         for idx in 0..21u32 {
             self.notify_property_listeners(PROP_DPF_PARAM, K_AUDIO_UNIT_SCOPE_GLOBAL, idx);
+        }
+        for &id in &AU_EXTENDED_PARAMETER_IDS {
+            self.notify_property_listeners(PROP_DPF_PARAM, K_AUDIO_UNIT_SCOPE_GLOBAL, id);
         }
         self.notify_property_listeners(PROP_DPF_STATE, K_AUDIO_UNIT_SCOPE_GLOBAL, 0);
         self.notify_property_listeners(PROP_DPF_STATE, K_AUDIO_UNIT_SCOPE_GLOBAL, 1);
@@ -885,6 +1012,9 @@ impl AuPluginCore {
             return K_AUDIO_UNIT_ERR_INVALID_ELEMENT;
         }
         self.engine.reset();
+        self.outputs.reset_meters.store(true, Ordering::Relaxed);
+        self.outputs.set_reverb_tail_level(0.0);
+        self.outputs.tuner().clear();
         self.last_render_error = NO_ERR;
         NO_ERR
     }
@@ -896,8 +1026,7 @@ impl AuPluginCore {
         if elem != 0 {
             return Err(K_AUDIO_UNIT_ERR_INVALID_ELEMENT);
         }
-        let idx = param as usize;
-        if idx >= AU_TOTAL_PARAMETERS {
+        if !is_valid_au_param_id(param) {
             return Err(K_AUDIO_UNIT_ERR_INVALID_PARAMETER);
         }
 
@@ -908,7 +1037,7 @@ impl AuPluginCore {
             self.params_rt = guard.params;
         }
 
-        let val = match idx {
+        let val = match param {
             0..=20 => {
                 if let Some(pi) = ParameterIndex::from_index(param) {
                     self.params_rt.get(pi).unwrap_or(0.0)
@@ -919,7 +1048,10 @@ impl AuPluginCore {
             21 => self.outputs.model_input_size.load(Ordering::Relaxed) as f32,
             22 => self.outputs.meter_in.load(Ordering::Relaxed),
             23 => self.outputs.meter_out.load(Ordering::Relaxed),
-            _ => return Err(K_AUDIO_UNIT_ERR_INVALID_PARAMETER),
+            id => self
+                .params_rt
+                .get_extended_param(id)
+                .ok_or(K_AUDIO_UNIT_ERR_INVALID_PARAMETER)?,
         };
         Ok(val)
     }
@@ -934,35 +1066,54 @@ impl AuPluginCore {
         if !value.is_finite() {
             return K_AUDIO_UNIT_ERR_INVALID_PARAMETER_VALUE;
         }
-        let idx = param as usize;
-        if idx >= AU_TOTAL_PARAMETERS {
+        if !is_valid_au_param_id(param) {
             return K_AUDIO_UNIT_ERR_INVALID_PARAMETER;
         }
-        if idx >= 21 {
+        if (21..=23).contains(&param) {
             // Read-only meter parameters ignore writes without crashing host automation scans.
             return NO_ERR;
         }
-        let Some(pi) = ParameterIndex::from_index(param) else {
-            return K_AUDIO_UNIT_ERR_INVALID_PARAMETER;
-        };
-        let desc = &PARAMETERS[idx];
-        let clamped = value.clamp(desc.min, desc.max);
-        let prev = self.params_rt.get(pi).unwrap_or(desc.default);
-        self.params_rt.set(pi, clamped);
-        self.engine.set_params(&self.params_rt);
-        if let Ok(mut guard) = self.bridge.state.lock() {
-            guard.params.set(pi, clamped);
+        if param < 21 {
+            let Some(pi) = ParameterIndex::from_index(param) else {
+                return K_AUDIO_UNIT_ERR_INVALID_PARAMETER;
+            };
+            let desc = &PARAMETERS[param as usize];
+            let clamped = value.clamp(desc.min, desc.max);
+            let prev = self.params_rt.get(pi).unwrap_or(desc.default);
+            self.params_rt.set(pi, clamped);
+            self.engine.set_params(&self.params_rt);
+            if let Ok(mut guard) = self.bridge.state.lock() {
+                guard.params.set(pi, clamped);
+            }
+
+            if (prev - clamped).abs() > f32::EPSILON {
+                self.notify_property_listeners(PROP_DPF_PARAM, K_AUDIO_UNIT_SCOPE_GLOBAL, param);
+                if param == AU_BYPASS_PARAMETER_ID {
+                    self.notify_property_listeners(
+                        K_AUDIO_UNIT_PROPERTY_BYPASS_EFFECT,
+                        K_AUDIO_UNIT_SCOPE_GLOBAL,
+                        0,
+                    );
+                }
+            }
+            return NO_ERR;
         }
 
+        let Some(desc) = extended_descriptor(param) else {
+            return K_AUDIO_UNIT_ERR_INVALID_PARAMETER;
+        };
+        let clamped = value.clamp(desc.min, desc.max);
+        let prev = self
+            .params_rt
+            .get_extended_param(param)
+            .unwrap_or(desc.default);
+        let _ = self.params_rt.set_extended_param(param, clamped);
+        self.engine.set_params(&self.params_rt);
+        if let Ok(mut guard) = self.bridge.state.lock() {
+            let _ = guard.params.set_extended_param(param, clamped);
+        }
         if (prev - clamped).abs() > f32::EPSILON {
             self.notify_property_listeners(PROP_DPF_PARAM, K_AUDIO_UNIT_SCOPE_GLOBAL, param);
-            if param == AU_BYPASS_PARAMETER_ID {
-                self.notify_property_listeners(
-                    K_AUDIO_UNIT_PROPERTY_BYPASS_EFFECT,
-                    K_AUDIO_UNIT_SCOPE_GLOBAL,
-                    0,
-                );
-            }
         }
         NO_ERR
     }
@@ -1019,7 +1170,7 @@ impl AuPluginCore {
                 if scope != K_AUDIO_UNIT_SCOPE_GLOBAL {
                     return Err(K_AUDIO_UNIT_ERR_INVALID_SCOPE);
                 }
-                if (elem as usize) >= AU_TOTAL_PARAMETERS {
+                if !is_valid_au_param_id(elem) {
                     return Err(K_AUDIO_UNIT_ERR_INVALID_PARAMETER);
                 }
                 Ok((mem::size_of::<AudioUnitParameterInfo>() as u32, false))
@@ -1029,7 +1180,7 @@ impl AuPluginCore {
                     return Err(K_AUDIO_UNIT_ERR_INVALID_SCOPE);
                 }
                 #[cfg(target_os = "macos")]
-                if elem == 4 || elem == 10 {
+                if matches!(elem, 4 | 10 | 38 | 39 | 57 | 58) {
                     return Ok((mem::size_of::<*const c_void>() as u32, false));
                 }
                 let _ = elem;
@@ -1169,7 +1320,7 @@ impl AuPluginCore {
                 if scope != K_AUDIO_UNIT_SCOPE_GLOBAL {
                     return Err(K_AUDIO_UNIT_ERR_INVALID_SCOPE);
                 }
-                if (elem as usize) >= AU_TOTAL_PARAMETERS {
+                if !is_valid_au_param_id(elem) {
                     return Err(K_AUDIO_UNIT_ERR_INVALID_ELEMENT);
                 }
                 Ok((mem::size_of::<u8>() as u32, true))
@@ -1178,7 +1329,7 @@ impl AuPluginCore {
                 if scope != K_AUDIO_UNIT_SCOPE_GLOBAL {
                     return Err(K_AUDIO_UNIT_ERR_INVALID_SCOPE);
                 }
-                if (elem as usize) >= AU_TOTAL_PARAMETERS {
+                if !is_valid_au_param_id(elem) {
                     return Err(K_AUDIO_UNIT_ERR_INVALID_ELEMENT);
                 }
                 Ok((mem::size_of::<f32>() as u32, true))
@@ -1257,58 +1408,102 @@ impl AuPluginCore {
             K_AUDIO_UNIT_PROPERTY_PARAMETER_LIST => {
                 if scope == K_AUDIO_UNIT_SCOPE_GLOBAL {
                     let dst = out_data.cast::<u32>();
-                    for i in 0..AU_TOTAL_PARAMETERS {
-                        ptr::write_unaligned(dst.add(i), i as u32);
+                    for (i, &id) in AU_PARAMETER_IDS.iter().enumerate() {
+                        ptr::write_unaligned(dst.add(i), id);
                     }
                 }
                 NO_ERR
             }
             K_AUDIO_UNIT_PROPERTY_PARAMETER_INFO => {
-                let idx = elem as usize;
-                if idx >= AU_TOTAL_PARAMETERS {
+                if !is_valid_au_param_id(elem) {
                     return K_AUDIO_UNIT_ERR_INVALID_PARAMETER;
                 }
-                let desc = &PARAMETERS[idx];
-                let mut info = AudioUnitParameterInfo {
-                    name: [0; 52],
-                    unit_name: ptr::null(),
-                    clump_id: 0,
-                    cf_name_string: ptr::null(),
-                    unit: K_AUDIO_UNIT_PARAMETER_UNIT_GENERIC,
-                    min_value: desc.min,
-                    max_value: desc.max,
-                    default_value: desc.default,
-                    flags: K_AUDIO_UNIT_PARAMETER_FLAG_IS_HIGH_RESOLUTION
-                        | K_AUDIO_UNIT_PARAMETER_FLAG_IS_READABLE,
-                };
+                let mut info;
+                let display_name: &str;
 
-                let display_name = if elem == AU_BYPASS_PARAMETER_ID {
-                    "Bypass"
-                } else {
-                    desc.name
-                };
-                copy_c_str_into(&mut info.name, display_name);
+                if (elem as usize) < AU_LEGACY_PARAMETER_COUNT {
+                    let desc = &PARAMETERS[elem as usize];
+                    info = AudioUnitParameterInfo {
+                        name: [0; 52],
+                        unit_name: ptr::null(),
+                        clump_id: 0,
+                        cf_name_string: ptr::null(),
+                        unit: K_AUDIO_UNIT_PARAMETER_UNIT_GENERIC,
+                        min_value: desc.min,
+                        max_value: desc.max,
+                        default_value: desc.default,
+                        flags: K_AUDIO_UNIT_PARAMETER_FLAG_IS_HIGH_RESOLUTION
+                            | K_AUDIO_UNIT_PARAMETER_FLAG_IS_READABLE,
+                    };
 
-                if elem == AU_BYPASS_PARAMETER_ID {
-                    info.flags |= K_AUDIO_UNIT_PARAMETER_FLAG_IS_WRITABLE;
-                    info.unit = K_AUDIO_UNIT_PARAMETER_UNIT_BOOLEAN;
-                } else {
-                    if desc.output {
-                        info.flags |= K_AUDIO_UNIT_PARAMETER_FLAG_METER_READ_ONLY;
+                    display_name = if elem == AU_BYPASS_PARAMETER_ID {
+                        "Bypass"
                     } else {
-                        info.flags |= K_AUDIO_UNIT_PARAMETER_FLAG_IS_WRITABLE
-                            | K_AUDIO_UNIT_PARAMETER_FLAG_CAN_RAMP;
-                        if !desc.automatable {
-                            info.flags |= K_AUDIO_UNIT_PARAMETER_FLAG_NON_REAL_TIME;
+                        desc.name
+                    };
+                    copy_c_str_into(&mut info.name, display_name);
+
+                    if elem == AU_BYPASS_PARAMETER_ID {
+                        info.flags |= K_AUDIO_UNIT_PARAMETER_FLAG_IS_WRITABLE;
+                        info.unit = K_AUDIO_UNIT_PARAMETER_UNIT_BOOLEAN;
+                    } else {
+                        if desc.output {
+                            info.flags |= K_AUDIO_UNIT_PARAMETER_FLAG_METER_READ_ONLY;
+                        } else {
+                            info.flags |= K_AUDIO_UNIT_PARAMETER_FLAG_IS_WRITABLE
+                                | K_AUDIO_UNIT_PARAMETER_FLAG_CAN_RAMP;
+                            if !desc.automatable {
+                                info.flags |= K_AUDIO_UNIT_PARAMETER_FLAG_NON_REAL_TIME;
+                            }
+                        }
+
+                        if desc.boolean {
+                            info.unit = K_AUDIO_UNIT_PARAMETER_UNIT_BOOLEAN;
+                        } else if desc.integer {
+                            info.unit = K_AUDIO_UNIT_PARAMETER_UNIT_INDEXED;
+                            #[cfg(target_os = "macos")]
+                            if elem == 4 || elem == 10 {
+                                info.flags |= K_AUDIO_UNIT_PARAMETER_FLAG_VALUES_HAVE_STRINGS;
+                            }
+                        } else if desc.unit == "dB" {
+                            info.unit = K_AUDIO_UNIT_PARAMETER_UNIT_DECIBELS;
+                        } else if desc.unit == "Hz" {
+                            info.unit = K_AUDIO_UNIT_PARAMETER_UNIT_HERTZ;
+                        } else if desc.unit == "%" {
+                            info.unit = K_AUDIO_UNIT_PARAMETER_UNIT_PERCENT;
+                        } else {
+                            info.unit = K_AUDIO_UNIT_PARAMETER_UNIT_GENERIC;
                         }
                     }
-
-                    if desc.boolean {
+                } else {
+                    let Some(desc) = extended_descriptor(elem) else {
+                        return K_AUDIO_UNIT_ERR_INVALID_PARAMETER;
+                    };
+                    info = AudioUnitParameterInfo {
+                        name: [0; 52],
+                        unit_name: ptr::null(),
+                        clump_id: 0,
+                        cf_name_string: ptr::null(),
+                        unit: K_AUDIO_UNIT_PARAMETER_UNIT_GENERIC,
+                        min_value: desc.min,
+                        max_value: desc.max,
+                        default_value: desc.default,
+                        flags: K_AUDIO_UNIT_PARAMETER_FLAG_IS_HIGH_RESOLUTION
+                            | K_AUDIO_UNIT_PARAMETER_FLAG_IS_READABLE
+                            | K_AUDIO_UNIT_PARAMETER_FLAG_IS_WRITABLE
+                            | K_AUDIO_UNIT_PARAMETER_FLAG_CAN_RAMP,
+                    };
+                    if desc.is_log {
+                        info.flags |= K_AUDIO_UNIT_PARAMETER_FLAG_DISPLAY_LOGARITHMIC;
+                    }
+                    display_name = desc.name;
+                    copy_c_str_into(&mut info.name, display_name);
+                    if desc.is_bool {
                         info.unit = K_AUDIO_UNIT_PARAMETER_UNIT_BOOLEAN;
-                    } else if desc.integer {
+                    } else if desc.is_enum {
                         info.unit = K_AUDIO_UNIT_PARAMETER_UNIT_INDEXED;
                         #[cfg(target_os = "macos")]
-                        if elem == 4 || elem == 10 {
+                        {
                             info.flags |= K_AUDIO_UNIT_PARAMETER_FLAG_VALUES_HAVE_STRINGS;
                         }
                     } else if desc.unit == "dB" {
@@ -1340,6 +1535,19 @@ impl AuPluginCore {
                 let labels: &[&str] = match elem {
                     4 => &["POST", "PRE"],
                     10 => &["PEAK", "BANDPASS"],
+                    38 => &["Needle", "Strobe"],
+                    39 => &["Sharp", "Flat"],
+                    57 => &[
+                        "Concert Hall",
+                        "Plate",
+                        "Room",
+                        "Chamber",
+                        "Ambience",
+                        "Dirty Hall",
+                        "Nonlin",
+                        "Cathedral",
+                    ],
+                    58 => &["1970s", "1980s", "NOW"],
                     _ => return K_AUDIO_UNIT_ERR_INVALID_PROPERTY,
                 };
                 let arr = macos_cf::cf_string_array(labels);
@@ -1353,7 +1561,7 @@ impl AuPluginCore {
             K_AUDIO_UNIT_PROPERTY_PARAMETER_STRING_FROM_VALUE => {
                 let mut req =
                     ptr::read_unaligned(out_data.cast::<AudioUnitParameterStringFromValue>());
-                if (req.in_param_id as usize) >= AU_TOTAL_PARAMETERS {
+                if !is_valid_au_param_id(req.in_param_id) {
                     return K_AUDIO_UNIT_ERR_INVALID_PARAMETER;
                 }
                 let val = if !req.in_value.is_null() {
@@ -1366,18 +1574,59 @@ impl AuPluginCore {
                 };
                 let text = match req.in_param_id {
                     4 => {
-                        if val >= 0.5 {
+                        if val > 0.5 {
                             "PRE".to_owned()
                         } else {
                             "POST".to_owned()
                         }
                     }
                     10 => {
-                        if val >= 0.5 {
+                        if val > 0.5 {
                             "BANDPASS".to_owned()
                         } else {
                             "PEAK".to_owned()
                         }
+                    }
+                    38 => {
+                        if val > 0.5 {
+                            "Strobe".to_owned()
+                        } else {
+                            "Needle".to_owned()
+                        }
+                    }
+                    39 => {
+                        if val > 0.5 {
+                            "Flat".to_owned()
+                        } else {
+                            "Sharp".to_owned()
+                        }
+                    }
+                    57 => {
+                        const LABELS: [&str; 8] = [
+                            "Concert Hall",
+                            "Plate",
+                            "Room",
+                            "Chamber",
+                            "Ambience",
+                            "Dirty Hall",
+                            "Nonlin",
+                            "Cathedral",
+                        ];
+                        let idx = if val.is_finite() {
+                            val.round().clamp(0.0, (LABELS.len() - 1) as f32) as usize
+                        } else {
+                            0
+                        };
+                        LABELS[idx].to_owned()
+                    }
+                    58 => {
+                        const LABELS: [&str; 3] = ["1970s", "1980s", "NOW"];
+                        let idx = if val.is_finite() {
+                            val.round().clamp(0.0, (LABELS.len() - 1) as f32) as usize
+                        } else {
+                            0
+                        };
+                        LABELS[idx].to_owned()
                     }
                     _ => format!("{val:.3}"),
                 };
@@ -1529,7 +1778,12 @@ impl AuPluginCore {
         }
     }
 
-    unsafe fn set_property(
+    /// Sets an Audio Unit property on `self`.
+    ///
+    /// # Safety
+    /// `in_data` must be null or point to at least `in_data_size` readable bytes formatted
+    /// according to the Audio Unit property `prop`.
+    pub unsafe fn set_property(
         &mut self,
         prop: u32,
         scope: u32,
@@ -1808,11 +2062,11 @@ impl AuPluginCore {
                 if magic == 1337 {
                     self.notify_property_listeners(PROP_DPF_STATE, K_AUDIO_UNIT_SCOPE_GLOBAL, 0);
                     self.notify_property_listeners(PROP_DPF_STATE, K_AUDIO_UNIT_SCOPE_GLOBAL, 1);
-                    for i in 0..AU_TOTAL_PARAMETERS as u32 {
+                    for &id in &AU_PARAMETER_IDS {
                         self.notify_property_listeners(
                             PROP_DPF_PARAM,
                             K_AUDIO_UNIT_SCOPE_GLOBAL,
-                            i,
+                            id,
                         );
                     }
                 }
@@ -1822,7 +2076,7 @@ impl AuPluginCore {
                 if scope != K_AUDIO_UNIT_SCOPE_GLOBAL {
                     return K_AUDIO_UNIT_ERR_INVALID_SCOPE;
                 }
-                if (elem as usize) >= AU_TOTAL_PARAMETERS {
+                if !is_valid_au_param_id(elem) {
                     return K_AUDIO_UNIT_ERR_INVALID_ELEMENT;
                 }
                 #[cfg(target_os = "macos")]
@@ -2043,14 +2297,32 @@ impl AuPluginCore {
 
         self.sync_params_from_bridge();
         let params = self.params_rt;
+        if params.tuner.active {
+            self.tuner_tap.push_slice(&self.scratch_mono[..frames]);
+        }
         self.engine.set_params(&params);
-        self.engine
-            .process(&mut self.scratch_mono[..frames], &self.outputs);
-
-        // Dual-mono / mono writeback to all output buses (`{1, 1}` or `{2, 2}`).
-        for buf in io_buffers.iter_mut().take(num_channels) {
-            let dst = slice::from_raw_parts_mut(buf.data.cast::<f32>(), frames);
-            dst.copy_from_slice(&self.scratch_mono[..frames]);
+        if num_channels >= 2 {
+            self.scratch_right[..frames].copy_from_slice(&self.scratch_mono[..frames]);
+            self.engine.process_stereo(
+                &mut self.scratch_mono[..frames],
+                &mut self.scratch_right[..frames],
+                &self.outputs,
+            );
+            for (ch, buf) in io_buffers.iter_mut().enumerate().take(num_channels) {
+                let dst = slice::from_raw_parts_mut(buf.data.cast::<f32>(), frames);
+                if ch == 1 {
+                    dst.copy_from_slice(&self.scratch_right[..frames]);
+                } else {
+                    dst.copy_from_slice(&self.scratch_mono[..frames]);
+                }
+            }
+        } else {
+            self.engine
+                .process(&mut self.scratch_mono[..frames], &self.outputs);
+            for buf in io_buffers.iter_mut().take(num_channels) {
+                let dst = slice::from_raw_parts_mut(buf.data.cast::<f32>(), frames);
+                dst.copy_from_slice(&self.scratch_mono[..frames]);
+            }
         }
 
         if !self.render_listeners.is_empty() {
@@ -2505,11 +2777,13 @@ mod macos_cf {
     use std::ffi::{c_char, c_void, CString};
     use std::ptr;
 
-    use aidadx_core::pipeline::{ParameterIndex, PARAMETERS};
+    use aidadx_core::pipeline::{
+        ParamSnapshot, ParameterIndex, PARAMETERS, REVERB_PARAMETERS, TUNER_PARAMETERS,
+    };
 
     use super::{
         AuClassInfoSnapshot, AudioBufferList, AudioTimeStamp, AudioUnit, OSStatus,
-        K_AUDIO_UNIT_SCOPE_GLOBAL,
+        AU_EXTENDED_PARAMETER_COUNT, K_AUDIO_UNIT_SCOPE_GLOBAL,
     };
 
     type CFIndex = isize;
@@ -2844,15 +3118,49 @@ mod macos_cf {
                 CFRelease(states_arr.cast_const());
             }
 
-            // `"params"` array: 21 single-entry `{ SYMBOL: Float32 }` dictionaries
-            let params_arr =
-                CFArrayCreateMutable(ptr::null(), 21, &kCFTypeArrayCallBacks as *const c_void);
+            // `"params"` array: 21 legacy + 25 extended single-entry `{ SYMBOL: Float32 }` dicts
+            let params_arr = CFArrayCreateMutable(
+                ptr::null(),
+                (21 + AU_EXTENDED_PARAMETER_COUNT) as isize,
+                &kCFTypeArrayCallBacks as *const c_void,
+            );
             if !params_arr.is_null() {
                 for (i, desc) in PARAMETERS.iter().enumerate().take(21) {
                     let Some(pi) = ParameterIndex::from_index(i as u32) else {
                         continue;
                     };
                     let val: f32 = snap.params.get(pi).unwrap_or(desc.default);
+                    let k_ref = cf_string_from_str(desc.symbol);
+                    let v_ref = CFNumberCreate(
+                        ptr::null(),
+                        K_CF_NUMBER_FLOAT32_TYPE,
+                        (&val as *const f32).cast::<c_void>(),
+                    );
+                    if !k_ref.is_null() && !v_ref.is_null() {
+                        let keys = [k_ref];
+                        let vals = [v_ref];
+                        let pair = CFDictionaryCreate(
+                            ptr::null(),
+                            keys.as_ptr(),
+                            vals.as_ptr(),
+                            1,
+                            &kCFTypeDictionaryKeyCallBacks as *const c_void,
+                            &kCFTypeDictionaryValueCallBacks as *const c_void,
+                        );
+                        if !pair.is_null() {
+                            CFArrayAppendValue(params_arr, pair);
+                            CFRelease(pair);
+                        }
+                    }
+                    if !k_ref.is_null() {
+                        CFRelease(k_ref);
+                    }
+                    if !v_ref.is_null() {
+                        CFRelease(v_ref);
+                    }
+                }
+                for desc in TUNER_PARAMETERS.iter().chain(REVERB_PARAMETERS.iter()) {
+                    let val: f32 = snap.params.get_extended_param(desc.id).unwrap_or(desc.default);
                     let k_ref = cf_string_from_str(desc.symbol);
                     let v_ref = CFNumberCreate(
                         ptr::null(),
@@ -2977,6 +3285,11 @@ mod macos_cf {
                 && !params_ptr.is_null()
                 && CFGetTypeID(params_ptr) == CFArrayGetTypeID()
             {
+                // Reset all parameters to canonical defaults before applying the saved array so
+                // legacy v1.2.x AU presets (containing only the 21 legacy DPF symbols) cleanly
+                // reset omitted Tuner/Reverb parameters to bypassed/inactive defaults while
+                // preserving auval's minimal-ClassInfo (no "data"/"params") behavior.
+                out_snap.params = ParamSnapshot::new();
                 let n = CFArrayGetCount(params_ptr);
                 for idx in 0..n {
                     let entry = CFArrayGetValueAtIndex(params_ptr, idx);
@@ -3005,12 +3318,24 @@ mod macos_cf {
                     let Some(sym) = string_from_cf_string(k_ref) else {
                         continue;
                     };
+                    let mut matched = false;
                     for (p_idx, desc) in PARAMETERS.iter().enumerate().take(21) {
                         if desc.symbol == sym {
                             if let Some(pi) = ParameterIndex::from_index(p_idx as u32) {
                                 out_snap.params.set(pi, fval.clamp(desc.min, desc.max));
                             }
+                            matched = true;
                             break;
+                        }
+                    }
+                    if !matched {
+                        for desc in TUNER_PARAMETERS.iter().chain(REVERB_PARAMETERS.iter()) {
+                            if desc.symbol == sym {
+                                let _ = out_snap
+                                    .params
+                                    .set_extended_param(desc.id, fval.clamp(desc.min, desc.max));
+                                break;
+                            }
                         }
                     }
                 }
@@ -3081,8 +3406,9 @@ mod macos_cocoa_ui {
     use nih_plug::prelude::ParentWindowHandle;
 
     use super::{
-        macos_cf, AuSharedBridge, AudioUnit, AudioUnitCocoaViewInfo, OSStatus, PluginAUFactory,
-        AU_COCOA_VIEW_CLASS_NAME, K_AUDIO_PARAM_ERROR, K_AUDIO_UNIT_SCOPE_GLOBAL, NO_ERR,
+        extended_descriptor, is_valid_au_param_id, macos_cf, AuSharedBridge, AudioUnit,
+        AudioUnitCocoaViewInfo, OSStatus, PluginAUFactory, AU_COCOA_VIEW_CLASS_NAME,
+        AU_EXTENDED_PARAMETER_IDS, K_AUDIO_PARAM_ERROR, K_AUDIO_UNIT_SCOPE_GLOBAL, NO_ERR,
         PROP_AIDA_SHARED_BRIDGE, PROP_DPF_EDIT, PROP_DPF_STATE,
     };
     use crate::audio::PluginOutputs;
@@ -3185,6 +3511,8 @@ mod macos_cocoa_ui {
             out_cabinet: &mut String,
         ) {
             if let Some(bridge) = &self.in_process_bridge {
+                let sr = bridge.telemetry.sample_rate_hz.load(Ordering::Relaxed) as f64;
+                let _ = bridge.poll_tuner(sr);
                 bridge.sync_ui_state(out_params, out_model, out_cabinet);
                 return;
             }
@@ -3204,6 +3532,21 @@ mod macos_cocoa_ui {
                     if ok == NO_ERR && val.is_finite() {
                         out_params.set(pi, val);
                     }
+                }
+            }
+            for &id in &AU_EXTENDED_PARAMETER_IDS {
+                let mut val: f32 = out_params.get_extended_param(id).unwrap_or(0.0);
+                let ok = unsafe {
+                    macos_cf::AudioUnitGetParameter(
+                        au,
+                        id,
+                        K_AUDIO_UNIT_SCOPE_GLOBAL,
+                        0,
+                        &mut val,
+                    )
+                };
+                if ok == NO_ERR && val.is_finite() {
+                    let _ = out_params.set_extended_param(id, val);
                 }
             }
             for (elem, target) in [(0u32, out_model), (1u32, out_cabinet)] {
@@ -3269,6 +3612,64 @@ mod macos_cocoa_ui {
                     PROP_DPF_EDIT,
                     K_AUDIO_UNIT_SCOPE_GLOBAL,
                     index as u32,
+                    (&flag as *const u8).cast::<c_void>(),
+                    mem::size_of::<u8>() as u32,
+                );
+            }
+        }
+
+        fn begin_extended_edit(&self, id: u32) {
+            if !is_valid_au_param_id(id) {
+                return;
+            }
+            let flag: u8 = 1;
+            unsafe {
+                let _ = macos_cf::AudioUnitSetProperty(
+                    self.au as AudioUnit,
+                    PROP_DPF_EDIT,
+                    K_AUDIO_UNIT_SCOPE_GLOBAL,
+                    id,
+                    (&flag as *const u8).cast::<c_void>(),
+                    mem::size_of::<u8>() as u32,
+                );
+            }
+        }
+
+        fn set_extended_parameter(&self, id: u32, plain_value: f32) {
+            if !plain_value.is_finite() {
+                return;
+            }
+            let Some(desc) = extended_descriptor(id) else {
+                return;
+            };
+            let clamped = plain_value.clamp(desc.min, desc.max);
+            if let Some(bridge) = &self.in_process_bridge {
+                bridge.set_extended_param_from_ui(id, clamped);
+            }
+            unsafe {
+                let _ = macos_cf::AudioUnitSetParameter(
+                    self.au as AudioUnit,
+                    id,
+                    K_AUDIO_UNIT_SCOPE_GLOBAL,
+                    0,
+                    clamped,
+                    0,
+                );
+                macos_cf::notify_au_parameter_change(self.au as AudioUnit, id);
+            }
+        }
+
+        fn end_extended_edit(&self, id: u32) {
+            if !is_valid_au_param_id(id) {
+                return;
+            }
+            let flag: u8 = 2;
+            unsafe {
+                let _ = macos_cf::AudioUnitSetProperty(
+                    self.au as AudioUnit,
+                    PROP_DPF_EDIT,
+                    K_AUDIO_UNIT_SCOPE_GLOBAL,
+                    id,
                     (&flag as *const u8).cast::<c_void>(),
                     mem::size_of::<u8>() as u32,
                 );

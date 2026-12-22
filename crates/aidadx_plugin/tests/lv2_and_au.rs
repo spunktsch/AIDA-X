@@ -22,7 +22,8 @@ use aidadx_plugin::au::{
     AudioComponentDescription, AudioComponentPlugInInterface, AudioStreamBasicDescription,
     AudioTimeStamp, AudioUnit, AudioUnitParameterEvent, AudioUnitParameterInfo, OSStatus,
     AU_BYPASS_PARAMETER_ID, AU_COCOA_VIEW_CLASS_NAME, AU_COMPONENT_MANUFACTURER,
-    AU_COMPONENT_SUBTYPE, AU_COMPONENT_TYPE, AU_FACTORY_FUNCTION, AU_TOTAL_PARAMETERS,
+    AU_COMPONENT_SUBTYPE, AU_COMPONENT_TYPE, AU_EXTENDED_PARAMETER_IDS, AU_FACTORY_FUNCTION,
+    AU_LEGACY_PARAMETER_COUNT, AU_PARAMETER_IDS, AU_TOTAL_PARAMETERS,
     K_AUDIO_FORMAT_LINEAR_PCM, K_AUDIO_PARAM_ERROR, K_AUDIO_UNIT_ADD_PROPERTY_LISTENER_SELECT,
     K_AUDIO_UNIT_ADD_RENDER_NOTIFY_SELECT, K_AUDIO_UNIT_ERR_FORMAT_NOT_SUPPORTED,
     K_AUDIO_UNIT_ERR_INITIALIZED, K_AUDIO_UNIT_ERR_INVALID_PARAMETER,
@@ -1354,7 +1355,8 @@ fn au_plugin_factory_passes_auval_lifecycle_formats_parameters_render_and_state(
         );
         assert_eq!(in_place, 1);
 
-        // 4. `ParameterList` & all 24 `ParameterInfo` records (`0..=20` writable, `17` "Bypass", `21..=23` `MeterReadOnly`).
+        // 4. `ParameterList` & all 49 `ParameterInfo` records (`0..=20` writable, `17` "Bypass",
+        //    `21..=23` `MeterReadOnly`, `35..=39` Tuner writable, `56..=75` Reverb writable).
         let mut param_ids = [0u32; AU_TOTAL_PARAMETERS];
         let mut list_sz = mem::size_of_val(&param_ids) as u32;
         assert_eq!(
@@ -1368,8 +1370,8 @@ fn au_plugin_factory_passes_auval_lifecycle_formats_parameters_render_and_state(
             ),
             NO_ERR
         );
+        assert_eq!(param_ids, AU_PARAMETER_IDS);
         for (i, &id) in param_ids.iter().enumerate() {
-            assert_eq!(id, i as u32);
             let mut pinfo: AudioUnitParameterInfo = mem::zeroed();
             let mut pinfo_sz = mem::size_of::<AudioUnitParameterInfo>() as u32;
             assert_eq!(
@@ -1384,7 +1386,7 @@ fn au_plugin_factory_passes_auval_lifecycle_formats_parameters_render_and_state(
                 NO_ERR
             );
             assert_ne!(pinfo.flags & K_AUDIO_UNIT_PARAMETER_FLAG_IS_READABLE, 0);
-            if i < 21 {
+            if !(21..AU_LEGACY_PARAMETER_COUNT).contains(&i) {
                 assert_ne!(pinfo.flags & K_AUDIO_UNIT_PARAMETER_FLAG_IS_WRITABLE, 0);
             } else {
                 assert_ne!(pinfo.flags & K_AUDIO_UNIT_PARAMETER_FLAG_METER_READ_ONLY, 0);
@@ -1399,10 +1401,24 @@ fn au_plugin_factory_passes_auval_lifecycle_formats_parameters_render_and_state(
             }
         }
         let mut bad_val = 0.0f32;
-        assert_eq!(
-            get_param(self_ptr, 99, K_AUDIO_UNIT_SCOPE_GLOBAL, 0, &mut bad_val),
-            K_AUDIO_UNIT_ERR_INVALID_PARAMETER
-        );
+        for gap_id in [24u32, 34, 40, 55, 76, 99] {
+            assert_eq!(
+                get_param(
+                    self_ptr,
+                    gap_id,
+                    K_AUDIO_UNIT_SCOPE_GLOBAL,
+                    0,
+                    &mut bad_val
+                ),
+                K_AUDIO_UNIT_ERR_INVALID_PARAMETER,
+                "gap ID {gap_id} must be rejected by get_param"
+            );
+            assert_eq!(
+                set_param(self_ptr, gap_id, K_AUDIO_UNIT_SCOPE_GLOBAL, 0, 0.5, 0),
+                K_AUDIO_UNIT_ERR_INVALID_PARAMETER,
+                "gap ID {gap_id} must be rejected by set_param"
+            );
+        }
 
         // 5. `Render` while uninitialized fails with `K_AUDIO_UNIT_ERR_UNINITIALIZED` and records `LastRenderError`.
         let ts = AudioTimeStamp::default();
@@ -1843,3 +1859,607 @@ fn au_plugin_factory_passes_auval_lifecycle_formats_parameters_render_and_state(
         let _ = K_AUDIO_PARAM_ERROR;
     }
 }
+
+#[test]
+fn auv2_extended_params_round_trip_and_stereo_reverb_render() {
+    use aidadx_plugin::au::{
+        extended_descriptor, AudioBufferList2, K_AUDIO_UNIT_PROPERTY_STREAM_FORMAT,
+        K_AUDIO_UNIT_SCOPE_INPUT, K_AUDIO_UNIT_SCOPE_OUTPUT,
+    };
+
+    unsafe {
+        let good_desc = AudioComponentDescription {
+            component_type: AU_COMPONENT_TYPE,
+            component_sub_type: AU_COMPONENT_SUBTYPE,
+            component_manufacturer: AU_COMPONENT_MANUFACTURER,
+            component_flags: 0,
+            component_flags_mask: 0,
+        };
+        let iface_ptr = create_au_instance(&good_desc);
+        let self_ptr = iface_ptr.cast::<c_void>();
+        let fake_component: AudioUnit = 0x5678usize as AudioUnit;
+        assert_eq!(((*iface_ptr).open)(self_ptr, fake_component), NO_ERR);
+
+        let init: AuInitFn = mem::transmute(((*iface_ptr).lookup)(K_AUDIO_UNIT_INITIALIZE_SELECT));
+        let uninit: AuInitFn =
+            mem::transmute(((*iface_ptr).lookup)(K_AUDIO_UNIT_UNINITIALIZE_SELECT));
+        let set_prop: AuSetPropFn =
+            mem::transmute(((*iface_ptr).lookup)(K_AUDIO_UNIT_SET_PROPERTY_SELECT));
+        let get_param: AuGetParamFn =
+            mem::transmute(((*iface_ptr).lookup)(K_AUDIO_UNIT_GET_PARAMETER_SELECT));
+        let set_param: AuSetParamFn =
+            mem::transmute(((*iface_ptr).lookup)(K_AUDIO_UNIT_SET_PARAMETER_SELECT));
+        let render_fn: AuRenderFn =
+            mem::transmute(((*iface_ptr).lookup)(K_AUDIO_UNIT_RENDER_SELECT));
+
+        // Round-trip every one of the 25 extended parameter IDs (35..=39, 56..=75).
+        for &id in &AU_EXTENDED_PARAMETER_IDS {
+            let desc = extended_descriptor(id).expect("descriptor must exist");
+            let target = if desc.is_bool {
+                if desc.default > 0.5 {
+                    0.0
+                } else {
+                    1.0
+                }
+            } else if desc.is_enum {
+                desc.max
+            } else {
+                (desc.min + desc.max) * 0.5
+            };
+            assert_eq!(
+                set_param(self_ptr, id, K_AUDIO_UNIT_SCOPE_GLOBAL, 0, target, 0),
+                NO_ERR,
+                "set_param failed for extended ID {id}"
+            );
+            let mut got = 0.0f32;
+            assert_eq!(
+                get_param(self_ptr, id, K_AUDIO_UNIT_SCOPE_GLOBAL, 0, &mut got),
+                NO_ERR,
+                "get_param failed for extended ID {id}"
+            );
+            assert!(
+                (got - target).abs() < 1e-4,
+                "AU extended ID {id}: expected {target}, got {got}"
+            );
+        }
+
+        // Configure {2, 2} stereo format and verify bypass parity vs active stereo reverb.
+        let stereo_asbd = AudioStreamBasicDescription::canonical_float32(48_000.0, 2);
+        assert_eq!(
+            set_prop(
+                self_ptr,
+                K_AUDIO_UNIT_PROPERTY_STREAM_FORMAT,
+                K_AUDIO_UNIT_SCOPE_INPUT,
+                0,
+                (&stereo_asbd as *const AudioStreamBasicDescription).cast(),
+                mem::size_of::<AudioStreamBasicDescription>() as u32
+            ),
+            NO_ERR
+        );
+        assert_eq!(
+            set_prop(
+                self_ptr,
+                K_AUDIO_UNIT_PROPERTY_STREAM_FORMAT,
+                K_AUDIO_UNIT_SCOPE_OUTPUT,
+                0,
+                (&stereo_asbd as *const AudioStreamBasicDescription).cast(),
+                mem::size_of::<AudioStreamBasicDescription>() as u32
+            ),
+            NO_ERR
+        );
+        // Reset tuner inactive, reverb bypassed, and reverb freeze off.
+        assert_eq!(set_param(self_ptr, 35, K_AUDIO_UNIT_SCOPE_GLOBAL, 0, 0.0, 0), NO_ERR);
+        assert_eq!(set_param(self_ptr, 56, K_AUDIO_UNIT_SCOPE_GLOBAL, 0, 1.0, 0), NO_ERR);
+        assert_eq!(set_param(self_ptr, 74, K_AUDIO_UNIT_SCOPE_GLOBAL, 0, 0.0, 0), NO_ERR);
+        assert_eq!(init(self_ptr), NO_ERR);
+
+        let frames = 256u32;
+        let ts = AudioTimeStamp::default();
+        let mut left = vec![0.0f32; frames as usize];
+        let mut right = vec![0.0f32; frames as usize];
+        left[0] = 0.8;
+        left[1] = -0.4;
+        right[0] = 0.8;
+        right[1] = -0.4;
+        let mut abl2 = AudioBufferList2 {
+            number_buffers: 2,
+            buffers: [
+                AudioBuffer {
+                    number_channels: 1,
+                    data_byte_size: frames * 4,
+                    data: left.as_mut_ptr().cast(),
+                },
+                AudioBuffer {
+                    number_channels: 1,
+                    data_byte_size: frames * 4,
+                    data: right.as_mut_ptr().cast(),
+                },
+            ],
+        };
+        assert_eq!(
+            render_fn(
+                self_ptr,
+                ptr::null_mut(),
+                &ts,
+                0,
+                frames,
+                (&mut abl2 as *mut AudioBufferList2).cast()
+            ),
+            NO_ERR
+        );
+        assert_eq!(left, right, "bypassed AU reverb must produce bit-exact L == R");
+
+        // Now enable Reverb (ID 56 = 0.0, Mix 59 = 50.0, Pre-Delay 60 = 0.0) and verify L != R.
+        assert_eq!(set_param(self_ptr, 56, K_AUDIO_UNIT_SCOPE_GLOBAL, 0, 0.0, 0), NO_ERR);
+        assert_eq!(set_param(self_ptr, 59, K_AUDIO_UNIT_SCOPE_GLOBAL, 0, 50.0, 0), NO_ERR);
+        assert_eq!(set_param(self_ptr, 60, K_AUDIO_UNIT_SCOPE_GLOBAL, 0, 0.0, 0), NO_ERR);
+        let mut max_diff = 0.0f32;
+        for block in 0..8 {
+            left.fill(0.0);
+            right.fill(0.0);
+            if block == 0 {
+                left[0] = 0.8;
+                left[1] = -0.5;
+                right[0] = 0.8;
+                right[1] = -0.5;
+            }
+            assert_eq!(
+                render_fn(
+                    self_ptr,
+                    ptr::null_mut(),
+                    &ts,
+                    0,
+                    frames,
+                    (&mut abl2 as *mut AudioBufferList2).cast()
+                ),
+                NO_ERR
+            );
+            for (&l, &r) in left.iter().zip(right.iter()) {
+                assert!(l.is_finite() && r.is_finite());
+                max_diff = max_diff.max((l - r).abs());
+            }
+        }
+        assert!(
+            max_diff > 1e-4,
+            "active AU stereo reverb must decorrelate L and R (max |L - R| = {max_diff})"
+        );
+
+        assert_eq!(uninit(self_ptr), NO_ERR);
+        assert_eq!(((*iface_ptr).close)(self_ptr), NO_ERR);
+    }
+}
+
+#[test]
+fn au_tuner_polling_locks_clears_and_avoids_ghost_lock() {
+    use aidadx_plugin::au::{
+        AuPluginCore, AudioBuffer, AudioBufferList, AudioTimeStamp, K_AUDIO_UNIT_SCOPE_GLOBAL,
+        NO_ERR,
+    };
+
+    let mut core = AuPluginCore::new(ptr::null_mut());
+    let sr = 44_100.0;
+    assert_eq!(core.initialize(), NO_ERR);
+
+    // 1. Enable TUNER_ACTIVE (35) and feed a 440 Hz sine wave through `render()`.
+    assert_eq!(
+        core.set_parameter(35, K_AUDIO_UNIT_SCOPE_GLOBAL, 0, 1.0),
+        NO_ERR
+    );
+    let frames = 256u32;
+    let ts = AudioTimeStamp::default();
+    let mut buf = vec![0.0f32; frames as usize];
+    let mut phase = 0.0f64;
+    let inc = 2.0 * std::f64::consts::PI * 440.0 / sr;
+    let mut last = core.poll_tuner();
+    for _ in 0..40 {
+        for s in &mut buf {
+            *s = 0.5 * (phase.sin() as f32);
+            phase += inc;
+        }
+        let mut abl = AudioBufferList {
+            number_buffers: 1,
+            buffers: [AudioBuffer {
+                number_channels: 1,
+                data_byte_size: frames * 4,
+                data: buf.as_mut_ptr().cast(),
+            }],
+        };
+        unsafe {
+            assert_eq!(core.render(0, &ts, 0, frames, &mut abl), NO_ERR);
+        }
+        last = core.poll_tuner();
+    }
+    assert!(
+        last.locked,
+        "expected AUv2 off-RT tuner poller to lock onto 440 Hz sine, got {last:?}"
+    );
+    assert_eq!(last.midi_note, 69);
+    assert!(
+        (last.freq_hz - 440.0).abs() < 1.0,
+        "expected ~440 Hz, got {}",
+        last.freq_hz
+    );
+
+    // 2. Disable TUNER_ACTIVE -> must clear immediately.
+    assert_eq!(
+        core.set_parameter(35, K_AUDIO_UNIT_SCOPE_GLOBAL, 0, 0.0),
+        NO_ERR
+    );
+    let cleared = core.poll_tuner();
+    assert!(!cleared.locked, "expected unlocked after TUNER_ACTIVE=0");
+    assert_eq!(cleared.midi_note, -1);
+    assert_eq!(cleared.freq_hz, 0.0);
+
+    // 3. Re-enable TUNER_ACTIVE with pure silence -> must NOT ghost-lock.
+    assert_eq!(
+        core.set_parameter(35, K_AUDIO_UNIT_SCOPE_GLOBAL, 0, 1.0),
+        NO_ERR
+    );
+    for _ in 0..20 {
+        buf.fill(0.0);
+        let mut abl = AudioBufferList {
+            number_buffers: 1,
+            buffers: [AudioBuffer {
+                number_channels: 1,
+                data_byte_size: frames * 4,
+                data: buf.as_mut_ptr().cast(),
+            }],
+        };
+        unsafe {
+            assert_eq!(core.render(0, &ts, 0, frames, &mut abl), NO_ERR);
+        }
+        let snap = core.poll_tuner();
+        assert!(
+            !snap.locked && snap.midi_note == -1 && snap.freq_hz == 0.0,
+            "AUv2 tuner ghost-locked on pure silence after toggle: {snap:?}"
+        );
+    }
+
+    assert_eq!(core.uninitialize(), NO_ERR);
+}
+
+#[test]
+fn au_tuner_sample_rate_switch_flushes_stale_ring_no_octave_ghost_lock() {
+    use aidadx_plugin::au::{
+        AuPluginCore, AudioBuffer, AudioBufferList, AudioTimeStamp,
+        K_AUDIO_UNIT_PROPERTY_SAMPLE_RATE, K_AUDIO_UNIT_SCOPE_GLOBAL, K_AUDIO_UNIT_SCOPE_INPUT,
+        K_AUDIO_UNIT_SCOPE_OUTPUT, NO_ERR,
+    };
+
+    let mut core = AuPluginCore::new(ptr::null_mut());
+    let sr_96k = 96_000.0_f64;
+    unsafe {
+        assert_eq!(
+            core.set_property(
+                K_AUDIO_UNIT_PROPERTY_SAMPLE_RATE,
+                K_AUDIO_UNIT_SCOPE_INPUT,
+                0,
+                (&sr_96k as *const f64).cast(),
+                8,
+            ),
+            NO_ERR
+        );
+        assert_eq!(
+            core.set_property(
+                K_AUDIO_UNIT_PROPERTY_SAMPLE_RATE,
+                K_AUDIO_UNIT_SCOPE_OUTPUT,
+                0,
+                (&sr_96k as *const f64).cast(),
+                8,
+            ),
+            NO_ERR
+        );
+    }
+    assert_eq!(core.initialize(), NO_ERR);
+    assert_eq!(
+        core.set_parameter(35, K_AUDIO_UNIT_SCOPE_GLOBAL, 0, 1.0),
+        NO_ERR
+    );
+
+    // Render 440 Hz sine at 96 kHz into the SPSC ring WITHOUT polling yet.
+    let frames = 256u32;
+    let ts = AudioTimeStamp::default();
+    let mut buf = vec![0.0f32; frames as usize];
+    let mut phase = 0.0f64;
+    let inc_96k = 2.0 * std::f64::consts::PI * 440.0 / sr_96k;
+    for _ in 0..16 {
+        for s in &mut buf {
+            *s = 0.5 * (phase.sin() as f32);
+            phase += inc_96k;
+        }
+        let mut abl = AudioBufferList {
+            number_buffers: 1,
+            buffers: [AudioBuffer {
+                number_channels: 1,
+                data_byte_size: frames * 4,
+                data: buf.as_mut_ptr().cast(),
+            }],
+        };
+        unsafe {
+            assert_eq!(core.render(0, &ts, 0, frames, &mut abl), NO_ERR);
+        }
+    }
+
+    // Switch host sample rate 96 kHz -> 48 kHz while tuner stays active.
+    assert_eq!(core.uninitialize(), NO_ERR);
+    let sr_48k = 48_000.0_f64;
+    unsafe {
+        assert_eq!(
+            core.set_property(
+                K_AUDIO_UNIT_PROPERTY_SAMPLE_RATE,
+                K_AUDIO_UNIT_SCOPE_INPUT,
+                0,
+                (&sr_48k as *const f64).cast(),
+                8,
+            ),
+            NO_ERR
+        );
+        assert_eq!(
+            core.set_property(
+                K_AUDIO_UNIT_PROPERTY_SAMPLE_RATE,
+                K_AUDIO_UNIT_SCOPE_OUTPUT,
+                0,
+                (&sr_48k as *const f64).cast(),
+                8,
+            ),
+            NO_ERR
+        );
+    }
+    assert_eq!(core.initialize(), NO_ERR);
+
+    // Polling after sample-rate switch must discard stale 96 kHz samples (no 220 Hz ghost lock).
+    let after_switch = core.poll_tuner();
+    assert!(
+        !after_switch.locked && after_switch.midi_note == -1 && after_switch.freq_hz == 0.0,
+        "AU 96k->48k switch must discard stale ring samples and NOT ghost-lock onto 220 Hz: {after_switch:?}"
+    );
+
+    // Subsequent 48 kHz 440 Hz sine must lock cleanly onto A4 (MIDI 69).
+    let mut phase_48k = 0.0f64;
+    let inc_48k = 2.0 * std::f64::consts::PI * 440.0 / sr_48k;
+    let mut last = after_switch;
+    for _ in 0..40 {
+        for s in &mut buf {
+            *s = 0.5 * (phase_48k.sin() as f32);
+            phase_48k += inc_48k;
+        }
+        let mut abl = AudioBufferList {
+            number_buffers: 1,
+            buffers: [AudioBuffer {
+                number_channels: 1,
+                data_byte_size: frames * 4,
+                data: buf.as_mut_ptr().cast(),
+            }],
+        };
+        unsafe {
+            assert_eq!(core.render(0, &ts, 0, frames, &mut abl), NO_ERR);
+        }
+        last = core.poll_tuner();
+    }
+    assert!(
+        last.locked && last.midi_note == 69 && (last.freq_hz - 440.0).abs() < 1.0,
+        "AU expected clean 440 Hz lock after 96k->48k switch, got {last:?}"
+    );
+    assert_eq!(core.uninitialize(), NO_ERR);
+}
+
+#[test]
+fn au_apply_class_info_resets_dirty_reverb_tail_and_tuner_mute_for_legacy_preset() {
+    use aidadx_plugin::au::{
+        AuClassInfoSnapshot, AuPluginCore, AudioBuffer, AudioStreamBasicDescription,
+        AudioTimeStamp, K_AUDIO_UNIT_PROPERTY_STREAM_FORMAT, K_AUDIO_UNIT_SCOPE_GLOBAL,
+        K_AUDIO_UNIT_SCOPE_INPUT, K_AUDIO_UNIT_SCOPE_OUTPUT, NO_ERR,
+    };
+
+    #[repr(C)]
+    struct AudioBufferList2 {
+        number_buffers: u32,
+        buffers: [AudioBuffer; 2],
+    }
+
+    let mut core = AuPluginCore::new(ptr::null_mut());
+    let sr = 48_000.0_f64;
+    let stereo_asbd = AudioStreamBasicDescription::canonical_float32(sr, 2);
+    unsafe {
+        assert_eq!(
+            core.set_property(
+                K_AUDIO_UNIT_PROPERTY_STREAM_FORMAT,
+                K_AUDIO_UNIT_SCOPE_INPUT,
+                0,
+                (&stereo_asbd as *const AudioStreamBasicDescription).cast(),
+                mem::size_of::<AudioStreamBasicDescription>() as u32,
+            ),
+            NO_ERR
+        );
+        assert_eq!(
+            core.set_property(
+                K_AUDIO_UNIT_PROPERTY_STREAM_FORMAT,
+                K_AUDIO_UNIT_SCOPE_OUTPUT,
+                0,
+                (&stereo_asbd as *const AudioStreamBasicDescription).cast(),
+                mem::size_of::<AudioStreamBasicDescription>() as u32,
+            ),
+            NO_ERR
+        );
+    }
+    assert_eq!(core.initialize(), NO_ERR);
+
+    // Enable active stereo Reverb (BYPASS=0, MIX=60%, PREDELAY=0ms, DECAY=5s, TRAILS=1)
+    // and Tuner Mute (TUNER_ACTIVE=1, TUNER_MUTE=1).
+    assert_eq!(core.set_parameter(56, K_AUDIO_UNIT_SCOPE_GLOBAL, 0, 0.0), NO_ERR);
+    assert_eq!(core.set_parameter(59, K_AUDIO_UNIT_SCOPE_GLOBAL, 0, 60.0), NO_ERR);
+    assert_eq!(core.set_parameter(60, K_AUDIO_UNIT_SCOPE_GLOBAL, 0, 0.0), NO_ERR);
+    assert_eq!(core.set_parameter(61, K_AUDIO_UNIT_SCOPE_GLOBAL, 0, 5.0), NO_ERR);
+    assert_eq!(core.set_parameter(75, K_AUDIO_UNIT_SCOPE_GLOBAL, 0, 1.0), NO_ERR);
+    assert_eq!(core.set_parameter(35, K_AUDIO_UNIT_SCOPE_GLOBAL, 0, 1.0), NO_ERR);
+    assert_eq!(core.set_parameter(36, K_AUDIO_UNIT_SCOPE_GLOBAL, 0, 1.0), NO_ERR);
+
+    let frames = 256u32;
+    let ts = AudioTimeStamp::default();
+    let mut left = vec![0.0f32; frames as usize];
+    let mut right = vec![0.0f32; frames as usize];
+
+    // Excite the stereo reverb tank (reverb runs before tuner mute ramp) and let tuner mute settle.
+    for block in 0..8 {
+        if block == 4 {
+            // Engage FREEZE=1 once tank has energy so the tank stays infinitely energized.
+            assert_eq!(core.set_parameter(74, K_AUDIO_UNIT_SCOPE_GLOBAL, 0, 1.0), NO_ERR);
+        }
+        for i in 0..frames as usize {
+            let s = 0.5 * ((block * frames as usize + i) as f32 * 0.07).sin();
+            left[i] = s;
+            right[i] = s;
+        }
+        let mut abl2 = AudioBufferList2 {
+            number_buffers: 2,
+            buffers: [
+                AudioBuffer {
+                    number_channels: 1,
+                    data_byte_size: frames * 4,
+                    data: left.as_mut_ptr().cast(),
+                },
+                AudioBuffer {
+                    number_channels: 1,
+                    data_byte_size: frames * 4,
+                    data: right.as_mut_ptr().cast(),
+                },
+            ],
+        };
+        unsafe {
+            assert_eq!(
+                core.render(0, &ts, 0, frames, (&mut abl2 as *mut AudioBufferList2).cast()),
+                NO_ERR
+            );
+        }
+    }
+
+    // Confirm dirty state: reverb tail is energized and tuner mute has settled to silence.
+    assert!(
+        core.reverb_tail_level() > 1e-4,
+        "expected dirty stereo reverb tank to be energized before ClassInfo restore, got {}",
+        core.reverb_tail_level()
+    );
+    let dirty_peak = left
+        .iter()
+        .chain(right.iter())
+        .map(|s| s.abs())
+        .fold(0.0_f32, f32::max);
+    assert!(
+        dirty_peak < 1e-6,
+        "expected dirty tuner mute ramp to be settled at 0.0, got peak {dirty_peak}"
+    );
+
+    // Restore legacy/default ClassInfo snapshot WITHOUT calling core.reset().
+    let legacy = AuClassInfoSnapshot::default();
+    core.apply_class_info(&legacy);
+    assert_eq!(
+        core.reverb_tail_level(),
+        0.0,
+        "reverb_tail_level() must be 0.0 immediately after apply_class_info(&legacy)"
+    );
+
+    // Render block 0 immediately with a non-silent signal starting at non-zero sample 0 (cosine).
+    let make_input = |phase_offset: usize, dst_l: &mut [f32], dst_r: &mut [f32]| {
+        let inc = 2.0 * std::f64::consts::PI * 440.0 / sr;
+        for i in 0..dst_l.len() {
+            let s = (0.5 * (((phase_offset + i) as f64) * inc).cos()) as f32;
+            dst_l[i] = s;
+            dst_r[i] = s;
+        }
+    };
+
+    make_input(0, &mut left, &mut right);
+    {
+        let mut abl2 = AudioBufferList2 {
+            number_buffers: 2,
+            buffers: [
+                AudioBuffer {
+                    number_channels: 1,
+                    data_byte_size: frames * 4,
+                    data: left.as_mut_ptr().cast(),
+                },
+                AudioBuffer {
+                    number_channels: 1,
+                    data_byte_size: frames * 4,
+                    data: right.as_mut_ptr().cast(),
+                },
+            ],
+        };
+        unsafe {
+            assert_eq!(
+                core.render(0, &ts, 0, frames, (&mut abl2 as *mut AudioBufferList2).cast()),
+                NO_ERR
+            );
+        }
+    }
+
+    // 1. Bit-exact L == R: zero leaked stereo reverb tail on block 0.
+    let max_lr_diff = left
+        .iter()
+        .zip(right.iter())
+        .map(|(l, r)| (l - r).abs())
+        .fold(0.0_f32, f32::max);
+    assert_eq!(
+        max_lr_diff, 0.0,
+        "legacy ClassInfo restore must produce bit-exact L == R on block 0 (no leaked stereo reverb tail)"
+    );
+    assert_eq!(
+        core.reverb_tail_level(),
+        0.0,
+        "reverb_tail_level() must remain 0.0 after rendering legacy preset block 0"
+    );
+
+    let block0_sample0 = left[0].abs();
+    let block0_rms = (left.iter().map(|s| s * s).sum::<f32>() / frames as f32).sqrt();
+
+    // Render two more blocks to obtain the steady-state unmuted RMS on the same instance.
+    let mut steady_rms = 0.0_f32;
+    for block in 1..=2 {
+        make_input(block * frames as usize, &mut left, &mut right);
+        let mut abl2 = AudioBufferList2 {
+            number_buffers: 2,
+            buffers: [
+                AudioBuffer {
+                    number_channels: 1,
+                    data_byte_size: frames * 4,
+                    data: left.as_mut_ptr().cast(),
+                },
+                AudioBuffer {
+                    number_channels: 1,
+                    data_byte_size: frames * 4,
+                    data: right.as_mut_ptr().cast(),
+                },
+            ],
+        };
+        unsafe {
+            assert_eq!(
+                core.render(0, &ts, 0, frames, (&mut abl2 as *mut AudioBufferList2).cast()),
+                NO_ERR
+            );
+        }
+        if block == 2 {
+            steady_rms = (left.iter().map(|s| s * s).sum::<f32>() / frames as f32).sqrt();
+        }
+    }
+
+    // 2. Unmuted output on block 0: sample 0 is not attenuated by stale tuner_mute_ramp and
+    //    block 0 RMS matches the clean unmuted steady-state signal.
+    assert!(
+        block0_sample0 > 0.01,
+        "expected unmuted sample 0 on block 0 after legacy ClassInfo restore, got {block0_sample0}"
+    );
+    assert!(
+        steady_rms > 0.01,
+        "expected non-silent steady-state output, got RMS {steady_rms}"
+    );
+    let rms_ratio = block0_rms / steady_rms;
+    assert!(
+        (0.85..=1.15).contains(&rms_ratio),
+        "block 0 RMS ({block0_rms}) must match clean unmuted signal ({steady_rms}), ratio = {rms_ratio}"
+    );
+
+    assert_eq!(core.uninitialize(), NO_ERR);
+}
+
+
+

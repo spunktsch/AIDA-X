@@ -5,7 +5,12 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering}
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-use aidadx_core::pipeline::{AudioGraph, ParamSnapshot, ParameterIndex, PARAMETERS};
+use aidadx_core::pipeline::{
+    create_tuner_ring, AudioGraph, EngineOutputs, ParamSnapshot, ParameterIndex, TunerConsumer,
+    TunerProcessor, TunerTap, DEFAULT_TUNER_RING_CAPACITY, PARAMETERS, REVERB_BYPASS_ID,
+    REVERB_PARAMETERS, REVERB_PARAM_COUNT, REVERB_TRAILS_ID, TUNER_ACCIDENTALS_ID, TUNER_ACTIVE_ID,
+    TUNER_PARAMETERS, TUNER_PARAM_COUNT,
+};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{BufferSize, SampleFormat, Stream, StreamConfig, SupportedBufferSize};
 
@@ -87,9 +92,31 @@ impl SpscSampleRing {
     }
 }
 
-/// Wait-free UI -> audio thread bridge for all 21 controllable input parameters.
+/// Number of extended parameters (`5` Tuner + `20` Reverb = `25`).
+pub const EXTENDED_PARAM_COUNT: usize = TUNER_PARAM_COUNT + REVERB_PARAM_COUNT;
+
+/// Canonical IDs of all 25 extended parameters (`35..=39`, `56..=75`) in dense slot order.
+pub const EXTENDED_PARAM_IDS: [u32; EXTENDED_PARAM_COUNT] = [
+    35, 36, 37, 38, 39, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74,
+    75,
+];
+
+/// Maps a canonical extended parameter ID (`35..=39`, `56..=75`) to its dense slot (`0..25`).
+#[inline]
+pub const fn extended_id_to_slot(id: u32) -> Option<usize> {
+    if id >= TUNER_ACTIVE_ID && id <= TUNER_ACCIDENTALS_ID {
+        Some((id - TUNER_ACTIVE_ID) as usize)
+    } else if id >= REVERB_BYPASS_ID && id <= REVERB_TRAILS_ID {
+        Some(TUNER_PARAM_COUNT + (id - REVERB_BYPASS_ID) as usize)
+    } else {
+        None
+    }
+}
+
+/// Wait-free UI -> audio thread bridge for all 21 legacy + 25 extended input parameters.
 pub struct AtomicParamBridge {
     values: [AtomicU32; 21],
+    extended_values: [AtomicU32; EXTENDED_PARAM_COUNT],
     generation: AtomicU64,
 }
 
@@ -106,13 +133,24 @@ impl AtomicParamBridge {
             let v = snapshot.get(idx).unwrap_or_else(|| PARAMETERS[i].default);
             AtomicU32::new(v.to_bits())
         });
+        let extended_values = std::array::from_fn(|slot| {
+            let id = EXTENDED_PARAM_IDS[slot];
+            let default = if slot < TUNER_PARAM_COUNT {
+                TUNER_PARAMETERS[slot].default
+            } else {
+                REVERB_PARAMETERS[slot - TUNER_PARAM_COUNT].default
+            };
+            let v = snapshot.get_extended_param(id).unwrap_or(default);
+            AtomicU32::new(v.to_bits())
+        });
         Self {
             values,
+            extended_values,
             generation: AtomicU64::new(1),
         }
     }
 
-    /// Publishes a single plain parameter value from the UI thread without locking.
+    /// Publishes a single plain legacy parameter value from the UI thread without locking.
     pub fn store_parameter(&self, index: ParameterIndex, plain: f32) {
         let slot = index as usize;
         if slot < self.values.len() {
@@ -121,11 +159,31 @@ impl AtomicParamBridge {
         }
     }
 
+    /// Publishes a single extended parameter value (`35..=39`, `56..=75`) from the UI thread
+    /// without locking. Rejects non-finite values and unknown/gap IDs.
+    pub fn store_extended_parameter(&self, id: u32, plain: f32) -> bool {
+        if !plain.is_finite() {
+            return false;
+        }
+        let Some(slot) = extended_id_to_slot(id) else {
+            return false;
+        };
+        self.extended_values[slot].store(plain.to_bits(), Ordering::Relaxed);
+        self.generation.fetch_add(1, Ordering::Release);
+        true
+    }
+
     /// Publishes an entire [`ParamSnapshot`] (e.g. on Reset All Controls).
     pub fn store_snapshot(&self, snapshot: &ParamSnapshot) {
         for (i, slot) in self.values.iter().enumerate() {
             let idx = ParameterIndex::ALL[i];
             if let Some(v) = snapshot.get(idx) {
+                slot.store(v.to_bits(), Ordering::Relaxed);
+            }
+        }
+        for (slot_idx, slot) in self.extended_values.iter().enumerate() {
+            let id = EXTENDED_PARAM_IDS[slot_idx];
+            if let Some(v) = snapshot.get_extended_param(id) {
                 slot.store(v.to_bits(), Ordering::Relaxed);
             }
         }
@@ -144,6 +202,11 @@ impl AtomicParamBridge {
             let idx = ParameterIndex::ALL[i];
             let v = f32::from_bits(slot.load(Ordering::Relaxed));
             let _ = target.set(idx, v);
+        }
+        for (slot_idx, slot) in self.extended_values.iter().enumerate() {
+            let id = EXTENDED_PARAM_IDS[slot_idx];
+            let v = f32::from_bits(slot.load(Ordering::Relaxed));
+            let _ = target.set_extended_param(id, v);
         }
         *last_seen_gen = gen;
         true
@@ -203,6 +266,10 @@ pub trait AudioBackend {
 
     /// Stops active audio streams and reclaims exclusive ownership of the [`AudioGraph`].
     fn stop_and_reclaim_graph(&mut self) -> Option<AudioGraph>;
+
+    /// Drains any raw DI samples tapped on the RT audio thread and updates `outputs.tuner()`
+    /// off the audio thread without contending with the RT callback.
+    fn poll_tuner(&mut self, _params: &ParamSnapshot, _outputs: &EngineOutputs) {}
 }
 
 /// Production cross-platform `cpal` audio I/O backend (WASAPI on Windows, CoreAudio on macOS,
@@ -222,6 +289,8 @@ pub struct CpalAudioBackend {
     graph_slot: Arc<Mutex<Option<AudioGraph>>>,
     stream_active: Arc<AtomicBool>,
     input_gate: Arc<AtomicBool>,
+    tuner_consumer: Option<TunerConsumer>,
+    tuner_processor: TunerProcessor,
 }
 
 impl Default for CpalAudioBackend {
@@ -238,6 +307,8 @@ impl CpalAudioBackend {
             graph_slot: Arc::new(Mutex::new(None)),
             stream_active: Arc::new(AtomicBool::new(false)),
             input_gate: Arc::new(AtomicBool::new(false)),
+            tuner_consumer: None,
+            tuner_processor: TunerProcessor::new(48_000.0),
         }
     }
 }
@@ -356,6 +427,10 @@ impl AudioBackend for CpalAudioBackend {
         self.graph_slot = Arc::clone(&graph_slot);
         self.stream_active = Arc::clone(&stream_active);
 
+        let (tuner_tap, mut active_tuner_consumer) =
+            create_tuner_ring(DEFAULT_TUNER_RING_CAPACITY);
+        self.tuner_processor.prepare(sample_rate_hz as f64);
+
         // Build and start the output stream FIRST: on macOS CoreAudio, `cpal` immediately starts
         // streaming inside `build_input_stream`, so starting output first prevents pre-fill latency.
         let out_stream_res = build_cpal_output_stream(
@@ -372,6 +447,7 @@ impl AudioBackend for CpalAudioBackend {
             Arc::clone(&self.input_gate),
             Arc::clone(&param_bridge),
             Arc::clone(&cpu_load_bits),
+            tuner_tap,
         );
 
         let out_stream = match out_stream_res {
@@ -384,6 +460,7 @@ impl AudioBackend for CpalAudioBackend {
                     sample_rate: out_supported.sample_rate(),
                     buffer_size: BufferSize::Default,
                 };
+                let (retry_tap, retry_consumer) = create_tuner_ring(DEFAULT_TUNER_RING_CAPACITY);
                 match build_cpal_output_stream(
                     &out_device,
                     &fallback_config,
@@ -398,8 +475,12 @@ impl AudioBackend for CpalAudioBackend {
                     Arc::clone(&self.input_gate),
                     param_bridge,
                     cpu_load_bits,
+                    retry_tap,
                 ) {
-                    Ok(s) => s,
+                    Ok(s) => {
+                        active_tuner_consumer = retry_consumer;
+                        s
+                    }
                     Err(retry_err) => {
                         stream_active.store(false, Ordering::Release);
                         let reclaimed = self
@@ -447,6 +528,7 @@ impl AudioBackend for CpalAudioBackend {
                 format!("Failed to start output stream: {e}"),
             )));
         }
+        self.tuner_consumer = Some(active_tuner_consumer);
         self.output_stream = Some(out_stream);
 
         ring.flush();
@@ -544,10 +626,26 @@ impl AudioBackend for CpalAudioBackend {
         if let Some(out_stream) = self.output_stream.take() {
             let _ = out_stream.pause();
         }
+        self.tuner_consumer = None;
         self.graph_slot
             .lock()
             .ok()
             .and_then(|mut slot| slot.take())
+    }
+
+    fn poll_tuner(&mut self, params: &ParamSnapshot, outputs: &EngineOutputs) {
+        self.tuner_processor.set_ref_a4(params.tuner.ref_a4);
+        if params.tuner.active {
+            if let Some(consumer) = self.tuner_consumer.as_mut() {
+                let _ = self.tuner_processor.drain_ring(consumer, outputs.tuner());
+            }
+        } else {
+            if let Some(consumer) = self.tuner_consumer.as_mut() {
+                consumer.discard_all();
+            }
+            self.tuner_processor.reset();
+            outputs.tuner().clear();
+        }
     }
 }
 
@@ -930,63 +1028,78 @@ fn build_cpal_output_stream(
     input_gate: Arc<AtomicBool>,
     param_bridge: Arc<AtomicParamBridge>,
     cpu_load_bits: Arc<AtomicU32>,
+    mut tuner_tap: TunerTap,
 ) -> Result<Stream, String> {
-    let mut mono_scratch = vec![0.0_f32; max_subblock];
+    let mut left_scratch = vec![0.0_f32; max_subblock];
+    let mut right_scratch = vec![0.0_f32; max_subblock];
     let mut param_cache = initial_params;
     let mut last_param_gen = 0_u64;
     let inv_sr = 1.0_f64 / (sample_rate_hz.max(1) as f64);
 
     // Real-time DSP block driver shared across F32 / F64 / I32 / I16 / U16 output sample formats.
-    let mut process_frames = move |total_frames: usize, write_out: &mut dyn FnMut(usize, f32)| {
-        if !stream_active.load(Ordering::Acquire) {
-            for i in 0..total_frames {
-                write_out(i, 0.0);
+    let mut process_frames =
+        move |total_frames: usize, write_out: &mut dyn FnMut(usize, f32, f32)| {
+            if !stream_active.load(Ordering::Acquire) {
+                for i in 0..total_frames {
+                    write_out(i, 0.0, 0.0);
+                }
+                return;
             }
-            return;
-        }
-        let t0 = Instant::now();
-        let Ok(mut slot) = graph_slot.try_lock() else {
-            for i in 0..total_frames {
-                write_out(i, 0.0);
+            let t0 = Instant::now();
+            let Ok(mut slot) = graph_slot.try_lock() else {
+                for i in 0..total_frames {
+                    write_out(i, 0.0, 0.0);
+                }
+                return;
+            };
+            let Some(graph) = slot.as_mut() else {
+                for i in 0..total_frames {
+                    write_out(i, 0.0, 0.0);
+                }
+                return;
+            };
+            if param_bridge.poll_into(&mut last_param_gen, &mut param_cache) {
+                graph.set_params(&param_cache);
             }
-            return;
-        };
-        let Some(graph) = slot.as_mut() else {
-            for i in 0..total_frames {
-                write_out(i, 0.0);
-            }
-            return;
-        };
-        if param_bridge.poll_into(&mut last_param_gen, &mut param_cache) {
-            graph.set_params(&param_cache);
-        }
 
-        let armed = input_gate.load(Ordering::Relaxed);
-        let max_ring_latency = (max_subblock * 4).max(512);
-        let mut offset = 0usize;
-        while offset < total_frames {
-            let chunk = (total_frames - offset).min(max_subblock);
-            let buf = &mut mono_scratch[..chunk];
-            if armed {
-                ring.pop_into_bounded(buf, max_ring_latency);
-            } else {
-                buf.fill(0.0);
+            let armed = input_gate.load(Ordering::Relaxed);
+            let max_ring_latency = (max_subblock * 4).max(512);
+            let mut offset = 0usize;
+            while offset < total_frames {
+                let chunk = (total_frames - offset).min(max_subblock);
+                let l_buf = &mut left_scratch[..chunk];
+                if armed {
+                    ring.pop_into_bounded(l_buf, max_ring_latency);
+                } else {
+                    l_buf.fill(0.0);
+                }
+                if param_cache.tuner.active {
+                    tuner_tap.push_slice(l_buf);
+                }
+                if channels >= 2 {
+                    let r_buf = &mut right_scratch[..chunk];
+                    r_buf.copy_from_slice(l_buf);
+                    graph.process_stereo(l_buf, r_buf);
+                    for i in 0..chunk {
+                        write_out(offset + i, l_buf[i], r_buf[i]);
+                    }
+                } else {
+                    graph.process(l_buf);
+                    for (i, &sample) in l_buf.iter().enumerate() {
+                        write_out(offset + i, sample, sample);
+                    }
+                }
+                offset += chunk;
             }
-            graph.process(buf);
-            for (i, &sample) in buf.iter().enumerate() {
-                write_out(offset + i, sample);
-            }
-            offset += chunk;
-        }
 
-        if total_frames > 0 {
-            let budget_secs = (total_frames as f64) * inv_sr;
-            let load = (t0.elapsed().as_secs_f64() / budget_secs).clamp(0.0, 1.0) as f32;
-            let prev = f32::from_bits(cpu_load_bits.load(Ordering::Relaxed));
-            let smoothed = prev * 0.85 + load * 0.15;
-            cpu_load_bits.store(smoothed.to_bits(), Ordering::Relaxed);
-        }
-    };
+            if total_frames > 0 {
+                let budget_secs = (total_frames as f64) * inv_sr;
+                let load = (t0.elapsed().as_secs_f64() / budget_secs).clamp(0.0, 1.0) as f32;
+                let prev = f32::from_bits(cpu_load_bits.load(Ordering::Relaxed));
+                let smoothed = prev * 0.85 + load * 0.15;
+                cpu_load_bits.store(smoothed.to_bits(), Ordering::Relaxed);
+            }
+        };
 
     let err_fn = |err| eprintln!("AIDA-X standalone output stream error: {err}");
 
@@ -996,10 +1109,10 @@ fn build_cpal_output_stream(
                 config,
                 move |data: &mut [f32], _| {
                     let frames = data.len() / channels;
-                    process_frames(frames, &mut |frame_idx, sample| {
+                    process_frames(frames, &mut |frame_idx, left, right| {
                         let base = frame_idx * channels;
                         for ch in 0..channels {
-                            data[base + ch] = sample;
+                            data[base + ch] = if ch == 1 { right } else { left };
                         }
                     });
                 },
@@ -1012,11 +1125,12 @@ fn build_cpal_output_stream(
                 config,
                 move |data: &mut [f64], _| {
                     let frames = data.len() / channels;
-                    process_frames(frames, &mut |frame_idx, sample| {
-                        let q = sample as f64;
+                    process_frames(frames, &mut |frame_idx, left, right| {
+                        let ql = left as f64;
+                        let qr = right as f64;
                         let base = frame_idx * channels;
                         for ch in 0..channels {
-                            data[base + ch] = q;
+                            data[base + ch] = if ch == 1 { qr } else { ql };
                         }
                     });
                 },
@@ -1029,11 +1143,12 @@ fn build_cpal_output_stream(
                 config,
                 move |data: &mut [i32], _| {
                     let frames = data.len() / channels;
-                    process_frames(frames, &mut |frame_idx, sample| {
-                        let q = (sample.clamp(-1.0, 1.0) * 2_147_483_647.0) as i32;
+                    process_frames(frames, &mut |frame_idx, left, right| {
+                        let ql = (left.clamp(-1.0, 1.0) * 2_147_483_647.0) as i32;
+                        let qr = (right.clamp(-1.0, 1.0) * 2_147_483_647.0) as i32;
                         let base = frame_idx * channels;
                         for ch in 0..channels {
-                            data[base + ch] = q;
+                            data[base + ch] = if ch == 1 { qr } else { ql };
                         }
                     });
                 },
@@ -1046,11 +1161,12 @@ fn build_cpal_output_stream(
                 config,
                 move |data: &mut [i16], _| {
                     let frames = data.len() / channels;
-                    process_frames(frames, &mut |frame_idx, sample| {
-                        let q = (sample.clamp(-1.0, 1.0) * 32_767.0) as i16;
+                    process_frames(frames, &mut |frame_idx, left, right| {
+                        let ql = (left.clamp(-1.0, 1.0) * 32_767.0) as i16;
+                        let qr = (right.clamp(-1.0, 1.0) * 32_767.0) as i16;
                         let base = frame_idx * channels;
                         for ch in 0..channels {
-                            data[base + ch] = q;
+                            data[base + ch] = if ch == 1 { qr } else { ql };
                         }
                     });
                 },
@@ -1063,11 +1179,12 @@ fn build_cpal_output_stream(
                 config,
                 move |data: &mut [u16], _| {
                     let frames = data.len() / channels;
-                    process_frames(frames, &mut |frame_idx, sample| {
-                        let q = ((sample.clamp(-1.0, 1.0) * 32_767.0) + 32_768.0) as u16;
+                    process_frames(frames, &mut |frame_idx, left, right| {
+                        let ql = ((left.clamp(-1.0, 1.0) * 32_767.0) + 32_768.0) as u16;
+                        let qr = ((right.clamp(-1.0, 1.0) * 32_767.0) + 32_768.0) as u16;
                         let base = frame_idx * channels;
                         for ch in 0..channels {
-                            data[base + ch] = q;
+                            data[base + ch] = if ch == 1 { qr } else { ql };
                         }
                     });
                 },
@@ -1129,6 +1246,27 @@ impl MockAudioBackend {
         }
         graph.process(buffer);
     }
+    /// Simulates one real-time hardware stereo callback block on the active [`AudioGraph`].
+    pub fn pump_simulated_stereo_block(&mut self, left: &mut [f32], right: &mut [f32]) {
+        let Some(graph) = self.held_graph.as_mut() else {
+            return;
+        };
+        if let Some(bridge) = &self.param_bridge {
+            let mut snap = graph.params();
+            if bridge.poll_into(&mut self.last_gen, &mut snap) {
+                graph.set_params(&snap);
+            }
+        }
+        let armed = self
+            .active_request
+            .as_ref()
+            .is_some_and(|r| r.input_enabled);
+        if !armed {
+            left.fill(0.0);
+            right.fill(0.0);
+        }
+        graph.process_stereo(left, right);
+    }
 }
 
 impl AudioBackend for MockAudioBackend {
@@ -1169,5 +1307,14 @@ impl AudioBackend for MockAudioBackend {
     fn stop_and_reclaim_graph(&mut self) -> Option<AudioGraph> {
         self.active_request = None;
         self.held_graph.take()
+    }
+
+    fn poll_tuner(&mut self, params: &ParamSnapshot, outputs: &EngineOutputs) {
+        if let Some(graph) = self.held_graph.as_mut() {
+            let _ = graph.poll_tuner();
+        }
+        if !params.tuner.active {
+            outputs.tuner().clear();
+        }
     }
 }

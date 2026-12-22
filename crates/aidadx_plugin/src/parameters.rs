@@ -33,10 +33,24 @@ use std::sync::{Arc, RwLock};
 
 use nih_plug::params::persist::{self, PersistentField};
 use nih_plug::prelude::*;
+use nih_plug::wrapper::state::ParamValue;
 
 pub use aidadx_core::pipeline::params::{
     EqPosition, MidType, ParamSnapshot, STATE_DEFAULT_FILE, STATE_KEY_CABINET, STATE_KEY_MODEL,
 };
+pub use aidadx_core::pipeline::reverb::{
+    ReverbColor, ReverbMode, ReverbParams, REVERB_PARAMETERS, REVERB_PARAM_COUNT,
+};
+pub use aidadx_core::pipeline::tuner::{
+    ExtendedParamDescriptor, TunerAccidentals, TunerDisplayMode, TunerParams, TUNER_PARAMETERS,
+    TUNER_PARAM_COUNT,
+};
+
+/// Total number of extended (Tuner + Reverb) host-visible parameters (`5 + 20 = 25`).
+pub const EXTENDED_PARAMETER_COUNT: usize = TUNER_PARAM_COUNT + REVERB_PARAM_COUNT;
+
+/// Total number of host-visible parameters exposed through nih-plug (`21 legacy + 25 extended = 46`).
+pub const TOTAL_NIH_PLUG_PARAMETERS: usize = PARAMETER_SYMBOLS.len() + EXTENDED_PARAMETER_COUNT;
 
 /// `nih-plug` `Enum` mirror for [`EqPosition`] (`enum EqPos` / `kEQPOS`: `POST = 0`, `PRE = 1`).
 ///
@@ -95,6 +109,157 @@ impl From<MidType> for MidTypeParam {
         match v {
             MidType::Peak => Self::Peak,
             MidType::Bandpass => Self::Bandpass,
+        }
+    }
+}
+
+/// `nih-plug` `Enum` mirror for [`TunerDisplayMode`] (`TUNER_DISPLAY`, ID `38`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Enum)]
+pub enum TunerDisplayModeParam {
+    #[id = "needle"]
+    #[name = "Needle"]
+    Needle,
+    #[id = "strobe"]
+    #[name = "Strobe"]
+    Strobe,
+}
+
+impl From<TunerDisplayModeParam> for TunerDisplayMode {
+    fn from(v: TunerDisplayModeParam) -> Self {
+        match v {
+            TunerDisplayModeParam::Needle => Self::Needle,
+            TunerDisplayModeParam::Strobe => Self::Strobe,
+        }
+    }
+}
+
+impl From<TunerDisplayMode> for TunerDisplayModeParam {
+    fn from(v: TunerDisplayMode) -> Self {
+        match v {
+            TunerDisplayMode::Needle => Self::Needle,
+            TunerDisplayMode::Strobe => Self::Strobe,
+        }
+    }
+}
+
+/// `nih-plug` `Enum` mirror for [`TunerAccidentals`] (`TUNER_ACCIDENTALS`, ID `39`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Enum)]
+pub enum TunerAccidentalsParam {
+    #[id = "sharp"]
+    #[name = "Sharp"]
+    Sharp,
+    #[id = "flat"]
+    #[name = "Flat"]
+    Flat,
+}
+
+impl From<TunerAccidentalsParam> for TunerAccidentals {
+    fn from(v: TunerAccidentalsParam) -> Self {
+        match v {
+            TunerAccidentalsParam::Sharp => Self::Sharp,
+            TunerAccidentalsParam::Flat => Self::Flat,
+        }
+    }
+}
+
+impl From<TunerAccidentals> for TunerAccidentalsParam {
+    fn from(v: TunerAccidentals) -> Self {
+        match v {
+            TunerAccidentals::Sharp => Self::Sharp,
+            TunerAccidentals::Flat => Self::Flat,
+        }
+    }
+}
+
+/// `nih-plug` `Enum` mirror for [`ReverbMode`] (`REVERB_MODE`, ID `57`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Enum)]
+pub enum ReverbModeParam {
+    #[id = "concert_hall"]
+    #[name = "Concert Hall"]
+    ConcertHall,
+    #[id = "plate"]
+    #[name = "Plate"]
+    Plate,
+    #[id = "room"]
+    #[name = "Room"]
+    Room,
+    #[id = "chamber"]
+    #[name = "Chamber"]
+    Chamber,
+    #[id = "ambience"]
+    #[name = "Ambience"]
+    Ambience,
+    #[id = "dirty_hall"]
+    #[name = "Dirty Hall"]
+    DirtyHall,
+    #[id = "nonlin"]
+    #[name = "Nonlin"]
+    Nonlin,
+    #[id = "cathedral"]
+    #[name = "Cathedral"]
+    Cathedral,
+}
+
+impl From<ReverbModeParam> for ReverbMode {
+    fn from(v: ReverbModeParam) -> Self {
+        match v {
+            ReverbModeParam::ConcertHall => Self::ConcertHall,
+            ReverbModeParam::Plate => Self::Plate,
+            ReverbModeParam::Room => Self::Room,
+            ReverbModeParam::Chamber => Self::Chamber,
+            ReverbModeParam::Ambience => Self::Ambience,
+            ReverbModeParam::DirtyHall => Self::DirtyHall,
+            ReverbModeParam::Nonlin => Self::Nonlin,
+            ReverbModeParam::Cathedral => Self::Cathedral,
+        }
+    }
+}
+
+impl From<ReverbMode> for ReverbModeParam {
+    fn from(v: ReverbMode) -> Self {
+        match v {
+            ReverbMode::ConcertHall => Self::ConcertHall,
+            ReverbMode::Plate => Self::Plate,
+            ReverbMode::Room => Self::Room,
+            ReverbMode::Chamber => Self::Chamber,
+            ReverbMode::Ambience => Self::Ambience,
+            ReverbMode::DirtyHall => Self::DirtyHall,
+            ReverbMode::Nonlin => Self::Nonlin,
+            ReverbMode::Cathedral => Self::Cathedral,
+        }
+    }
+}
+
+/// `nih-plug` `Enum` mirror for [`ReverbColor`] (`REVERB_COLOR`, ID `58`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Enum)]
+pub enum ReverbColorParam {
+    #[id = "1970s"]
+    #[name = "1970s"]
+    Era1970s,
+    #[id = "1980s"]
+    #[name = "1980s"]
+    Era1980s,
+    #[id = "now"]
+    #[name = "NOW"]
+    Now,
+}
+
+impl From<ReverbColorParam> for ReverbColor {
+    fn from(v: ReverbColorParam) -> Self {
+        match v {
+            ReverbColorParam::Era1970s => Self::Era1970s,
+            ReverbColorParam::Era1980s => Self::Era1980s,
+            ReverbColorParam::Now => Self::Now,
+        }
+    }
+}
+
+impl From<ReverbColor> for ReverbColorParam {
+    fn from(v: ReverbColor) -> Self {
+        match v {
+            ReverbColor::Era1970s => Self::Era1970s,
+            ReverbColor::Era1980s => Self::Era1980s,
+            ReverbColor::Now => Self::Now,
         }
     }
 }
@@ -232,8 +397,10 @@ pub fn dpf_compatible_param_id(symbol: &str, target: u32) -> String {
 /// `Params` is implemented by hand (not derived) so that the string IDs can depend on the
 /// [`ParamIdScheme`]; see the module docs.
 pub struct AidaParams {
-    /// String IDs handed to nih-plug, in [`PARAMETER_SYMBOLS`] order.
+    /// String IDs handed to nih-plug, in [`PARAMETER_SYMBOLS`] order (legacy `0..=20`).
     ids: [String; PARAMETER_SYMBOLS.len()],
+    /// String IDs handed to nih-plug for the 25 extended parameters (`35..=39`, `56..=75`).
+    extended_ids: [String; EXTENDED_PARAMETER_COUNT],
     scheme: ParamIdScheme,
 
     /// `kParameterINLPF`: input anti-aliasing low-pass amount. 0 disables the filter.
@@ -279,6 +446,60 @@ pub struct AidaParams {
     /// `kParameterDCBLOCKER`
     pub dc_blocker: BoolParam,
 
+    // --- Chromatic Tuner parameters (35..=39, TICKET-028) ---
+    /// `TUNER_ACTIVE` (35): enable tuner overlay & DI tap (default `false`).
+    pub tuner_active: BoolParam,
+    /// `TUNER_MUTE` (36): mute audio output while tuner is active (default `true`).
+    pub tuner_mute: BoolParam,
+    /// `TUNER_REF_A4` (37): A4 reference calibration in Hz (`415..=465`, default `440.0`).
+    pub tuner_ref_a4: FloatParam,
+    /// `TUNER_DISPLAY` (38): visual display mode (`Needle` / `Strobe`).
+    pub tuner_display: EnumParam<TunerDisplayModeParam>,
+    /// `TUNER_ACCIDENTALS` (39): enharmonic note naming (`Sharp` / `Flat`).
+    pub tuner_accidentals: EnumParam<TunerAccidentalsParam>,
+
+    // --- Algorithmic Stereo Reverb parameters (56..=75, TICKET-030) ---
+    /// `REVERB_BYPASS` (56): bypass stereo reverb (default `true`, NOT host-bypass).
+    pub reverb_bypass: BoolParam,
+    /// `REVERB_MODE` (57): curated reverb algorithm mode (`0..=7`).
+    pub reverb_mode: EnumParam<ReverbModeParam>,
+    /// `REVERB_COLOR` (58): vintage color era (`1970s` / `1980s` / `NOW`).
+    pub reverb_color: EnumParam<ReverbColorParam>,
+    /// `REVERB_MIX` (59): guitar-friendly wet/dry mix (`0..=100 %`, default `25.0`).
+    pub reverb_mix: FloatParam,
+    /// `REVERB_PREDELAY` (60): pre-delay (`0..=500 ms`, default `20.0`).
+    pub reverb_predelay: FloatParam,
+    /// `REVERB_DECAY` (61): RT60 decay time (`0.2..=70.0 s`, log skew, default `2.2`).
+    pub reverb_decay: FloatParam,
+    /// `REVERB_SIZE` (62): tank size scaling (`0..=100 %`, default `60.0`).
+    pub reverb_size: FloatParam,
+    /// `REVERB_ATTACK` (63): envelope attack bloom (`0..=100 %`, default `15.0`).
+    pub reverb_attack: FloatParam,
+    /// `REVERB_DIFF_EARLY` (64): early input diffusion (`0..=100 %`, default `75.0`).
+    pub reverb_diff_early: FloatParam,
+    /// `REVERB_DIFF_LATE` (65): late in-loop diffusion (`0..=100 %`, default `80.0`).
+    pub reverb_diff_late: FloatParam,
+    /// `REVERB_DAMP_HF` (66): HF damping crossover (`1000..=20000 Hz`, log skew, default `6000.0`).
+    pub reverb_damp_hf: FloatParam,
+    /// `REVERB_DAMP_HS` (67): HF damping shelf attenuation (`-24..=0 dB`, default `-6.0`).
+    pub reverb_damp_hs: FloatParam,
+    /// `REVERB_DAMP_BF` (68): LF damping crossover (`100..=2000 Hz`, log skew, default `350.0`).
+    pub reverb_damp_bf: FloatParam,
+    /// `REVERB_DAMP_BM` (69): LF decay multiplier (`0.25..=2.5 x`, default `0.85`).
+    pub reverb_damp_bm: FloatParam,
+    /// `REVERB_MOD_RATE` (70): modulation LFO rate (`0.05..=5.0 Hz`, default `0.6`).
+    pub reverb_mod_rate: FloatParam,
+    /// `REVERB_MOD_DEPTH` (71): modulation depth (`0..=100 %`, default `30.0`).
+    pub reverb_mod_depth: FloatParam,
+    /// `REVERB_LOCUT` (72): post-reverb low-cut HPF (`20..=2000 Hz`, log skew, default `120.0`).
+    pub reverb_locut: FloatParam,
+    /// `REVERB_HICUT` (73): post-reverb high-cut LPF (`1000..=20000 Hz`, log skew, default `10000.0`).
+    pub reverb_hicut: FloatParam,
+    /// `REVERB_FREEZE` (74): infinite tank freeze latch (default `false`).
+    pub reverb_freeze: BoolParam,
+    /// `REVERB_TRAILS` (75): preserve reverb tail on bypass (default `true`).
+    pub reverb_trails: BoolParam,
+
     /// `kStateModelFile` ("json"): absolute path of the loaded `.json` model, or
     /// [`STATE_DEFAULT_FILE`] / empty for the bundled default.
     pub model_file: Arc<RwLock<String>>,
@@ -287,10 +508,60 @@ pub struct AidaParams {
     pub cabinet_file: Arc<RwLock<String>>,
 }
 
+fn parse_finite_float_with_unit(s: &str, unit: &str) -> Option<f32> {
+    let trimmed = s.trim();
+    let unit_trimmed = unit.trim();
+    let numeric = if !unit_trimmed.is_empty() {
+        trimmed
+            .strip_suffix(unit_trimmed)
+            .or_else(|| {
+                let len = unit_trimmed.len();
+                if trimmed.len() >= len
+                    && trimmed.is_char_boundary(trimmed.len() - len)
+                    && trimmed[trimmed.len() - len..].eq_ignore_ascii_case(unit_trimmed)
+                {
+                    Some(&trimmed[..trimmed.len() - len])
+                } else {
+                    None
+                }
+            })
+            .unwrap_or(trimmed)
+            .trim_end()
+    } else {
+        trimmed
+    };
+    let parsed: f32 = numeric.parse().ok()?;
+    parsed.is_finite().then_some(parsed)
+}
+
 fn linear(name: &str, default: f32, min: f32, max: f32, unit: &'static str) -> FloatParam {
     FloatParam::new(name, default, FloatRange::Linear { min, max })
         .with_unit(unit)
         .with_value_to_string(formatters::v2s_f32_rounded(2))
+        .with_string_to_value(Arc::new(move |s| parse_finite_float_with_unit(s, unit)))
+}
+
+fn skewed(
+    name: &str,
+    default: f32,
+    min: f32,
+    max: f32,
+    skew_exp: f32,
+    unit: &'static str,
+    decimals: usize,
+) -> FloatParam {
+    FloatParam::new(
+        name,
+        default,
+        FloatRange::Skewed {
+            min,
+            max,
+            factor: FloatRange::skew_factor(skew_exp),
+        },
+    )
+    .with_unit(unit)
+    .with_value_to_string(formatters::v2s_f32_rounded(decimals))
+    .with_string_to_value(Arc::new(move |s| parse_finite_float_with_unit(s, unit)))
 }
 
 fn db(name: &str, min: f32, max: f32) -> FloatParam {
@@ -319,13 +590,30 @@ fn antialiasing_from_string(s: &str) -> Option<f32> {
     if s.eq_ignore_ascii_case("off") {
         Some(0.0)
     } else {
-        s.parse().ok()
+        let parsed: f32 = s.parse().ok()?;
+        parsed.is_finite().then_some(parsed)
     }
 }
 
 /// DPF boolean parameters without enumeration labels.
 fn on_off(name: &str, default: bool) -> BoolParam {
-    BoolParam::new(name, default)
+    BoolParam::new(name, default).with_string_to_value(Arc::new(|s| match s.trim() {
+        s if s.eq_ignore_ascii_case("on")
+            || s.eq_ignore_ascii_case("true")
+            || s.eq_ignore_ascii_case("yes")
+            || s == "1" =>
+        {
+            Some(true)
+        }
+        s if s.eq_ignore_ascii_case("off")
+            || s.eq_ignore_ascii_case("false")
+            || s.eq_ignore_ascii_case("no")
+            || s == "0" =>
+        {
+            Some(false)
+        }
+        _ => None,
+    }))
 }
 
 impl Default for AidaParams {
@@ -338,8 +626,17 @@ impl Default for AidaParams {
 impl AidaParams {
     /// Create the parameters with DPF-compatible host IDs for `scheme`.
     pub fn new(scheme: ParamIdScheme) -> Self {
+        let extended_ids = std::array::from_fn(|i| {
+            let desc = if i < TUNER_PARAM_COUNT {
+                &TUNER_PARAMETERS[i]
+            } else {
+                &REVERB_PARAMETERS[i - TUNER_PARAM_COUNT]
+            };
+            dpf_compatible_param_id(desc.symbol, desc.id)
+        });
         Self {
             ids: scheme.string_ids(),
+            extended_ids,
             scheme,
 
             // Value 0 is labelled "Off" in initParameter().
@@ -377,6 +674,36 @@ impl AidaParams {
             param1: linear("PARAM1", 0.0, 0.0, 1.0, ""),
             param2: linear("PARAM2", 0.0, 0.0, 1.0, ""),
             dc_blocker: on_off("DCBLOCKER", true),
+
+            // Chromatic Tuner (35..=39)
+            tuner_active: on_off("Tuner Open", false),
+            tuner_mute: on_off("Tuner Mute", true),
+            tuner_ref_a4: linear("A4 Reference", 440.0, 415.0, 465.0, " Hz")
+                .with_value_to_string(formatters::v2s_f32_rounded(1)),
+            tuner_display: EnumParam::new("Display Mode", TunerDisplayModeParam::Needle),
+            tuner_accidentals: EnumParam::new("Note Naming", TunerAccidentalsParam::Sharp),
+
+            // Algorithmic Stereo Reverb (56..=75)
+            reverb_bypass: on_off("Reverb Bypass", true),
+            reverb_mode: EnumParam::new("Mode", ReverbModeParam::ConcertHall),
+            reverb_color: EnumParam::new("Color Era", ReverbColorParam::Era1980s),
+            reverb_mix: linear("Mix", 25.0, 0.0, 100.0, " %"),
+            reverb_predelay: linear("Pre-Delay", 20.0, 0.0, 500.0, " ms"),
+            reverb_decay: skewed("Decay", 2.2, 0.2, 70.0, -2.0, " s", 2),
+            reverb_size: linear("Size", 60.0, 0.0, 100.0, " %"),
+            reverb_attack: linear("Attack", 15.0, 0.0, 100.0, " %"),
+            reverb_diff_early: linear("Early Diffusion", 75.0, 0.0, 100.0, " %"),
+            reverb_diff_late: linear("Late Diffusion", 80.0, 0.0, 100.0, " %"),
+            reverb_damp_hf: skewed("High Damp Freq", 6000.0, 1000.0, 20000.0, -1.5, " Hz", 0),
+            reverb_damp_hs: linear("High Damp Shelf", -6.0, -24.0, 0.0, " dB"),
+            reverb_damp_bf: skewed("Bass Freq", 350.0, 100.0, 2000.0, -1.5, " Hz", 0),
+            reverb_damp_bm: linear("Bass Mult", 0.85, 0.25, 2.5, " x"),
+            reverb_mod_rate: linear("Mod Rate", 0.6, 0.05, 5.0, " Hz"),
+            reverb_mod_depth: linear("Mod Depth", 30.0, 0.0, 100.0, " %"),
+            reverb_locut: skewed("EQ Low Cut", 120.0, 20.0, 2000.0, -1.8, " Hz", 0),
+            reverb_hicut: skewed("EQ High Cut", 10000.0, 1000.0, 20000.0, -1.5, " Hz", 0),
+            reverb_freeze: on_off("Freeze", false),
+            reverb_trails: on_off("Trails", true),
 
             model_file: Arc::new(RwLock::new(String::from(STATE_DEFAULT_FILE))),
             cabinet_file: Arc::new(RwLock::new(String::from(STATE_DEFAULT_FILE))),
@@ -420,6 +747,37 @@ impl AidaParams {
         ]
     }
 
+    /// Parameter pointers for the 25 extended parameters (`35..=39`, `56..=75`).
+    fn extended_param_ptrs(&self) -> [ParamPtr; EXTENDED_PARAMETER_COUNT] {
+        [
+            self.tuner_active.as_ptr(),
+            self.tuner_mute.as_ptr(),
+            self.tuner_ref_a4.as_ptr(),
+            self.tuner_display.as_ptr(),
+            self.tuner_accidentals.as_ptr(),
+            self.reverb_bypass.as_ptr(),
+            self.reverb_mode.as_ptr(),
+            self.reverb_color.as_ptr(),
+            self.reverb_mix.as_ptr(),
+            self.reverb_predelay.as_ptr(),
+            self.reverb_decay.as_ptr(),
+            self.reverb_size.as_ptr(),
+            self.reverb_attack.as_ptr(),
+            self.reverb_diff_early.as_ptr(),
+            self.reverb_diff_late.as_ptr(),
+            self.reverb_damp_hf.as_ptr(),
+            self.reverb_damp_hs.as_ptr(),
+            self.reverb_damp_bf.as_ptr(),
+            self.reverb_damp_bm.as_ptr(),
+            self.reverb_mod_rate.as_ptr(),
+            self.reverb_mod_depth.as_ptr(),
+            self.reverb_locut.as_ptr(),
+            self.reverb_hicut.as_ptr(),
+            self.reverb_freeze.as_ptr(),
+            self.reverb_trails.as_ptr(),
+        ]
+    }
+
     /// Persisted (`#[persist]`-style) fields under their DPF state keys.
     fn persisted_fields(&self) -> [(&'static str, &Arc<RwLock<String>>); 2] {
         [
@@ -441,6 +799,37 @@ pub fn migrate_symbol_keys<V>(params: &mut BTreeMap<String, V>, scheme: ParamIdS
     }
 }
 
+/// Populate canonical defaults for any omitted extended Tuner (`35..=39`) or
+/// Reverb (`56..=75`) parameters in a `PluginState` parameter map.
+///
+/// `nih-plug::wrapper::state::deserialize_object` only updates parameters whose
+/// keys are present in `state.params`. Legacy C++/DPF blobs and legacy v1.2.x
+/// Rust JSON states contain only the 21 legacy parameter keys, so without this
+/// step loading a legacy preset onto a live instance with active Tuner or Reverb
+/// would leak the previous dirty extended values.
+///
+/// Present keys are untouched (`.entry(key).or_insert(...)`), so v1.3+ presets
+/// preserve all explicitly saved extended parameter values.
+pub fn populate_missing_extended_defaults(params: &mut BTreeMap<String, ParamValue>) {
+    for desc in TUNER_PARAMETERS.iter().chain(REVERB_PARAMETERS.iter()) {
+        let key = dpf_compatible_param_id(desc.symbol, desc.id);
+        let default_value = if desc.is_bool {
+            ParamValue::Bool(desc.default > 0.5)
+        } else if desc.is_enum {
+            match desc.id {
+                38 => ParamValue::String(String::from("needle")),
+                39 => ParamValue::String(String::from("sharp")),
+                57 => ParamValue::String(String::from("concert_hall")),
+                58 => ParamValue::String(String::from("1980s")),
+                _ => ParamValue::I32(desc.default.round() as i32),
+            }
+        } else {
+            ParamValue::F32(desc.default)
+        };
+        params.entry(key).or_insert(default_value);
+    }
+}
+
 // SAFETY: every `ParamPtr` points into `self`, which nih-plug keeps alive (behind an `Arc`)
 // for as long as it uses the pointers; the same contract `#[derive(Params)]` relies on.
 unsafe impl Params for AidaParams {
@@ -449,6 +838,20 @@ unsafe impl Params for AidaParams {
             .iter()
             .zip(self.param_ptrs())
             .map(|(id, ptr)| (id.clone(), ptr, String::new()))
+            .chain(
+                self.extended_ids
+                    .iter()
+                    .zip(self.extended_param_ptrs())
+                    .enumerate()
+                    .map(|(i, (id, ptr))| {
+                        let group = if i < TUNER_PARAM_COUNT {
+                            String::from("Tuner")
+                        } else {
+                            String::from("Reverb")
+                        };
+                        (id.clone(), ptr, group)
+                    }),
+            )
             .collect()
     }
 
@@ -508,6 +911,35 @@ impl AidaParams {
             param1: self.param1.value(),
             param2: self.param2.value(),
             dc_blocker: self.dc_blocker.value(),
+            tuner: TunerParams {
+                active: self.tuner_active.value(),
+                mute: self.tuner_mute.value(),
+                ref_a4: self.tuner_ref_a4.value(),
+                display: self.tuner_display.value().into(),
+                accidentals: self.tuner_accidentals.value().into(),
+            },
+            reverb: ReverbParams {
+                bypass: self.reverb_bypass.value(),
+                mode: self.reverb_mode.value().into(),
+                color: self.reverb_color.value().into(),
+                mix: self.reverb_mix.value(),
+                predelay_ms: self.reverb_predelay.value(),
+                decay_s: self.reverb_decay.value(),
+                size: self.reverb_size.value(),
+                attack: self.reverb_attack.value(),
+                diff_early: self.reverb_diff_early.value(),
+                diff_late: self.reverb_diff_late.value(),
+                damp_hf: self.reverb_damp_hf.value(),
+                damp_hs: self.reverb_damp_hs.value(),
+                damp_bf: self.reverb_damp_bf.value(),
+                damp_bm: self.reverb_damp_bm.value(),
+                mod_rate: self.reverb_mod_rate.value(),
+                mod_depth: self.reverb_mod_depth.value(),
+                locut_hz: self.reverb_locut.value(),
+                hicut_hz: self.reverb_hicut.value(),
+                freeze: self.reverb_freeze.value(),
+                trails: self.reverb_trails.value(),
+            },
         }
     }
 }
@@ -554,10 +986,10 @@ mod tests {
     fn parameters_match_dpf_table() {
         let params = AidaParams::default();
         let map = params.param_map();
-        assert_eq!(map.len(), DPF_TABLE.len());
+        assert_eq!(map.len(), TOTAL_NIH_PLUG_PARAMETERS);
 
         for ((id, ptr, _group), (sym, name, unit, def, min, max, discrete)) in
-            map.iter().zip(DPF_TABLE.iter())
+            map[..PARAMETER_SYMBOLS.len()].iter().zip(DPF_TABLE.iter())
         {
             assert_eq!(
                 id.split_once('#').map(|(s, _)| s),
@@ -581,23 +1013,74 @@ mod tests {
             DPF_TABLE.iter().map(|row| row.0).collect::<Vec<_>>(),
             PARAMETER_SYMBOLS
         );
+
+        let extended_descs = TUNER_PARAMETERS.iter().chain(REVERB_PARAMETERS.iter());
+        for ((id, ptr, _group), desc) in map[PARAMETER_SYMBOLS.len()..].iter().zip(extended_descs) {
+            assert_eq!(
+                id.split_once('#').map(|(s, _)| s),
+                Some(desc.symbol),
+                "extended parameter order/ID"
+            );
+            // SAFETY: `params` outlives every use of `ptr`.
+            unsafe {
+                assert_eq!(ptr.name(), desc.name, "{}: name", desc.symbol);
+                assert_eq!(ptr.unit().trim(), desc.unit, "{}: unit", desc.symbol);
+                assert!(
+                    (ptr.default_plain_value() - desc.default).abs() < 1e-3,
+                    "{}: default",
+                    desc.symbol
+                );
+                assert!(
+                    (ptr.preview_plain(0.0) - desc.min).abs() < 1e-3,
+                    "{}: min",
+                    desc.symbol
+                );
+                assert!(
+                    (ptr.preview_plain(1.0) - desc.max).abs() < 1e-3,
+                    "{}: max",
+                    desc.symbol
+                );
+                if desc.is_bool {
+                    assert_eq!(ptr.step_count(), Some(1), "{}: bool steps", desc.symbol);
+                } else if desc.is_enum {
+                    assert_eq!(
+                        ptr.step_count(),
+                        Some(desc.max as usize),
+                        "{}: enum steps",
+                        desc.symbol
+                    );
+                } else {
+                    assert_eq!(ptr.step_count(), None, "{}: continuous", desc.symbol);
+                }
+            }
+        }
     }
 
     /// DPF host IDs: CLAP `info->id = index`; VST3 `info->param_id = rindex` with
     /// `rindex = index + kVst3InternalParameterCount` (2 for AIDA-X).
+    /// Extended Tuner (`35..=39`) and Reverb (`56..=75`) parameters keep canonical IDs on both.
     #[test]
     fn host_ids_match_dpf_indices() {
+        let mut seen = std::collections::HashSet::new();
         for (scheme, offset) in [(ParamIdScheme::Clap, 0u32), (ParamIdScheme::Vst3, 2)] {
+            seen.clear();
             let params = AidaParams::new(scheme);
             let map = params.param_map();
-            assert_eq!(map.len(), PARAMETER_SYMBOLS.len());
-            for (index, (id, ..)) in map.iter().enumerate() {
-                assert_eq!(
-                    nih_plug_param_hash(id),
-                    index as u32 + offset,
-                    "{scheme:?} {id}"
-                );
+            assert_eq!(map.len(), TOTAL_NIH_PLUG_PARAMETERS);
+            for (index, (id, ..)) in map[..PARAMETER_SYMBOLS.len()].iter().enumerate() {
+                let hash = nih_plug_param_hash(id);
+                assert_eq!(hash, index as u32 + offset, "{scheme:?} {id}");
+                assert!(seen.insert(hash), "duplicate host ID {hash}");
             }
+            for ((id, ..), desc) in map[PARAMETER_SYMBOLS.len()..]
+                .iter()
+                .zip(TUNER_PARAMETERS.iter().chain(REVERB_PARAMETERS.iter()))
+            {
+                let hash = nih_plug_param_hash(id);
+                assert_eq!(hash, desc.id, "{scheme:?} {id}");
+                assert!(seen.insert(hash), "duplicate host ID {hash}");
+            }
+            assert_eq!(seen.len(), TOTAL_NIH_PLUG_PARAMETERS);
         }
         // Spot checks: bypass (kParameterGLOBALBYPASS = 17), first and last parameter.
         assert_eq!(
@@ -609,6 +1092,9 @@ mod tests {
             nih_plug_param_hash(&ParamIdScheme::Clap.string_ids()[20]),
             20
         );
+        // Only global bypass has ParamFlags::BYPASS; reverb_bypass MUST NOT.
+        let params = AidaParams::default();
+        assert!(!params.reverb_bypass.flags().contains(ParamFlags::BYPASS));
     }
 
     /// The string IDs are stored in nih-plug state; pin the construction.
@@ -764,6 +1250,41 @@ mod tests {
             assert_eq!(row.4, core.min);
             assert_eq!(row.5, core.max);
             assert_eq!(row.6, core.is_discrete());
+        }
+    }
+
+    #[test]
+    fn non_finite_strings_rejected_across_all_46_params() {
+        let adversarial = [
+            "NaN",
+            "nan",
+            "inf",
+            "-inf",
+            "+inf",
+            "INF",
+            "infinity",
+            "-infinity",
+            "+infinity",
+            "NaN dB",
+            "inf Hz",
+            "-inf %",
+            "nan ms",
+            "inf s",
+            "-inf x",
+        ];
+        for scheme in [ParamIdScheme::Clap, ParamIdScheme::Vst3] {
+            let params = AidaParams::new(scheme);
+            let map = params.param_map();
+            assert_eq!(map.len(), 46);
+            for (id, ptr, _group) in map {
+                for &bad in &adversarial {
+                    let parsed = unsafe { ptr.string_to_normalized_value(bad) };
+                    assert_eq!(
+                        parsed, None,
+                        "{scheme:?} param {id} accepted non-finite string {bad:?} -> {parsed:?}"
+                    );
+                }
+            }
         }
     }
 }
