@@ -381,6 +381,66 @@ fn create_rejects_unsupported_models() {
     assert!(try_create(&gru_with_state.to_string()).is_ok());
 }
 
+#[test]
+fn model_sample_rate_precedence_and_delay_ratio() {
+    // Default when omitted: 48_000.0 Hz.
+    let m_default = model_json(LayerType::Gru, 12, 1, json!({}), 1);
+    assert_eq!(parse_model(&m_default.to_string()).unwrap().sample_rate, 48_000.0);
+
+    // Top-level `samplerate` beats `sample_rate` and `metadata.samplerate`.
+    let m_top = model_json(
+        LayerType::Gru,
+        12,
+        1,
+        json!({
+            "samplerate": 44_100.0,
+            "sample_rate": 32_000.0,
+            "metadata": { "samplerate": 24_000.0 }
+        }),
+        2,
+    );
+    assert_eq!(parse_model(&m_top.to_string()).unwrap().sample_rate, 44_100.0);
+
+    // `sample_rate` beats `metadata.samplerate`.
+    let m_mid = model_json(
+        LayerType::Gru,
+        12,
+        1,
+        json!({
+            "sample_rate": 32_000.0,
+            "metadata": { "samplerate": 24_000.0 }
+        }),
+        3,
+    );
+    assert_eq!(parse_model(&m_mid.to_string()).unwrap().sample_rate, 32_000.0);
+
+    // `metadata.samplerate` fallback when top-level absent/invalid.
+    let m_meta = model_json(
+        LayerType::Gru,
+        12,
+        1,
+        json!({
+            "samplerate": 0.0,
+            "sample_rate": -48_000.0,
+            "metadata": { "samplerate": 44_100.0 }
+        }),
+        4,
+    );
+    assert_eq!(parse_model(&m_meta.to_string()).unwrap().sample_rate, 44_100.0);
+
+    #[cfg(any(feature = "rtneural", feature = "candle"))]
+    {
+        let mut model = DynamicModel::from_json(&m_default.to_string()).unwrap();
+        model.prepare_sample_rate(48_000.0);
+        assert_eq!(model.delay_samples(), 1.0);
+        model.prepare_sample_rate(44_100.0);
+        assert_eq!(model.delay_samples(), 1.0);
+        model.prepare_sample_rate(96_000.0);
+        assert_eq!(model.delay_samples(), 2.0);
+        model.prepare_sample_rate(88_200.0);
+        assert!((model.delay_samples() - 1.8375).abs() < 1e-6);
+    }
+}
 
 #[cfg(any(feature = "rtneural", feature = "candle"))]
 mod backend;

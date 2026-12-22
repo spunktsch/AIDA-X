@@ -302,6 +302,8 @@ mod runtime {
             input_skip: config.in_skip != 0,
             input_gain: db_to_coef(config.in_gain),
             output_gain: db_to_coef(config.out_gain),
+            model_sample_rate: config.sample_rate,
+            delay_samples: 1.0,
         })
     }
 
@@ -322,6 +324,10 @@ mod runtime {
         pub input_gain: f32,
         /// Linear output gain (from `out_gain` dB).
         pub output_gain: f32,
+        /// Native training sample rate in Hz (`48_000.0` when omitted).
+        pub model_sample_rate: f64,
+        /// Active `CubicInterp` delay ratio (`host_sr / model_sr` when `host_sr > model_sr`, else `1.0`).
+        delay_samples: f32,
     }
 
     impl DynamicModel {
@@ -331,6 +337,20 @@ mod runtime {
 
         pub fn input_size(&self) -> usize {
             self.arch.input_size()
+        }
+
+        /// Active fractional sample-rate correction delay (`1.0` when uncompensated).
+        pub fn delay_samples(&self) -> f32 {
+            self.delay_samples
+        }
+
+        /// Configures sample-rate correction delay ratio for `host_sample_rate`
+        /// (matching upstream `prepare_model_samplerate`).
+        pub fn prepare_sample_rate(&mut self, host_sample_rate: f64) {
+            self.delay_samples = crate::model::sr_correction::compute_model_delay_samples(
+                host_sample_rate,
+                self.model_sample_rate,
+            );
         }
 
         /// Clears the recurrent state. Real-time safe on the RTNeural backend.

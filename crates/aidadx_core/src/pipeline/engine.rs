@@ -301,6 +301,10 @@ impl AidaEngine {
         // max 60 fps meter refresh (`(uint32_t)(sr * 0.016666)`)
         self.meter_max_frame_count = meter_frame_count(sr);
 
+        if let Some(model) = self.model.as_deref_mut() {
+            model.prepare_sample_rate(sr);
+        }
+
         self.reset();
     }
 
@@ -328,6 +332,9 @@ impl AidaEngine {
     /// objects are parked for the loader thread to free (see [`Handoff`]).
     fn take_pending(&mut self, outputs: &EngineOutputs) {
         if self.model_slot.take(&mut self.model) {
+            if let Some(model) = self.model.as_deref_mut() {
+                model.prepare_sample_rate(self.sample_rate);
+            }
             // The loader already reset and pre-warmed the model with the PARAM1/PARAM2
             // targets (`loadModelFromStream`); jump the smoothers like C++ does.
             self.param_first_run = true;

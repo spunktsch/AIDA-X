@@ -111,6 +111,8 @@ pub struct ModelConfig {
     pub in_gain: f32,
     /// Output gain in dB (0.0 when absent).
     pub out_gain: f32,
+    /// Native training sample rate in Hz (`48_000.0` when omitted).
+    pub sample_rate: f64,
     pub layers: Vec<LayerConfig>,
 }
 
