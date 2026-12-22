@@ -1,32 +1,27 @@
 ---
 id: TICKET-032
 status: backlog
-assignee:
+assignee: unassigned
 priority: high
-created: 2026-12-21
-updated: 2026-12-21
+created: 2026-12-22
+updated: 2026-12-22
 ---
 
-# Upgrade `modules/rtneural` to MaxPayne86 fork, `FastMathsProvider` & settled initial states
+# Implement WaveNet Model Support (`A1`, `A2`, `A2Nano`) & Per-Model Warm-up
 
 ## Description
-Upstream `AidaDSP/AIDA-X` (`feature/aidax-v1.2.0`) switched `modules/rtneural` to the MaxPayne86 fork (`8a9f3ff`) and enabled `FastMathsProvider` for LSTM/GRU activations (`b5e2668`). The fork adds:
-- Feed-forward WaveNet with block processing (prerequisite for `TICKET-033`)
-- Settled initial states (`h0`/`c0`) for recurrent layers (currently ignored by `aidadx_core` after our `d3c21bb` compatibility fix)
-- `CubicInterp` sample-rate correction for recurrent layers (prerequisite for `TICKET-035`)
-- `FastMathsProvider` faster `tanh`/`sigmoid` approximations for LSTM/GRU
+Port upstream `AidaDSP/AIDA-X` `feature/aidax-v1.2.0` (commits `2988740`, `42b5f52`, `260e3f4`) WaveNet support and smart per-model warm-up sizing to `aidadx_core` and `aidadx_cli`. See [`docs/prds/PRD-WAVENET.md`](../../../docs/prds/PRD-WAVENET.md).
 
 ## Acceptance Criteria
-- [ ] Update `.gitmodules` and `modules/rtneural` to the MaxPayne86 RTNeural fork commit used by upstream `feature/aidax-v1.2.0` (`bee8de5ade6e4b474fcc32ae1d3084bb2927a528`)
-- [ ] Enable `FastMathsProvider` for LSTM/GRU model variants in `crates/aidadx_rtneural`
-- [ ] Forward trailing initial-state arrays (`[h0, c0]` for LSTM, `[h0]` for GRU) through `config_to_json` into RTNeural instead of stripping them, so settled initial states work identically to C++ v1.2.0
-- [ ] Verify zero regressions on all existing `aidadx_core` and `aidadx_rtneural` tests (macOS, Linux, Windows CI)
-- [ ] Benchmark throughput before/after `FastMathsProvider`
+- [ ] Parse and validate `architecture == "wavenet"` JSON/`.aidax` models for topologies `A1`, `A2`, and `A2Nano` across `input_size ∈ {1, 2, 3}` (reject unsupported topologies cleanly).
+- [ ] Zero-allocation dilated causal 1D WaveNet inference (`DynamicModel::WaveNet`) with gated `tanh * sigmoid` (`A1`), `PReLU` (`A2`/`A2Nano`), and `input_skip`.
+- [ ] Per-model warm-up: `receptive_field` silence samples for WaveNet, `0` samples for 1-input RNNs with stored initial state (`[h0, c0]`/`[h0]`), `2048` samples for legacy/conditioned RNNs.
+- [ ] Differential parity tests vs upstream RTNeural (`max |err| < 1e-4`), zero-alloc RT test, and `aidadx_cli` validation passing.
 
 ## Implementation Notes
-- Upstream reference commits on `AidaDSP/AIDA-X` `feature/aidax-v1.2.0`: `8a9f3ff`, `b5e2668`, `91304a9`.
-- Check `crates/aidadx_rtneural/build.rs` and C++ shim (`crates/aidadx_rtneural/cpp/`) for any new include paths or compiler flags required by the fork.
-- In `crates/aidadx_core/src/model/loader.rs`, `config_to_json` currently truncates `l.weights` to 3 arrays for RNNs; once the fork is active, pass the optional state vectors through when present.
+- Full spec: [`docs/prds/PRD-WAVENET.md`](../../../docs/prds/PRD-WAVENET.md).
+- Keep workspace MSRV `1.75.0` and `cargo check -p aidadx_core --no-default-features` green.
+- Feature branch: `ticket/TICKET-032-wavenet-models`.
 
 ## Checklist
 - [ ] Code implemented

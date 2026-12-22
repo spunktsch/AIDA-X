@@ -1,29 +1,27 @@
 ---
 id: TICKET-035
 status: backlog
-assignee:
+assignee: unassigned
 priority: high
-created: 2026-12-21
-updated: 2026-12-21
+created: 2026-12-22
+updated: 2026-12-22
 ---
 
-# Enable `CubicInterp` sample-rate correction when host rate exceeds model rate
+# Implement Model Level Calibration (`input_level_dbu` & `output_level_dbu`)
 
 ## Description
-Upstream `AidaDSP/AIDA-X` (`feature/aidax-v1.2.0`, commit `ad90897`) reads the model's training sample rate from `.aidax`/`.json` (`samplerate`, `sample_rate`, or `metadata.samplerate`, defaulting to 48 kHz). When the host sample rate exceeds the model's sample rate (e.g., a 44.1 kHz model running at 48 kHz or 96 kHz), every recurrent layer is prepared with RTNeural's `CubicInterp` fractional delay so the model preserves its tone without external resampling.
-
-Depends on `TICKET-032` (MaxPayne86 RTNeural fork).
+Port upstream `AidaDSP/AIDA-X` `feature/aidax-v1.2.0` (commit `7d86558`) dBu level calibration metadata support (`+12.0 dBu` nominal reference) to `aidadx_core::model` and `aidadx_cli`. See [`docs/prds/PRD-LEVEL-CALIBRATION.md`](../../../docs/prds/PRD-LEVEL-CALIBRATION.md).
 
 ## Acceptance Criteria
-- [ ] Parse model sample rate from `samplerate`, `sample_rate`, or `metadata.samplerate` (default `48000.0`) in `crates/aidadx_core/src/model/parser.rs`
-- [ ] Expose `prepare(host_sample_rate)` / fractional-delay configuration in `crates/aidadx_rtneural` for recurrent model variants
-- [ ] Call model sample-rate preparation on load and whenever `AudioGraph::prepare()` / `AidaEngine::prepare()` changes sample rate
-- [ ] Ensure sample-rate changes happen off the audio thread (or allocation-free) and do not break real-time safety tests
-- [ ] Add tests comparing 44.1 kHz model behavior at 44.1 kHz vs 48 kHz / 96 kHz host rates
+- [ ] Parse optional `input_level_dbu` and `output_level_dbu` with upstream precedence (`metadata.*` first, top-level fallback).
+- [ ] Apply additive dB compensation (`input_gain_db += 12.0 - in_dbu`, `output_gain_db += out_dbu - 12.0`) alongside `in_gain`/`out_gain`.
+- [ ] Bit-identical gains for legacy models without dBu fields; safe handling of null/non-numeric/non-finite values.
+- [ ] Unit tests for calibration math, precedence, legacy parity, and `aidadx_cli` metadata display.
 
 ## Implementation Notes
-- Upstream reference commit on `AidaDSP/AIDA-X` `feature/aidax-v1.2.0`: `ad90897` (`src/aidadsp-plugin.cpp`, `src/model_variant.hpp`, `utils/generate_variant_hpp.py`).
-- Verify interaction with `FileLoader` when host sample rate changes dynamically in DAWs or standalone audio settings.
+- Full spec: [`docs/prds/PRD-LEVEL-CALIBRATION.md`](../../../docs/prds/PRD-LEVEL-CALIBRATION.md).
+- Keep workspace MSRV `1.75.0`.
+- Feature branch: `ticket/TICKET-035-level-calibration-dbu`.
 
 ## Checklist
 - [ ] Code implemented
