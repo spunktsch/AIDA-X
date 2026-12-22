@@ -42,6 +42,8 @@ const DEPTH_FREQ: f64 = 75.0;
 const PRESENCE_FREQ: f64 = 900.0;
 /// DC blocker high-pass corner, in Hz (`35.0f`).
 const DC_BLOCKER_FREQ: f64 = 35.0;
+/// Elevated DC blocker corner while PARAM1/PARAM2 are moving (upstream v1.2.0 `470cb05`).
+const DC_BLOCKER_MOVING_FREQ: f64 = 140.0;
 /// Anti-aliasing LPF normalized cutoff at ANTIALIASING = 0 % (`0.99f * 0.5f`).
 const INLPF_MAX_CO: f64 = (0.99_f32 * 0.5) as f64;
 /// Anti-aliasing LPF normalized cutoff at ANTIALIASING = 100 % (`0.25f * 0.5f`).
@@ -103,6 +105,8 @@ pub struct AidaEngine {
     cabsim_gain: ExponentialValueSmoother,
     param1: LinearValueSmoother,
     param2: LinearValueSmoother,
+    dc_blocker_fc_smoother: LinearValueSmoother,
+    last_dc_blocker_fc: f32,
 
     antialiasing_smoother: FreqRamp,
     bass_freq_smoother: FreqRamp,
@@ -150,8 +154,10 @@ impl AidaEngine {
             out_level: GainRamp::new(),
             bypass_gain: ExponentialValueSmoother::with_time_constant(0.25),
             cabsim_gain: ExponentialValueSmoother::with_time_constant(0.1),
-            param1: LinearValueSmoother::with_time_constant(0.1),
-            param2: LinearValueSmoother::with_time_constant(0.1),
+            param1: LinearValueSmoother::with_time_constant(0.15),
+            param2: LinearValueSmoother::with_time_constant(0.15),
+            dc_blocker_fc_smoother: LinearValueSmoother::with_time_constant(0.15),
+            last_dc_blocker_fc: DC_BLOCKER_FREQ as f32,
             antialiasing_smoother: FreqRamp::new(),
             bass_freq_smoother: FreqRamp::new(),
             mid_freq_smoother: FreqRamp::new(),
@@ -286,6 +292,11 @@ impl AidaEngine {
         self.param1.set_target_value(p.param1 as f64);
         self.param2.set_sample_rate(sr);
         self.param2.set_target_value(p.param2 as f64);
+        self.dc_blocker_fc_smoother.set_sample_rate(sr);
+        self.dc_blocker_fc_smoother
+            .set_target_value(DC_BLOCKER_FREQ);
+        self.dc_blocker_fc_smoother.clear_to_target_value();
+        self.last_dc_blocker_fc = DC_BLOCKER_FREQ as f32;
 
         let smoothing = self.frequency_smoothing;
         for (smoother, target) in [
@@ -348,6 +359,12 @@ impl AidaEngine {
         self.cabsim_gain.clear_to_target_value();
         self.param1.clear_to_target_value();
         self.param2.clear_to_target_value();
+        self.dc_blocker_fc_smoother
+            .set_target_value(DC_BLOCKER_FREQ);
+        self.dc_blocker_fc_smoother.clear_to_target_value();
+        self.last_dc_blocker_fc = DC_BLOCKER_FREQ as f32;
+        self.dc_blocker
+            .set_cutoff((DC_BLOCKER_FREQ / self.sample_rate).clamp(1e-6, 0.49));
         self.antialiasing_smoother.clear_to_target();
         self.bass_freq_smoother.clear_to_target();
         self.mid_freq_smoother.clear_to_target();
@@ -587,7 +604,29 @@ impl AidaEngine {
             self.apply_model(out);
         }
 
+        // DC blocker filter (highpass): raise cutoff temporarily while PARAM1/PARAM2 move
+        // to suppress low-frequency RNN fixed-point transients without ducking signal level.
         if p.dc_blocker {
+            let params_moving = (self.param1.current_value() - self.param1.target_value()).abs()
+                > 1e-4
+                || (self.param2.current_value() - self.param2.target_value()).abs() > 1e-4;
+            self.dc_blocker_fc_smoother.set_target_value(if params_moving {
+                DC_BLOCKER_MOVING_FREQ
+            } else {
+                DC_BLOCKER_FREQ
+            });
+
+            let mut dc_fc = self.dc_blocker_fc_smoother.current_value() as f32;
+            for _ in 0..n {
+                dc_fc = self.dc_blocker_fc_smoother.next_f32();
+            }
+
+            if (dc_fc - self.last_dc_blocker_fc).abs() >= f32::EPSILON {
+                self.last_dc_blocker_fc = dc_fc;
+                self.dc_blocker
+                    .set_cutoff((dc_fc as f64 / self.sample_rate).clamp(1e-6, 0.49));
+            }
+
             self.dc_blocker.process_inplace(out);
         }
 
@@ -1182,7 +1221,7 @@ mod tests {
         let mut warm = sine(100.0, 4096);
         e.process(&mut warm, &out);
 
-        // Jump PARAM1 0 -> 1: the 100 ms linear ramp must reach the model sample by sample.
+        // Jump PARAM1 0 -> 1: the 150 ms linear ramp must reach the model sample by sample.
         e.set_params(&ParamSnapshot {
             param1: 1.0,
             ..transparent()
@@ -1196,7 +1235,7 @@ mod tests {
         m.prewarm(0.0, 0.0).unwrap();
         let mut w = sine(100.0, 4096);
         m.process(&mut w, 0.0, 0.0).unwrap();
-        let mut s = LinearValueSmoother::with_time_constant(0.1);
+        let mut s = LinearValueSmoother::with_time_constant(0.15);
         s.set_sample_rate(SR);
         s.set_target_value(1.0);
         let mut expected = vec![0.0f32; 512];
@@ -1883,5 +1922,60 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn dynamic_dc_blocker_cutoff_ramps_on_param_move_and_resets() {
+        let mut e = AidaEngine::new();
+        let out = EngineOutputs::default();
+        let mut params = ParamSnapshot {
+            bypass: false,
+            dc_blocker: true,
+            param1: 0.0,
+            param2: 0.0,
+            ..ParamSnapshot::default()
+        };
+        e.prepare(48_000.0, 256, &params);
+
+        // Steady state: cutoff stays strictly at 35.0 Hz.
+        let mut block = [0.0_f32; 256];
+        for _ in 0..8 {
+            e.process(&mut block, &out);
+        }
+        assert!((e.last_dc_blocker_fc - 35.0).abs() < 1e-5);
+
+        // Sweep PARAM1 from 0.0 -> 1.0: cutoff ramps up toward 140.0 Hz.
+        // Without a loaded model, param1 stays at 0.0 until driven; verify the moving branch directly.
+        params.param1 = 1.0;
+        e.set_params(&params);
+        let mut max_fc = 0.0_f32;
+        for _ in 0..40 {
+            e.process(&mut block, &out);
+            max_fc = max_fc.max(e.last_dc_blocker_fc);
+        }
+        assert!(
+            max_fc > 130.0 && max_fc <= 140.0 + 1e-4,
+            "expected DC blocker cutoff to glide toward 140 Hz, got max {max_fc}"
+        );
+
+        // reset() snaps cutoff cleanly back to 35.0 Hz.
+        e.reset();
+        assert!((e.last_dc_blocker_fc - 35.0).abs() < 1e-5);
+        assert!((e.dc_blocker_fc_smoother.current_value() - 35.0).abs() < 1e-5);
+
+        // When settled at target, cutoff glides back down to 35.0 Hz.
+        params.param1 = 0.0;
+        e.set_params(&params);
+        e.process(&mut block, &out);
+        assert!(e.last_dc_blocker_fc > 35.0);
+        e.param1.clear_to_target_value();
+        for _ in 0..60 {
+            e.process(&mut block, &out);
+        }
+        assert!(
+            (e.last_dc_blocker_fc - 35.0).abs() < 1e-4,
+            "expected DC blocker cutoff to settle back at 35 Hz, got {}",
+            e.last_dc_blocker_fc
+        );
     }
 }
