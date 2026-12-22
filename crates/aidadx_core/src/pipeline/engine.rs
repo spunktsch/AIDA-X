@@ -126,6 +126,9 @@ pub struct AidaEngine {
     cabinet_fade_buf: Vec<f32>,
     cabinet_fade: LinearValueSmoother,
     cabinet_fading: bool,
+    /// When `true` (set by `prepare()`), install the next published convolver immediately
+    /// instead of crossfading against a convolver prepared for a previous sample rate.
+    cabinet_swap_immediate_next: bool,
     cabinet_slot: Arc<CabinetSlot>,
 
     tmp_meter_in: f32,
@@ -171,6 +174,7 @@ impl AidaEngine {
             cabinet_fade_buf: Vec::new(),
             cabinet_fade: LinearValueSmoother::with_time_constant(0.015),
             cabinet_fading: false,
+            cabinet_swap_immediate_next: false,
             cabinet_slot: Arc::new(CabinetSlot::new()),
             tmp_meter_in: 0.0,
             tmp_meter_out: 0.0,
@@ -237,6 +241,9 @@ impl AidaEngine {
         self.dry.resize(cap, 0.0);
         self.cab_in.resize(cap, 0.0);
         self.cabinet_fade_buf.resize(cap, 0.0);
+        self.cabinet_next = None;
+        self.cabinet_fading = false;
+        self.cabinet_swap_immediate_next = true;
         self.params = *params;
         let p = *params;
         let sr = sample_rate;
@@ -344,8 +351,15 @@ impl AidaEngine {
             self.param_first_run = true;
         }
         if self.cabinet.is_none() {
-            self.cabinet_slot.take_if_empty(&mut self.cabinet);
-            self.cabinet_fading = false;
+            if self.cabinet_slot.take_if_empty(&mut self.cabinet) {
+                self.cabinet_fading = false;
+                self.cabinet_swap_immediate_next = false;
+            }
+        } else if self.cabinet_swap_immediate_next {
+            if self.cabinet_slot.take(&mut self.cabinet) {
+                self.cabinet_fading = false;
+                self.cabinet_swap_immediate_next = false;
+            }
         } else if self.cabinet_next.is_none() && !self.cabinet_slot.has_retired() {
             self.cabinet_slot.take_if_empty(&mut self.cabinet_next);
         }

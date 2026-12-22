@@ -923,6 +923,10 @@ mod tests {
             "unforced cabinet retry skipped after earlier failed load"
         );
 
+        // Wait for the 15 ms live cabinet crossfade to settle before measuring steady-state IR.
+        for _ in 0..8 {
+            engine.process(&mut [0.0_f32; 256], &out);
+        }
         let mut impulse = [0.0_f32; 256];
         impulse[0] = 1.0;
         engine.process(&mut impulse, &out);
@@ -947,6 +951,9 @@ mod tests {
         assert!(engine.model_slot().has_pending());
         assert!(engine.cabinet_slot().has_pending());
 
+        for _ in 0..8 {
+            engine.process(&mut [0.0_f32; 256], &out);
+        }
         let mut impulse = [0.0_f32; 256];
         impulse[0] = 1.0;
         engine.process(&mut impulse, &out);
