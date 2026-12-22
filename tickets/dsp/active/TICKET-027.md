@@ -1,10 +1,10 @@
 ---
 id: TICKET-027
-status: backlog
+status: active
 assignee: unassigned
 priority: high
 created: 2026-12-21
-updated: 2026-12-21
+updated: 2026-12-22
 ---
 
 # Implement Key-Input Noise Gate (`aidadx_core` + `aidadx_plugin` + `aidadx_ui`)

@@ -6,8 +6,10 @@
 //!
 //! ```text
 //! input ─┬─► [SPSC DI Tap (if TUNER_ACTIVE)] ──► off-RT MPM poll_tuner()
-//!        ├─► [anti-aliasing LPF] ─ [pre-gain] ─ [EQ if PRE] ─ [neural model] ─ [DC blocker]
-//!        │     ─ [cabinet IR] ─ [EQ if POST] ─ [master] ─► split (L, R) ─► [VintageReverb]
+//!        ├─► [Gate Key Detector (raw DI)] ──► (control gain g[n])
+//!        ├─► [Gate Lookahead + PRE/DUAL VCA] ─ [anti-aliasing LPF] ─ [pre-gain] ─ [EQ if PRE]
+//!        │     ─ [neural model] ─ [DC blocker] ─ [cabinet IR] ─ [EQ if POST]
+//!        │     ─ [Gate POST/DUAL VCA] ─ [master] ─► split (L, R) ─► [VintageReverb]
 //!        │                                                                      │
 //!        └──────────────────────────── dry copy (L, R) ─────────────────────────┴─► bypass ─► [TunerMuteRamp] ─► out
 //! ```
@@ -29,6 +31,7 @@ use crate::convolver::TwoStageConvolver;
 use crate::handoff::Handoff;
 use crate::model::DynamicModel;
 
+use super::gate::NoiseGate;
 pub use super::meter::MINIMUM_METER_DB;
 use super::meter::meter_frame_count;
 use super::outputs::EngineOutputs;
@@ -123,6 +126,10 @@ pub struct AidaEngine {
     cab_in: Vec<f32>,
     /// Pre-allocated right-channel scratch for mono `process()` stereo reverb downmix.
     reverb_r: Vec<f32>,
+    /// Pre-allocated per-sample `POST` VCA gains for the Key-Input Noise Gate.
+    gate_post_gains: Vec<f32>,
+    /// Key-Input Noise Gate (`TICKET-027`).
+    gate: NoiseGate,
     /// Algorithmic stereo reverb post-master (`TICKET-030`).
     reverb: VintageReverb,
 
@@ -181,6 +188,8 @@ impl AidaEngine {
             dry: Vec::new(),
             cab_in: Vec::new(),
             reverb_r: Vec::new(),
+            gate_post_gains: Vec::new(),
+            gate: NoiseGate::new(48_000.0),
             reverb: VintageReverb::new(48_000.0),
             tuner_tap,
             tuner_consumer,
@@ -247,6 +256,19 @@ impl AidaEngine {
         &self.params
     }
 
+    /// Returns the current algorithmic latency in samples (e.g. from Noise Gate
+    /// lookahead). Returns `0` when bypassed or lookahead is disabled.
+    #[inline]
+    pub fn latency_samples(&self) -> usize {
+        self.gate.latency_samples()
+    }
+
+    /// Returns `true` when the Noise Gate is bypassed and its crossfade has settled.
+    #[inline]
+    pub(crate) fn gate_is_idle(&self) -> bool {
+        self.gate.is_idle()
+    }
+
     /// `bufferSizeChanged()` + `sampleRateChanged()`: (re)allocate scratch buffers and
     /// recompute every coefficient. Not real-time safe.
     pub fn prepare(&mut self, sample_rate: f64, max_block_size: usize, params: &ParamSnapshot) {
@@ -261,6 +283,7 @@ impl AidaEngine {
         self.dry.resize(cap, 0.0);
         self.cab_in.resize(cap, 0.0);
         self.reverb_r.resize(cap, 0.0);
+        self.gate_post_gains.resize(cap, 1.0);
         self.params = *params;
         let p = *params;
 
@@ -334,6 +357,8 @@ impl AidaEngine {
         // max 60 fps meter refresh (`(uint32_t)(sr * 0.016666)`)
         self.meter_max_frame_count = meter_frame_count(sr);
 
+        self.gate.prepare(sr, cap);
+        self.gate.set_params(&p.gate);
         self.reverb.prepare(sr, cap);
         self.reverb.set_params(&p.reverb);
         self.tuner_processor.prepare(sr);
@@ -416,6 +441,7 @@ impl AidaEngine {
                 self.param2.target_value() as f32,
             );
         }
+        self.gate.reset();
         self.reverb.reset();
         self.tuner_consumer.discard_all();
         self.tuner_processor.reset();
@@ -521,6 +547,9 @@ impl AidaEngine {
         }
         if p.param2 != old.param2 {
             self.param2.set_target_value(p.param2 as f64);
+        }
+        if p.gate != old.gate {
+            self.gate.set_params(&p.gate);
         }
         if p.reverb != old.reverb {
             self.reverb.set_params(&p.reverb);
@@ -639,32 +668,64 @@ impl AidaEngine {
         (meter_in, meter_out)
     }
 
-    fn process_mono_chain(&mut self, out: &mut [f32]) {
+    fn process_mono_chain(&mut self, out: &mut [f32], outputs: &EngineOutputs) {
         let n = out.len();
         let p = self.params;
         let smooth_freq = self.is_freq_smoothing_linear();
+        let gate_active = !self.gate.is_idle();
 
-        // High-frequency roll-off (anti-aliasing low-pass). `d_isNotZero(v)`: |v| >= FLT_EPSILON.
-        let dry = &self.dry[..n];
-        if smooth_freq && !self.antialiasing_smoother.is_settled() {
-            let ramp_n = n.min(self.antialiasing_smoother.remaining_samples());
-            for (d, o) in dry[..ramp_n].iter().zip(&mut out[..ramp_n]) {
-                let aa = self.antialiasing_smoother.next_f32();
-                self.in_lpf.set_cutoff(in_lpf_cutoff(aa));
-                if aa.abs() >= f32::EPSILON {
-                    *o = self.in_lpf.process(*d);
-                } else {
-                    *o = *d;
+        if gate_active {
+            // Raw DI sidechain detection, optional lookahead delay, and PRE/DUAL VCA.
+            self.gate.process_pre(
+                &self.dry[..n],
+                out,
+                &mut self.gate_post_gains[..n],
+                outputs.gate(),
+            );
+            // High-frequency roll-off (anti-aliasing low-pass) in place on gated input.
+            if smooth_freq && !self.antialiasing_smoother.is_settled() {
+                let ramp_n = n.min(self.antialiasing_smoother.remaining_samples());
+                for o in &mut out[..ramp_n] {
+                    let aa = self.antialiasing_smoother.next_f32();
+                    self.in_lpf.set_cutoff(in_lpf_cutoff(aa));
+                    if aa.abs() >= f32::EPSILON {
+                        *o = self.in_lpf.process(*o);
+                    }
                 }
-            }
-            if self.antialiasing_smoother.is_settled() {
-                self.in_lpf.set_cutoff(in_lpf_cutoff(p.antialiasing));
-                if ramp_n < n && p.antialiasing.abs() >= f32::EPSILON {
-                    self.in_lpf.process_buffer(&dry[ramp_n..], &mut out[ramp_n..]);
+                if self.antialiasing_smoother.is_settled() {
+                    self.in_lpf.set_cutoff(in_lpf_cutoff(p.antialiasing));
+                    if ramp_n < n && p.antialiasing.abs() >= f32::EPSILON {
+                        self.in_lpf.process_inplace(&mut out[ramp_n..]);
+                    }
                 }
+            } else if p.antialiasing.abs() >= f32::EPSILON {
+                self.in_lpf.process_inplace(out);
             }
-        } else if p.antialiasing.abs() >= f32::EPSILON {
-            self.in_lpf.process_buffer(dry, out);
+        } else {
+            outputs.gate().reset();
+            // High-frequency roll-off (anti-aliasing low-pass). `d_isNotZero(v)`: |v| >= FLT_EPSILON.
+            let dry = &self.dry[..n];
+            if smooth_freq && !self.antialiasing_smoother.is_settled() {
+                let ramp_n = n.min(self.antialiasing_smoother.remaining_samples());
+                for (d, o) in dry[..ramp_n].iter().zip(&mut out[..ramp_n]) {
+                    let aa = self.antialiasing_smoother.next_f32();
+                    self.in_lpf.set_cutoff(in_lpf_cutoff(aa));
+                    if aa.abs() >= f32::EPSILON {
+                        *o = self.in_lpf.process(*d);
+                    } else {
+                        *o = *d;
+                    }
+                }
+                if self.antialiasing_smoother.is_settled() {
+                    self.in_lpf.set_cutoff(in_lpf_cutoff(p.antialiasing));
+                    if ramp_n < n && p.antialiasing.abs() >= f32::EPSILON {
+                        self.in_lpf
+                            .process_buffer(&dry[ramp_n..], &mut out[ramp_n..]);
+                    }
+                }
+            } else if p.antialiasing.abs() >= f32::EPSILON {
+                self.in_lpf.process_buffer(dry, out);
+            }
         }
 
         // Pre-gain
@@ -690,6 +751,11 @@ impl AidaEngine {
             self.apply_tone_controls(out);
         }
 
+        // POST/DUAL noise gate VCA before master volume and stereo reverb split.
+        if gate_active {
+            self.gate.apply_post(out, &self.gate_post_gains[..n]);
+        }
+
         // Master volume
         for s in out.iter_mut() {
             *s *= self.out_level.next() as f32;
@@ -712,18 +778,20 @@ impl AidaEngine {
         // stop DSP processing when muted (< 0.001) and zero-fill output deterministically.
         if self.bypass_mode == BypassMode::Mute && (self.bypass_gain.peek() as f32) < 0.001 {
             self.bypass_gain.clear_to_target_value();
+            self.gate.reset();
             self.reverb.reset();
             self.reverb.mark_audio_processed();
             out.fill(0.0);
             if !self.tuner_mute.is_unity_settled() {
                 self.tuner_mute.process_mono(out);
             }
+            outputs.gate().reset();
             outputs.set_reverb_tail_level(0.0);
             self.publish_meters(meter_in, meter_out, outputs);
             return;
         }
 
-        self.process_mono_chain(out);
+        self.process_mono_chain(out, outputs);
 
         // Post-master stereo reverb -> mono downmix (skipped when idle for bit-exact parity).
         if !self.reverb.is_idle() {
@@ -795,6 +863,7 @@ impl AidaEngine {
         // MOD_BUILD web variant early-out
         if self.bypass_mode == BypassMode::Mute && (self.bypass_gain.peek() as f32) < 0.001 {
             self.bypass_gain.clear_to_target_value();
+            self.gate.reset();
             self.reverb.reset();
             self.reverb.mark_audio_processed();
             left.fill(0.0);
@@ -802,13 +871,14 @@ impl AidaEngine {
             if !self.tuner_mute.is_unity_settled() {
                 self.tuner_mute.process_stereo(left, right);
             }
+            outputs.gate().reset();
             outputs.set_reverb_tail_level(0.0);
             self.publish_meters(meter_in, meter_out, outputs);
             return;
         }
 
         // Mono amp/cab/master chain on L, then split to true stereo (L, R).
-        self.process_mono_chain(left);
+        self.process_mono_chain(left, outputs);
         right.copy_from_slice(left);
 
         // Post-master true stereo reverb.

@@ -4,6 +4,7 @@
 use std::fmt;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
+use super::gate::AtomicGateTelemetry;
 use super::params::{ModelInputSize, ParameterIndex};
 use super::tuner::AtomicTunerTelemetry;
 
@@ -68,6 +69,8 @@ pub struct EngineOutputs {
     /// only arms [`Self::reset_meters`] once per published window (matching DPF
     /// `parameterChanged` -> `resetOnNextIdle` -> `uiIdle`).
     meter_published: AtomicBool,
+    /// Lock-free Key-Input Noise Gate telemetry (`TICKET-027`).
+    gate: AtomicGateTelemetry,
     /// Lock-free Chromatic Tuner pitch telemetry (`TICKET-028`).
     tuner: AtomicTunerTelemetry,
     /// Linear reverb tail energy level for UI pill glow (`TICKET-030`).
@@ -84,6 +87,7 @@ impl EngineOutputs {
             meter_out: AtomicF32::new(0.0),
             reset_meters: AtomicBool::new(true),
             meter_published: AtomicBool::new(false),
+            gate: AtomicGateTelemetry::new(),
             tuner: AtomicTunerTelemetry::new(),
             reverb_tail_level: AtomicF32::new(0.0),
         }
@@ -152,6 +156,12 @@ impl EngineOutputs {
             ParameterIndex::MeterOut => Some(self.meter_out.load(Ordering::Relaxed)),
             _ => None,
         }
+    }
+
+    /// Returns a reference to the lock-free Key-Input Noise Gate telemetry bridge.
+    #[inline]
+    pub fn gate(&self) -> &AtomicGateTelemetry {
+        &self.gate
     }
 
     /// Returns a reference to the lock-free Chromatic Tuner telemetry bridge.
@@ -268,5 +278,24 @@ mod tests {
         out.set_reverb_tail_level(f32::INFINITY);
         assert_eq!(out.reverb_tail_level(), 0.0);
         assert!(format!("{out:?}").contains("reverb_tail_level"));
+
+        use super::super::gate::{GateState, GateTelemetrySnapshot};
+        assert_eq!(out.gate().snapshot(), GateTelemetrySnapshot::default());
+        out.gate().store(-24.5, -36.0, GateState::HoldRelease);
+        assert_eq!(out.gate().gain_reduction_db(), -24.5);
+        assert_eq!(out.gate().key_level_db(), -36.0);
+        assert_eq!(out.gate().state(), GateState::HoldRelease);
+        out.gate().store(-150.0, -200.0, GateState::Open);
+        assert_eq!(out.gate().gain_reduction_db(), -80.0);
+        assert_eq!(out.gate().key_level_db(), -120.0);
+        assert_eq!(out.gate().state(), GateState::Open);
+        out.gate().store(f32::NAN, f32::INFINITY, GateState::Closed);
+        assert_eq!(out.gate().gain_reduction_db(), 0.0);
+        assert_eq!(out.gate().key_level_db(), -120.0);
+        assert_eq!(out.gate().state(), GateState::Closed);
+        out.gate().store(-12.0, -10.0, GateState::Open);
+        out.gate().reset();
+        assert_eq!(out.gate().snapshot(), GateTelemetrySnapshot::default());
+        assert!(format!("{out:?}").contains("gate"));
     }
 }

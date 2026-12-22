@@ -8,6 +8,8 @@
 //!   - [`outputs`]: `std`-only lock-free [`AtomicF32`] and [`EngineOutputs`].
 //!   - [`meter`]: 60 fps frame count, [`MeterColor`], [`MeterBallistics`], [`MeterReading`],
 //!     and [`meter::normalized_level`].
+//!   - [`gate`]: Key-Input Noise Gate DSP, [`GateParams`], [`GateParamId`], [`GATE_PARAMETERS`],
+//!     [`GatePosition`], [`GateMode`], [`GateState`], [`AtomicGateTelemetry`], and [`NoiseGate`].
 //!   - [`tuner`]: Chromatic Tuner DSP, [`TunerParams`], [`TunerParamId`], [`TUNER_PARAMETERS`],
 //!     [`AtomicTunerTelemetry`], [`TunerTap`], [`TunerConsumer`], [`TunerProcessor`], and
 //!     [`TunerMuteRamp`].
@@ -18,6 +20,7 @@
 //!   - [`AidaEngine`], [`BypassMode`], [`FrequencySmoothing`], [`AudioGraph`],
 //!     [`AudioGraphBuilder`], and [`loader`].
 
+pub mod gate;
 pub mod meter;
 pub mod outputs;
 pub mod params;
@@ -33,6 +36,13 @@ pub mod graph;
 #[cfg(any(feature = "rtneural", feature = "candle"))]
 pub mod loader;
 
+pub use gate::{
+    AtomicGateTelemetry, GateMode, GateParamId, GateParams, GatePosition, GateState,
+    GateTelemetrySnapshot, NoiseGate, GATE_ATTACK_ID, GATE_BYPASS_ID, GATE_HOLD_ID, GATE_HYST_ID,
+    GATE_LOOKAHEAD_ID, GATE_LOOKAHEAD_MAX_SECONDS, GATE_LOOKAHEAD_SECONDS, GATE_MODE_ID,
+    GATE_PARAMETERS, GATE_PARAM_COUNT, GATE_POS_ID, GATE_RANGE_ID, GATE_RELEASE_ID, GATE_SC_HPF_ID,
+    GATE_THRESH_ID,
+};
 pub use meter::{
     meter_frame_count, normalized_level, MeterBallistics, MeterColor, MeterReading,
     METER_REFRESH_SECONDS, MINIMUM_METER_DB,
