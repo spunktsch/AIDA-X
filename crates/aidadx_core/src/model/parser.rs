@@ -163,6 +163,20 @@ pub fn parse_model_value(root: &Value) -> ModelResult<ModelConfig> {
             .or_else(|| root.get(key).and_then(parse_finite))
     };
 
+    let parse_positive_sr = |v: &Value| {
+        v.as_f64().filter(|&sr| sr.is_finite() && sr > 0.0)
+    };
+    let sample_rate = root
+        .get("samplerate")
+        .and_then(parse_positive_sr)
+        .or_else(|| root.get("sample_rate").and_then(parse_positive_sr))
+        .or_else(|| {
+            metadata
+                .and_then(|m| m.get("samplerate"))
+                .and_then(parse_positive_sr)
+        })
+        .unwrap_or(crate::model::sr_correction::DEFAULT_MODEL_SAMPLE_RATE);
+
     let layers = root
         .get("layers")
         .and_then(Value::as_array)
@@ -178,6 +192,7 @@ pub fn parse_model_value(root: &Value) -> ModelResult<ModelConfig> {
         out_gain: gain_db("out_gain"),
         input_level_dbu: level_dbu("input_level_dbu"),
         output_level_dbu: level_dbu("output_level_dbu"),
+        sample_rate,
         layers,
     })
 }

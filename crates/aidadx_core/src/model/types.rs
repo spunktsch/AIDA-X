@@ -118,6 +118,8 @@ pub struct ModelConfig {
     pub input_level_dbu: Option<f32>,
     /// Optional capture output calibration level in dBu (`metadata.output_level_dbu` or top-level).
     pub output_level_dbu: Option<f32>,
+    /// Native training sample rate in Hz (`48_000.0` when omitted).
+    pub sample_rate: f64,
     pub layers: Vec<LayerConfig>,
 }
 
