@@ -11,6 +11,7 @@ pub mod inference;
 pub mod loader;
 pub mod parser;
 pub mod sr_correction;
+pub mod stacked_rnn;
 pub mod types;
 
 pub use fast_math::{fast_sigmoid, fast_tanh};
@@ -20,6 +21,7 @@ pub use parser::parse_model;
 pub use sr_correction::{
     compute_model_delay_samples, CubicStateDelay, DEFAULT_MODEL_SAMPLE_RATE,
 };
+pub use stacked_rnn::{StackedRnnModel, StackedRnnSpec};
 pub use types::{ModelArch, ModelConfig, ModelError, ModelResult};
 
 #[cfg(test)]
