@@ -3280,3 +3280,175 @@ fn lv2_ttl_declares_time_position_and_keeps_28_ports() {
     let port_count = bundle.dsp_ttl.matches("lv2:index ").count();
     assert_eq!(port_count, 28);
 }
+
+#[test]
+fn au_host_callbacks_reject_unaligned_and_empty_render_and_reset_delay_tail() {
+    use aidadx_core::pipeline::{
+        DELAY_BYPASS_ID, DELAY_FEEDBACK_ID, DELAY_MIX_ID, DELAY_MODE_ID, DELAY_SYNC_ID,
+        DELAY_TIME_MS_ID,
+    };
+    use aidadx_plugin::au::{
+        AuHostCallbackInfo, AuPluginCore, AudioBuffer, AudioStreamBasicDescription, AudioTimeStamp,
+        K_AUDIO_PARAM_ERROR, K_AUDIO_UNIT_PROPERTY_HOST_CALLBACKS,
+        K_AUDIO_UNIT_PROPERTY_STREAM_FORMAT, K_AUDIO_UNIT_RENDER_ACTION_DO_NOT_CHECK_RENDER_ARGS,
+        K_AUDIO_UNIT_SCOPE_GLOBAL, K_AUDIO_UNIT_SCOPE_INPUT, K_AUDIO_UNIT_SCOPE_OUTPUT, NO_ERR,
+    };
+
+    #[repr(C)]
+    struct AudioBufferList2 {
+        number_buffers: u32,
+        buffers: [AudioBuffer; 2],
+    }
+
+    unsafe extern "C" fn dummy_tempo(
+        _user_data: *mut c_void,
+        out_beat: *mut f64,
+        out_tempo: *mut f64,
+    ) -> i32 {
+        if !out_beat.is_null() {
+            *out_beat = 0.0;
+        }
+        if !out_tempo.is_null() {
+            *out_tempo = 140.0;
+        }
+        NO_ERR
+    }
+
+    let mut core = AuPluginCore::new(ptr::null_mut());
+    let stereo_asbd = AudioStreamBasicDescription::canonical_float32(48_000.0, 2);
+    unsafe {
+        assert_eq!(
+            core.set_property(
+                K_AUDIO_UNIT_PROPERTY_STREAM_FORMAT,
+                K_AUDIO_UNIT_SCOPE_INPUT,
+                0,
+                (&stereo_asbd as *const AudioStreamBasicDescription).cast(),
+                mem::size_of::<AudioStreamBasicDescription>() as u32,
+            ),
+            NO_ERR
+        );
+        assert_eq!(
+            core.set_property(
+                K_AUDIO_UNIT_PROPERTY_STREAM_FORMAT,
+                K_AUDIO_UNIT_SCOPE_OUTPUT,
+                0,
+                (&stereo_asbd as *const AudioStreamBasicDescription).cast(),
+                mem::size_of::<AudioStreamBasicDescription>() as u32,
+            ),
+            NO_ERR
+        );
+    }
+    assert_eq!(core.initialize(), NO_ERR);
+
+    // 1. Install a valid callback, then verify unaligned sizes 12 & 28 are rejected without mutation.
+    let valid_cb = AuHostCallbackInfo {
+        host_user_data: ptr::null_mut(),
+        beat_and_tempo_proc: Some(dummy_tempo),
+        musical_time_location_proc: None,
+        transport_state_proc: None,
+        transport_state_proc2: None,
+    };
+    unsafe {
+        assert_eq!(
+            core.set_property(
+                K_AUDIO_UNIT_PROPERTY_HOST_CALLBACKS,
+                K_AUDIO_UNIT_SCOPE_GLOBAL,
+                0,
+                (&valid_cb as *const AuHostCallbackInfo).cast(),
+                mem::size_of::<AuHostCallbackInfo>() as u32,
+            ),
+            NO_ERR
+        );
+        for bad_size in [12u32, 28u32] {
+            let garbage = [0xFFu8; 40];
+            assert_eq!(
+                core.set_property(
+                    K_AUDIO_UNIT_PROPERTY_HOST_CALLBACKS,
+                    K_AUDIO_UNIT_SCOPE_GLOBAL,
+                    0,
+                    garbage.as_ptr().cast(),
+                    bad_size,
+                ),
+                K_AUDIO_PARAM_ERROR,
+                "expected K_AUDIO_PARAM_ERROR for HostCallbacks size {bad_size}"
+            );
+        }
+    }
+
+    // 2. Render with valid callback still intact (no torn-pointer crash) + DO_NOT_CHECK_RENDER_ARGS empty ABL.
+    #[repr(C, align(8))]
+    struct EmptyAudioBufferList {
+        number_buffers: u32,
+        _pad: u32,
+    }
+    let ts = AudioTimeStamp::default();
+    let mut empty_abl = EmptyAudioBufferList {
+        number_buffers: 0,
+        _pad: 0,
+    };
+    unsafe {
+        let rc = core.render(
+            K_AUDIO_UNIT_RENDER_ACTION_DO_NOT_CHECK_RENDER_ARGS,
+            &ts,
+            0,
+            64,
+            (&mut empty_abl as *mut EmptyAudioBufferList).cast(),
+        );
+        assert_eq!(rc, NO_ERR);
+    }
+
+    // 3. Energize delay tail and confirm reset() zeroes delay_tail_level.
+    assert_eq!(core.set_parameter(2, K_AUDIO_UNIT_SCOPE_GLOBAL, 0, 1.0), NO_ERR); // NETBYPASS
+    assert_eq!(core.set_parameter(16, K_AUDIO_UNIT_SCOPE_GLOBAL, 0, 1.0), NO_ERR); // CABSIMBYPASS
+    assert_eq!(core.set_parameter(DELAY_BYPASS_ID, K_AUDIO_UNIT_SCOPE_GLOBAL, 0, 0.0), NO_ERR);
+    assert_eq!(core.set_parameter(DELAY_MODE_ID, K_AUDIO_UNIT_SCOPE_GLOBAL, 0, 0.0), NO_ERR);
+    assert_eq!(core.set_parameter(DELAY_SYNC_ID, K_AUDIO_UNIT_SCOPE_GLOBAL, 0, 0.0), NO_ERR);
+    assert_eq!(core.set_parameter(DELAY_TIME_MS_ID, K_AUDIO_UNIT_SCOPE_GLOBAL, 0, 20.0), NO_ERR);
+    assert_eq!(core.set_parameter(DELAY_FEEDBACK_ID, K_AUDIO_UNIT_SCOPE_GLOBAL, 0, 70.0), NO_ERR);
+    assert_eq!(core.set_parameter(DELAY_MIX_ID, K_AUDIO_UNIT_SCOPE_GLOBAL, 0, 100.0), NO_ERR);
+
+    let mut l = vec![0.0_f32; 2048];
+    let mut r = vec![0.0_f32; 2048];
+    l[0] = 0.9;
+    r[0] = 0.9;
+    let mut off = 0usize;
+    while off < l.len() {
+        let n = (l.len() - off).min(256);
+        let mut abl2 = AudioBufferList2 {
+            number_buffers: 2,
+            buffers: [
+                AudioBuffer {
+                    number_channels: 1,
+                    data_byte_size: (n * 4) as u32,
+                    data: unsafe { l.as_mut_ptr().add(off) }.cast(),
+                },
+                AudioBuffer {
+                    number_channels: 1,
+                    data_byte_size: (n * 4) as u32,
+                    data: unsafe { r.as_mut_ptr().add(off) }.cast(),
+                },
+            ],
+        };
+        unsafe {
+            assert_eq!(
+                core.render(
+                    0,
+                    &ts,
+                    0,
+                    n as u32,
+                    (&mut abl2 as *mut AudioBufferList2).cast()
+                ),
+                NO_ERR
+            );
+        }
+        off += n;
+    }
+    assert!(
+        core.delay_tail_level() > 1e-4,
+        "expected delay tail energized before reset, got {}",
+        core.delay_tail_level()
+    );
+    assert_eq!(core.reset(K_AUDIO_UNIT_SCOPE_GLOBAL, 0), NO_ERR);
+    assert_eq!(core.delay_tail_level(), 0.0);
+    assert_eq!(core.uninitialize(), NO_ERR);
+}

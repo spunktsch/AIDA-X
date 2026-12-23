@@ -5174,8 +5174,8 @@ fn draw_delay_bay_header(
         model.toggle_delay_trails(sink);
     }
 
-    // TAP tempo button with pulsing dot + live BPM + HOST/INT badge
-    let tap_w = if compact { 126.0 } else { 148.0 };
+    // TAP tempo button with pulsing dot + TAP label + live BPM + HOST/INT badge
+    let tap_w = if compact { 158.0 } else { 184.0 };
     let tap_rect = Rect::from_min_size(
         Pos2::new(trails_rect.left() - btn_gap - tap_w, rect.top()),
         Vec2::new(tap_w, rect.height()),
@@ -5231,10 +5231,21 @@ fn draw_delay_bay_header(
             SILKSCREEN_MUTED.to_color32()
         },
     );
+    ui.painter().text(
+        Pos2::new(tap_rect.left() + 17.0, tap_rect.center().y),
+        Align2::LEFT_CENTER,
+        "TAP",
+        font_ui(11.0),
+        if host_active {
+            SILKSCREEN_MUTED.to_color32()
+        } else {
+            DELAY_LED_ON.to_color32()
+        },
+    );
     let bpm_str = format_delay_bpm(model.delay_effective_bpm);
     let src_tag = if host_active { "HOST" } else { "INT" };
     ui.painter().text(
-        Pos2::new(tap_rect.left() + 18.0, tap_rect.center().y),
+        Pos2::new(tap_rect.left() + if compact { 43.0 } else { 47.0 }, tap_rect.center().y),
         Align2::LEFT_CENTER,
         bpm_str,
         font_mono(11.0),

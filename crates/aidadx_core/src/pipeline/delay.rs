@@ -501,21 +501,21 @@ impl DelaySubdiv {
             Self::Whole => 4.0,
             Self::HalfDotted => 3.0,
             Self::Half => 2.0,
-            Self::HalfTriplet => 4.0 / 3.0,
+            Self::HalfTriplet => 1.333_333_333_333_333_3,
             Self::QuarterDotted => 1.5,
             Self::Quarter => 1.0,
-            Self::QuarterTriplet => 2.0 / 3.0,
+            Self::QuarterTriplet => 0.666_666_666_666_666_6,
             Self::EighthDotted => 0.75,
             Self::Eighth => 0.5,
-            Self::EighthTriplet => 1.0 / 3.0,
+            Self::EighthTriplet => 0.333_333_333_333_333_3,
             Self::SixteenthDotted => 0.375,
             Self::Sixteenth => 0.25,
-            Self::SixteenthTriplet => 1.0 / 6.0,
+            Self::SixteenthTriplet => 0.166_666_666_666_666_66,
             Self::ThirtySecondDotted => 0.1875,
             Self::ThirtySecond => 0.125,
-            Self::ThirtySecondTriplet => 1.0 / 12.0,
+            Self::ThirtySecondTriplet => 0.083_333_333_333_333_33,
             Self::SixtyFourth => 0.0625,
-            Self::SixtyFourthTriplet => 1.0 / 24.0,
+            Self::SixtyFourthTriplet => 0.041_666_666_666_666_664,
         }
     }
 
@@ -590,9 +590,9 @@ impl DelayParams {
     #[inline]
     pub const fn new() -> Self {
         Self {
-            bypass: DELAY_PARAMETERS[0].default > 0.5,
+            bypass: true,
             mode: DelayMode::Tape,
-            sync: DELAY_PARAMETERS[2].default > 0.5,
+            sync: true,
             time_ms: DELAY_PARAMETERS[3].default,
             subdiv: DelaySubdiv::EighthDotted,
             ratio: DELAY_PARAMETERS[5].default,
@@ -605,7 +605,7 @@ impl DelayParams {
             drive: DELAY_PARAMETERS[12].default,
             duck: DELAY_PARAMETERS[13].default,
             width: DELAY_PARAMETERS[14].default,
-            trails: DELAY_PARAMETERS[15].default > 0.5,
+            trails: true,
         }
     }
 
@@ -1307,6 +1307,7 @@ pub struct StereoDelay {
     // Smoothers & bypass/trails ramps.
     input_send_ramp: LinearRamp,
     wet_out_ramp: LinearRamp,
+    dry_mix_ramp: LinearRamp,
     feedback_smoother: OnePoleSmoother,
     mix_smoother: OnePoleSmoother,
     ratio_smoother: OnePoleSmoother,
@@ -1369,6 +1370,7 @@ impl StereoDelay {
             duck_release_coeff: 1.0,
             input_send_ramp: LinearRamp::new(0.0, BYPASS_RAMP_SECONDS, sr),
             wet_out_ramp: LinearRamp::new(0.0, BYPASS_RAMP_SECONDS, sr),
+            dry_mix_ramp: LinearRamp::new(0.0, BYPASS_RAMP_SECONDS, sr),
             feedback_smoother: OnePoleSmoother::new(params.feedback, 0.015, sr),
             mix_smoother: OnePoleSmoother::new(params.mix, 0.015, sr),
             ratio_smoother: OnePoleSmoother::new(params.ratio, 0.025, sr),
@@ -1416,6 +1418,7 @@ impl StereoDelay {
 
         self.input_send_ramp.set_duration(BYPASS_RAMP_SECONDS, sr);
         self.wet_out_ramp.set_duration(BYPASS_RAMP_SECONDS, sr);
+        self.dry_mix_ramp.set_duration(BYPASS_RAMP_SECONDS, sr);
         self.feedback_smoother.set_time(0.015, sr);
         self.mix_smoother.set_time(0.015, sr);
         self.ratio_smoother.set_time(0.025, sr);
@@ -1483,10 +1486,12 @@ impl StereoDelay {
             if !self.ever_processed_audio {
                 self.input_send_ramp.snap(1.0);
                 self.wet_out_ramp.snap(1.0);
+                self.dry_mix_ramp.snap(1.0);
             } else {
-                // Live unbypass: capture transients immediately while ramping wet out smoothly.
+                // Live unbypass: capture transients immediately while ramping wet/dry smoothly.
                 self.input_send_ramp.snap(1.0);
                 self.wet_out_ramp.set_target(1.0);
+                self.dry_mix_ramp.set_target(1.0);
             }
             return;
         }
@@ -1499,6 +1504,7 @@ impl StereoDelay {
             self.snap_continuous_smoothers();
             self.input_send_ramp.snap(0.0);
             self.wet_out_ramp.snap(0.0);
+            self.dry_mix_ramp.snap(0.0);
             return;
         }
 
@@ -1542,10 +1548,12 @@ impl StereoDelay {
 
         if sanitized.bypass {
             self.input_send_ramp.set_target(0.0);
+            self.dry_mix_ramp.set_target(0.0);
             self.wet_out_ramp
                 .set_target(if sanitized.trails { 1.0 } else { 0.0 });
         } else {
             self.input_send_ramp.set_target(1.0);
+            self.dry_mix_ramp.set_target(1.0);
             self.wet_out_ramp.set_target(1.0);
             self.silent_samples = 0;
         }
@@ -1604,6 +1612,7 @@ impl StereoDelay {
 
             let input_send = self.input_send_ramp.next();
             let wet_out_gain = self.wet_out_ramp.next();
+            let dry_mix_fade = self.dry_mix_ramp.next();
 
             let fb = (self.feedback_smoother.next() * 0.01).clamp(0.0, 1.10);
             let mix_pct = self.mix_smoother.next();
@@ -1638,15 +1647,16 @@ impl StereoDelay {
             // Modulation oscillators.
             let (mod_l, mod_r) = self.advance_modulation(mode, mod_rate, mod_depth, sr_f32);
 
-            // Read fractional delay taps with Hermite cubic interpolation.
+            // Read fractional delay taps with Hermite cubic interpolation and clamp cubic
+            // overshoot to ±1.5 (identity for |x| <= 1.0).
             let (raw_wet_l, raw_wet_r) = match mode {
                 DelayMode::Tape | DelayMode::Bbd => (
-                    self.delay_l.read_varispeed(target_l_ms, mod_l, sr_per_ms),
-                    self.delay_r.read_varispeed(target_r_ms, mod_r, sr_per_ms),
+                    feedback_soft_limit(self.delay_l.read_varispeed(target_l_ms, mod_l, sr_per_ms)),
+                    feedback_soft_limit(self.delay_r.read_varispeed(target_r_ms, mod_r, sr_per_ms)),
                 ),
                 DelayMode::Digital | DelayMode::PingPong | DelayMode::Dual => (
-                    self.delay_l.read_crossfade(target_l_ms, mod_l, sr_per_ms),
-                    self.delay_r.read_crossfade(target_r_ms, mod_r, sr_per_ms),
+                    feedback_soft_limit(self.delay_l.read_crossfade(target_l_ms, mod_l, sr_per_ms)),
+                    feedback_soft_limit(self.delay_r.read_crossfade(target_r_ms, mod_r, sr_per_ms)),
                 ),
             };
 
@@ -1655,29 +1665,32 @@ impl StereoDelay {
                 raw_wet_l, raw_wet_r, mode, locut_hz, hicut_hz, drive, fb, input_send,
             );
 
-            // Route input + feedback into circular buffers.
+            // Route input + feedback into circular buffers, scaling by `mode_gain` during
+            // `ModeXfade` so filter resets and routing changes never bake a delayed step spike.
             let (write_l, write_r) = match mode {
                 DelayMode::Digital | DelayMode::Tape | DelayMode::Bbd => (
-                    feedback_soft_limit(in_l * input_send + cond_l),
-                    feedback_soft_limit(in_r * input_send + cond_r),
+                    feedback_soft_limit((in_l * input_send + cond_l) * mode_gain),
+                    feedback_soft_limit((in_r * input_send + cond_r) * mode_gain),
                 ),
                 DelayMode::PingPong => {
                     let mono_in = 0.5 * (in_l + in_r) * input_send;
                     (
-                        feedback_soft_limit(mono_in + cond_r),
-                        feedback_soft_limit(cond_l),
+                        feedback_soft_limit((mono_in + cond_r) * mode_gain),
+                        feedback_soft_limit(cond_l * mode_gain),
                     )
                 }
                 DelayMode::Dual => (
                     feedback_soft_limit(
-                        in_l * input_send
+                        (in_l * input_send
                             + cond_l * (1.0 - DUAL_CROSS_FEEDBACK)
-                            + cond_r * DUAL_CROSS_FEEDBACK,
+                            + cond_r * DUAL_CROSS_FEEDBACK)
+                            * mode_gain,
                     ),
                     feedback_soft_limit(
-                        in_r * input_send
+                        (in_r * input_send
                             + cond_r * (1.0 - DUAL_CROSS_FEEDBACK)
-                            + cond_l * DUAL_CROSS_FEEDBACK,
+                            + cond_l * DUAL_CROSS_FEEDBACK)
+                            * mode_gain,
                     ),
                 ),
             };
@@ -1694,8 +1707,8 @@ impl StereoDelay {
             let wet_l = (mid + side) * mode_gain;
             let wet_r = (mid - side) * mode_gain;
 
-            // Sidechain ducking envelope follower keyed from pre-delay mono signal.
-            let sc_in = (0.5 * (in_l + in_r)).abs();
+            // Sidechain ducking envelope follower (phase-safe abs average).
+            let sc_in = 0.5 * (in_l.abs() + in_r.abs());
             let env_coeff = if sc_in > self.duck_env {
                 self.duck_attack_coeff
             } else {
@@ -1711,7 +1724,7 @@ impl StereoDelay {
 
             // Constant-gain guitar-pedal mix law (`PRD-DELAY.md §4.5`).
             let (base_dry, base_wet) = guitar_mix_gains(mix_pct);
-            let dry_gain = 1.0 - (1.0 - base_dry) * input_send;
+            let dry_gain = 1.0 - (1.0 - base_dry) * dry_mix_fade;
             let wet_gain = base_wet * wet_out_gain * duck_gain;
 
             let out_l = flush_denormal(in_l * dry_gain + wet_l * wet_gain);
@@ -1935,26 +1948,27 @@ impl StereoDelay {
                 r = self.tape_hf_r.process(r);
                 if drive > 0.001 {
                     let d = 1.0 + drive * 3.5;
-                    let norm = 1.0 / d.tanh();
                     let bias = 0.08 * drive;
                     let bias_out = (bias * d).tanh();
-                    l = (((l + bias) * d).tanh() - bias_out) * norm;
-                    r = (((r + bias) * d).tanh() - bias_out) * norm;
+                    l = (((l + bias) * d).tanh() - bias_out) / d;
+                    r = (((r + bias) * d).tanh() - bias_out) / d;
                 }
             }
             DelayMode::Bbd => {
                 if drive > 0.001 {
                     let d = 1.0 + drive * 2.5;
-                    let norm = 1.0 / d.tanh();
-                    l = (l * d).tanh() * norm;
-                    r = (r * d).tanh() * norm;
+                    l = (l * d).tanh() / d;
+                    r = (r * d).tanh() / d;
 
-                    // Subtle analog clock grit gated by active signal/send so trails sleep cleanly.
-                    let active_level = l.abs().max(r.abs());
-                    if input_send > 0.01 || active_level > AUTO_SLEEP_THRESHOLD * 2.0 {
-                        let grit = drive * 0.00025;
-                        l += self.next_noise() * grit;
-                        r += self.next_noise() * grit;
+                    // Subtle analog clock grit gated/scaled by active signal so trails sleep cleanly.
+                    if !self.params.bypass {
+                        let active_level = l.abs().max(r.abs());
+                        if input_send > 0.01 && active_level > AUTO_SLEEP_THRESHOLD * 4.0 {
+                            let scale = (active_level * 4.0).min(1.0);
+                            let grit = drive * 0.00025 * scale;
+                            l += self.next_noise() * grit;
+                            r += self.next_noise() * grit;
+                        }
                     }
                 }
             }
@@ -2062,6 +2076,7 @@ impl StereoDelay {
         let active_val = if self.params.bypass { 0.0 } else { 1.0 };
         self.input_send_ramp.snap(active_val);
         self.wet_out_ramp.snap(active_val);
+        self.dry_mix_ramp.snap(active_val);
         self.update_filter_coefficients(true);
     }
 }
@@ -2081,12 +2096,16 @@ mod tests {
             assert_eq!(id.descriptor(), desc);
             assert!(desc.min <= desc.default && desc.default <= desc.max);
         }
-        assert!(DelayParams::default().bypass);
-        assert_eq!(DelayParams::default().mode, DelayMode::Tape);
-        assert!(DelayParams::default().sync);
-        assert_eq!(DelayParams::default().subdiv, DelaySubdiv::EighthDotted);
+        let defaults = DelayParams::new();
+        assert_eq!(defaults.bypass, DELAY_PARAMETERS[0].default > 0.5);
+        assert_eq!(defaults.sync, DELAY_PARAMETERS[2].default > 0.5);
+        assert_eq!(defaults.trails, DELAY_PARAMETERS[15].default > 0.5);
+        assert!(defaults.bypass);
+        assert_eq!(defaults.mode, DelayMode::Tape);
+        assert!(defaults.sync);
+        assert_eq!(defaults.subdiv, DelaySubdiv::EighthDotted);
         assert_eq!(DelaySubdiv::EighthDotted.as_index(), 7);
-        assert!(DelayParams::default().trails);
+        assert!(defaults.trails);
     }
 
     #[test]

@@ -443,6 +443,7 @@ enum EditorBackend {
 
 struct DirectEditSink<'a> {
     host: &'a dyn DirectEditorHost,
+    telemetry: &'a PluginHostTelemetry,
     on_open_dialog: &'a mut dyn FnMut(FileSlotKind),
 }
 
@@ -488,8 +489,55 @@ impl ParamEditSink for DirectEditSink<'_> {
         self.host.select_cabinet(source);
     }
 
+    fn set_internal_bpm(&mut self, bpm: f64) {
+        self.telemetry.set_manual_bpm(bpm);
+    }
+
     fn open_file_dialog(&mut self, slot: FileSlotKind) {
         (self.on_open_dialog)(slot);
+    }
+}
+
+#[cfg(test)]
+mod direct_edit_sink_tests {
+    use super::*;
+
+    struct NoopDirectHost;
+
+    impl DirectEditorHost for NoopDirectHost {
+        fn sync_state(
+            &self,
+            _out_params: &mut ParamSnapshot,
+            _out_model: &mut String,
+            _out_cabinet: &mut String,
+        ) {
+        }
+        fn begin_edit(&self, _index: ParameterIndex) {}
+        fn set_parameter(&self, _index: ParameterIndex, _plain_value: f32) {}
+        fn end_edit(&self, _index: ParameterIndex) {}
+        fn select_model(&self, _source: &str) {}
+        fn select_cabinet(&self, _source: &str) {}
+    }
+
+    #[test]
+    fn direct_edit_sink_set_internal_bpm_updates_clamps_and_rejects_nan() {
+        let host = NoopDirectHost;
+        let telemetry = PluginHostTelemetry::default();
+        let mut on_dialog = |_slot: FileSlotKind| {};
+        let mut sink = DirectEditSink {
+            host: &host,
+            telemetry: &telemetry,
+            on_open_dialog: &mut on_dialog,
+        };
+
+        sink.set_internal_bpm(142.5);
+        assert_eq!(telemetry.manual_bpm(), 142.5);
+        sink.set_internal_bpm(f64::NAN);
+        assert_eq!(telemetry.manual_bpm(), 142.5);
+        sink.set_internal_bpm(999.0);
+        assert_eq!(telemetry.manual_bpm(), 300.0);
+        sink.set_internal_bpm(10.0);
+        assert_eq!(telemetry.manual_bpm(), 40.0);
     }
 }
 
@@ -767,6 +815,7 @@ impl EditorSession {
                 EditorBackend::Direct { host } => {
                     let mut sink = DirectEditSink {
                         host: host.as_ref(),
+                        telemetry: &self.telemetry,
                         on_open_dialog: &mut trigger,
                     };
                     let _ = gpu.ui_backend.render_to_view(

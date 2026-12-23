@@ -941,6 +941,11 @@ impl AuPluginCore {
         self.bridge.poll_tuner(self.in_sample_rate)
     }
 
+    /// Returns the most recently published stereo delay tail level (`0.0` when idle/bypassed).
+    pub fn delay_tail_level(&self) -> f32 {
+        self.outputs.delay_tail_level()
+    }
+
     /// Returns the most recently published stereo reverb tail level (`0.0` when idle/bypassed).
     pub fn reverb_tail_level(&self) -> f32 {
         self.outputs.reverb_tail_level()
@@ -1162,6 +1167,7 @@ impl AuPluginCore {
         }
         self.engine.reset();
         self.outputs.reset_meters.store(true, Ordering::Relaxed);
+        self.outputs.set_delay_tail_level(0.0);
         self.outputs.set_reverb_tail_level(0.0);
         self.outputs.gate().reset();
         self.outputs.tuner().clear();
@@ -1987,6 +1993,10 @@ impl AuPluginCore {
                 self.notify_property_listeners(prop, scope, elem);
                 return NO_ERR;
             }
+            let ptr_size = mem::size_of::<*mut c_void>();
+            if (in_data_size as usize) % ptr_size != 0 {
+                return K_AUDIO_PARAM_ERROR;
+            }
             let struct_size = mem::size_of::<AuHostCallbackInfo>();
             let copy_len = (in_data_size as usize).min(struct_size);
             let mut next = AuHostCallbackInfo::default();
@@ -2497,14 +2507,16 @@ impl AuPluginCore {
             } else {
                 self.scratch_mono[..frames].fill(0.0);
             }
-        } else {
-            let src0_ptr = io_buffers[0].data.cast::<f32>();
+        } else if let Some(buf0) = io_buffers.first() {
+            let src0_ptr = buf0.data.cast::<f32>();
             if !src0_ptr.is_null() && !ptr::eq(src0_ptr, self.scratch_out[0].as_ptr()) {
                 let src0 = slice::from_raw_parts(src0_ptr, frames);
                 self.scratch_mono[..frames].copy_from_slice(src0);
             } else {
                 self.scratch_mono[..frames].fill(0.0);
             }
+        } else {
+            self.scratch_mono[..frames].fill(0.0);
         }
 
         self.sync_params_from_bridge();
@@ -2535,6 +2547,27 @@ impl AuPluginCore {
             if proc_fn(
                 self.host_callbacks.host_user_data,
                 &mut playing,
+                &mut changed,
+                &mut sample_pos,
+                &mut cycling,
+                &mut cycle_start,
+                &mut cycle_end,
+            ) == NO_ERR
+            {
+                is_playing = playing != 0;
+            }
+        } else if let Some(proc_fn2) = self.host_callbacks.transport_state_proc2 {
+            let mut playing: u8 = 0;
+            let mut recording: u8 = 0;
+            let mut changed: u8 = 0;
+            let mut sample_pos: f64 = 0.0;
+            let mut cycling: u8 = 0;
+            let mut cycle_start: f64 = 0.0;
+            let mut cycle_end: f64 = 0.0;
+            if proc_fn2(
+                self.host_callbacks.host_user_data,
+                &mut playing,
+                &mut recording,
                 &mut changed,
                 &mut sample_pos,
                 &mut cycling,

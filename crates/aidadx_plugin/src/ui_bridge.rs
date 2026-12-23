@@ -307,16 +307,28 @@ impl ParamEditSink for NihPlugEditSink<'_, '_> {
             DELAY_BYPASS_ID => self
                 .setter
                 .set_parameter(&self.params.delay_bypass, v > 0.5),
-            DELAY_MODE_ID => self.setter.set_parameter(
-                &self.params.delay_mode,
-                DelayModeParam::from(DelayMode::from_index(v.round() as u32)),
-            ),
+            DELAY_MODE_ID => {
+                let idx = if v.is_finite() {
+                    v.round().clamp(0.0, (DelayMode::COUNT - 1) as f32) as u32
+                } else {
+                    DelayMode::Tape.as_index()
+                };
+                self.setter
+                    .set_parameter(&self.params.delay_mode, DelayModeParam::from(DelayMode::from_index(idx)));
+            }
             DELAY_SYNC_ID => self.setter.set_parameter(&self.params.delay_sync, v > 0.5),
             DELAY_TIME_MS_ID => self.setter.set_parameter(&self.params.delay_time_ms, v),
-            DELAY_SUBDIV_ID => self.setter.set_parameter(
-                &self.params.delay_subdiv,
-                DelaySubdivParam::from(DelaySubdiv::from_index(v.round() as u32)),
-            ),
+            DELAY_SUBDIV_ID => {
+                let idx = if v.is_finite() {
+                    v.round().clamp(0.0, (DelaySubdiv::COUNT - 1) as f32) as u32
+                } else {
+                    DelaySubdiv::EighthDotted.as_index()
+                };
+                self.setter.set_parameter(
+                    &self.params.delay_subdiv,
+                    DelaySubdivParam::from(DelaySubdiv::from_index(idx)),
+                );
+            }
             DELAY_RATIO_ID => self.setter.set_parameter(&self.params.delay_ratio, v),
             DELAY_FEEDBACK_ID => self.setter.set_parameter(&self.params.delay_feedback, v),
             DELAY_MIX_ID => self.setter.set_parameter(&self.params.delay_mix, v),

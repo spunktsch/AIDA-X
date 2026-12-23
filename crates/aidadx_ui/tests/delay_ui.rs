@@ -671,6 +671,10 @@ mod headless_delay_egui_tests {
         assert!(texts_dual.iter().any(|(t, _)| t == "0.75x"));
 
         // 4. Click TAP button twice at 0.5 s interval -> 120.0 BPM, then twice at 0.6 s -> 100.0 BPM
+        assert!(
+            texts_dual.iter().any(|(t, _)| t == "TAP"),
+            "TAP button must display a visible TAP label"
+        );
         let tap_pos = texts_dual
             .iter()
             .find(|(t, _)| t.ends_with("BPM"))

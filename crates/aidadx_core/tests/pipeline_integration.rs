@@ -2069,7 +2069,7 @@ fn delay_self_oscillation_110_percent_stays_bounded_30s() {
     const BLOCK: usize = 512;
     const TOTAL: usize = 48_000 * 30; // 30 full seconds
 
-    for mode in [DelayMode::Tape, DelayMode::Digital] {
+    for mode in DelayMode::ALL {
         let params = DelayParams {
             bypass: false,
             mode,
@@ -2077,7 +2077,9 @@ fn delay_self_oscillation_110_percent_stays_bounded_30s() {
             time_ms: 50.0,
             feedback: 110.0,
             mix: 100.0,
-            drive: 50.0,
+            drive: 100.0,
+            mod_depth: 100.0,
+            mod_rate: 8.0,
             ..DelayParams::default()
         };
 
@@ -2086,8 +2088,13 @@ fn delay_self_oscillation_110_percent_stays_bounded_30s() {
 
         let mut l = vec![0.0_f32; BLOCK];
         let mut r = vec![0.0_f32; BLOCK];
-        l[0] = 0.5;
-        r[0] = 0.5;
+        // Seed with hot ±10.0 impulses plus NaN/Inf to verify full sanitization & ceiling.
+        l[0] = 10.0;
+        r[0] = -10.0;
+        l[1] = f32::NAN;
+        r[1] = f32::INFINITY;
+        l[2] = f32::NEG_INFINITY;
+        r[2] = 10.0;
 
         let mut peak = 0.0_f32;
         let mut final_rms = 0.0_f32;
@@ -2110,9 +2117,143 @@ fn delay_self_oscillation_110_percent_stays_bounded_30s() {
                 final_rms = rms(&l);
             }
         }
+        assert!(peak > 0.05, "{mode:?}: expected non-silent response (peak={peak})");
+        if !matches!(mode, DelayMode::Tape | DelayMode::Bbd) {
+            assert!(
+                peak > 0.5 && final_rms > 0.05,
+                "{mode:?}: expected sustained self-oscillation (peak={peak}, final_rms={final_rms})"
+            );
+        }
+    }
+}
+
+#[test]
+fn delay_tape_and_bbd_small_signal_decay_and_auto_sleep_with_trails_on() {
+    const SR: f64 = 48_000.0;
+    const BLOCK: usize = 512;
+
+    let cases = [
+        (DelayMode::Tape, 25.0_f32, 60.0_f32),
+        (DelayMode::Tape, 100.0, 35.0),
+        (DelayMode::Tape, 100.0, 50.0),
+        (DelayMode::Tape, 100.0, 75.0),
+        (DelayMode::Bbd, 100.0, 35.0),
+        (DelayMode::Bbd, 100.0, 50.0),
+        (DelayMode::Bbd, 100.0, 75.0),
+    ];
+
+    for (mode, drive, fb) in cases {
+        let mut params = DelayParams {
+            bypass: false,
+            mode,
+            sync: false,
+            time_ms: 80.0,
+            feedback: fb,
+            mix: 100.0,
+            drive,
+            mod_depth: 0.0,
+            trails: true,
+            ..DelayParams::default()
+        };
+
+        let mut d = StereoDelay::new(SR);
+        d.set_params(&params);
+
+        let mut l = vec![0.0_f32; BLOCK];
+        let mut r = vec![0.0_f32; BLOCK];
+        l[0] = 0.01;
+        r[0] = 0.01;
+        d.process_stereo(&mut l, &mut r);
+
+        // Engage bypass with TRAILS = ON right after the tiny impulse.
+        params.bypass = true;
+        d.set_params(&params);
+
+        let mut max_late_peak = 0.0_f32;
+        let max_blocks = (48_000 * 12) / BLOCK; // up to 12 seconds
+        for blk in 0..max_blocks {
+            l.fill(0.0);
+            r.fill(0.0);
+            d.process_stereo(&mut l, &mut r);
+            let blk_peak = l
+                .iter()
+                .chain(r.iter())
+                .map(|s| s.abs())
+                .fold(0.0_f32, f32::max);
+            assert!(
+                blk_peak <= 0.011,
+                "{mode:?} drive={drive} fb={fb}: small-signal impulse grew to {blk_peak} at block {blk}"
+            );
+            if blk > (48_000 * 2) / BLOCK {
+                max_late_peak = max_late_peak.max(blk_peak);
+            }
+            if d.is_idle() {
+                break;
+            }
+        }
         assert!(
-            peak > 0.5 && final_rms > 0.05,
-            "{mode:?}: expected sustained self-oscillation (peak={peak}, final_rms={final_rms})"
+            d.is_idle(),
+            "{mode:?} drive={drive} fb={fb}: failed to auto-sleep with TRAILS=ON (late_peak={max_late_peak})"
+        );
+    }
+}
+
+#[test]
+fn delay_mode_switch_mid_echo_has_no_delayed_step_spike() {
+    const SR: f64 = 48_000.0;
+    const T_MS: f32 = 80.0;
+    const T_SPL: usize = 3_840; // 80 ms @ 48 kHz
+    const TOTAL: usize = 14_400; // 300 ms
+    const SWITCH_AT: usize = 4_800; // 100 ms (mid-echo)
+
+    let transitions = [
+        (DelayMode::Digital, DelayMode::Tape),
+        (DelayMode::Tape, DelayMode::Bbd),
+        (DelayMode::Bbd, DelayMode::PingPong),
+        (DelayMode::PingPong, DelayMode::Dual),
+        (DelayMode::Dual, DelayMode::Digital),
+    ];
+
+    for (from, to) in transitions {
+        let mut params = DelayParams {
+            bypass: false,
+            mode: from,
+            sync: false,
+            time_ms: T_MS,
+            feedback: 65.0,
+            mix: 100.0,
+            mod_depth: 0.0,
+            ..DelayParams::default()
+        };
+        let mut d = StereoDelay::new(SR);
+        d.set_params(&params);
+
+        let mut l = vec![0.0_f32; TOTAL];
+        let mut r = vec![0.0_f32; TOTAL];
+        let inc = 2.0 * std::f64::consts::PI * 440.0 / SR;
+        for i in 0..TOTAL {
+            let s = (0.5 * (i as f64 * inc).sin()) as f32;
+            l[i] = s;
+            r[i] = s;
+        }
+
+        d.process_stereo(&mut l[..SWITCH_AT], &mut r[..SWITCH_AT]);
+        params.mode = to;
+        d.set_params(&params);
+        d.process_stereo(&mut l[SWITCH_AT..], &mut r[SWITCH_AT..]);
+
+        // Inspect sample-to-sample deltas around SWITCH_AT + 10ms + T_SPL (where filter clear used to spike).
+        let win_start = SWITCH_AT + T_SPL - 200;
+        let win_end = (SWITCH_AT + 960 + T_SPL + 200).min(TOTAL);
+        let mut max_delta = 0.0_f32;
+        for i in win_start..win_end {
+            max_delta = max_delta
+                .max((l[i] - l[i - 1]).abs())
+                .max((r[i] - r[i - 1]).abs());
+        }
+        assert!(
+            max_delta < 0.06,
+            "{from:?} -> {to:?}: delayed mode-switch step discontinuity max_delta={max_delta:.4}"
         );
     }
 }
