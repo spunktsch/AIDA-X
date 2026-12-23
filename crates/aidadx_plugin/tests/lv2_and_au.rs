@@ -2610,31 +2610,53 @@ fn auv2_gate_pdc_latency_property_and_class_info_persistence() {
             NO_ERR
         ); // MANUAL
 
-        let mut snap_ptr: *mut AuClassInfoSnapshot = ptr::null_mut();
-        let mut ptr_sz = mem::size_of::<*mut AuClassInfoSnapshot>() as u32;
-        assert_eq!(
-            get_prop(
-                self_ptr,
-                K_AUDIO_UNIT_PROPERTY_CLASS_INFO,
-                K_AUDIO_UNIT_SCOPE_GLOBAL,
-                0,
-                (&mut snap_ptr as *mut *mut AuClassInfoSnapshot).cast(),
-                &mut ptr_sz,
-            ),
-            NO_ERR
-        );
-        let snap = *Box::from_raw(snap_ptr);
-        assert!(!snap.params.gate.bypass);
-        assert!(snap.params.gate.lookahead);
-        assert!((snap.params.gate.threshold_db - (-42.0)).abs() < 1e-5);
-        assert_eq!(
-            snap.params.gate.position,
-            aidadx_core::pipeline::GatePosition::Pre
-        );
-        assert_eq!(
-            snap.params.gate.mode,
-            aidadx_core::pipeline::GateMode::Manual
-        );
+        #[cfg(not(target_os = "macos"))]
+        let snap = {
+            let mut snap_ptr: *mut AuClassInfoSnapshot = ptr::null_mut();
+            let mut ptr_sz = mem::size_of::<*mut AuClassInfoSnapshot>() as u32;
+            assert_eq!(
+                get_prop(
+                    self_ptr,
+                    K_AUDIO_UNIT_PROPERTY_CLASS_INFO,
+                    K_AUDIO_UNIT_SCOPE_GLOBAL,
+                    0,
+                    (&mut snap_ptr as *mut *mut AuClassInfoSnapshot).cast(),
+                    &mut ptr_sz,
+                ),
+                NO_ERR
+            );
+            let snap = *Box::from_raw(snap_ptr);
+            assert!(!snap.params.gate.bypass);
+            assert!(snap.params.gate.lookahead);
+            assert!((snap.params.gate.threshold_db - (-42.0)).abs() < 1e-5);
+            assert_eq!(
+                snap.params.gate.position,
+                aidadx_core::pipeline::GatePosition::Pre
+            );
+            assert_eq!(
+                snap.params.gate.mode,
+                aidadx_core::pipeline::GateMode::Manual
+            );
+            snap
+        };
+        #[cfg(target_os = "macos")]
+        let cf_dict: *const c_void = {
+            let mut dict_ptr: *const c_void = ptr::null();
+            let mut ptr_sz = mem::size_of::<*const c_void>() as u32;
+            assert_eq!(
+                get_prop(
+                    self_ptr,
+                    K_AUDIO_UNIT_PROPERTY_CLASS_INFO,
+                    K_AUDIO_UNIT_SCOPE_GLOBAL,
+                    0,
+                    (&mut dict_ptr as *mut *const c_void).cast(),
+                    &mut ptr_sz,
+                ),
+                NO_ERR
+            );
+            assert!(!dict_ptr.is_null());
+            dict_ptr
+        };
 
         // Disabling lookahead returns latency to 0.0 s and notifies listener.
         assert_eq!(
@@ -2675,6 +2697,26 @@ fn auv2_gate_pdc_latency_property_and_class_info_persistence() {
             NO_ERR
         );
         assert_eq!(init2(self2), NO_ERR);
+        #[cfg(target_os = "macos")]
+        let cf_legacy: *const c_void = {
+            let get_prop2: AuGetPropFn = mem::transmute(lookup2(K_AUDIO_UNIT_GET_PROPERTY_SELECT));
+            let mut dict_ptr: *const c_void = ptr::null();
+            let mut ptr_sz = mem::size_of::<*const c_void>() as u32;
+            assert_eq!(
+                get_prop2(
+                    self2,
+                    K_AUDIO_UNIT_PROPERTY_CLASS_INFO,
+                    K_AUDIO_UNIT_SCOPE_GLOBAL,
+                    0,
+                    (&mut dict_ptr as *mut *const c_void).cast(),
+                    &mut ptr_sz,
+                ),
+                NO_ERR
+            );
+            assert!(!dict_ptr.is_null());
+            dict_ptr
+        };
+        #[cfg(not(target_os = "macos"))]
         assert_eq!(
             set_prop2(
                 self2,
@@ -2684,6 +2726,18 @@ fn auv2_gate_pdc_latency_property_and_class_info_persistence() {
                 (&(&snap as *const AuClassInfoSnapshot) as *const *const AuClassInfoSnapshot)
                     .cast(),
                 mem::size_of::<*const AuClassInfoSnapshot>() as u32,
+            ),
+            NO_ERR
+        );
+        #[cfg(target_os = "macos")]
+        assert_eq!(
+            set_prop2(
+                self2,
+                K_AUDIO_UNIT_PROPERTY_CLASS_INFO,
+                K_AUDIO_UNIT_SCOPE_GLOBAL,
+                0,
+                (&cf_dict as *const *const c_void).cast(),
+                mem::size_of::<*const c_void>() as u32,
             ),
             NO_ERR
         );
@@ -2699,20 +2753,43 @@ fn auv2_gate_pdc_latency_property_and_class_info_persistence() {
         }
 
         // Restoring a legacy ClassInfo (defaults) resets Gate to bypassed & 0.0 s latency.
-        let legacy_snap = AuClassInfoSnapshot::default();
-        assert_eq!(
-            set_prop2(
-                self2,
-                K_AUDIO_UNIT_PROPERTY_CLASS_INFO,
-                K_AUDIO_UNIT_SCOPE_GLOBAL,
-                0,
-                (&(&legacy_snap as *const AuClassInfoSnapshot)
-                    as *const *const AuClassInfoSnapshot)
-                    .cast(),
-                mem::size_of::<*const AuClassInfoSnapshot>() as u32,
-            ),
-            NO_ERR
-        );
+        #[cfg(not(target_os = "macos"))]
+        {
+            let legacy_snap = AuClassInfoSnapshot::default();
+            assert_eq!(
+                set_prop2(
+                    self2,
+                    K_AUDIO_UNIT_PROPERTY_CLASS_INFO,
+                    K_AUDIO_UNIT_SCOPE_GLOBAL,
+                    0,
+                    (&(&legacy_snap as *const AuClassInfoSnapshot)
+                        as *const *const AuClassInfoSnapshot)
+                        .cast(),
+                    mem::size_of::<*const AuClassInfoSnapshot>() as u32,
+                ),
+                NO_ERR
+            );
+        }
+        #[cfg(target_os = "macos")]
+        {
+            #[link(name = "CoreFoundation", kind = "framework")]
+            extern "C" {
+                fn CFRelease(cf: *const c_void);
+            }
+            assert_eq!(
+                set_prop2(
+                    self2,
+                    K_AUDIO_UNIT_PROPERTY_CLASS_INFO,
+                    K_AUDIO_UNIT_SCOPE_GLOBAL,
+                    0,
+                    (&cf_legacy as *const *const c_void).cast(),
+                    mem::size_of::<*const c_void>() as u32,
+                ),
+                NO_ERR
+            );
+            CFRelease(cf_dict);
+            CFRelease(cf_legacy);
+        }
         assert_eq!(read_f64_prop(self2, K_AUDIO_UNIT_PROPERTY_LATENCY), 0.0);
         let mut bypass_val = 0.0f32;
         assert_eq!(
