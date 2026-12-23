@@ -1,6 +1,6 @@
 ---
 id: TICKET-029
-status: review
+status: done
 assignee: unassigned
 priority: high
 created: 2026-12-21
@@ -36,4 +36,4 @@ Upgrade `AidaEngine::process_stereo` to a true Mono-to-Stereo post-cab FX loop a
 - [x] Tests written
 - [x] Self-review passed
 - [x] PR created
-- [ ] Merged
+- [x] Merged
