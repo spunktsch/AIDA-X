@@ -5,10 +5,10 @@ use std::sync::Arc;
 
 use aidadx_core::pipeline::{
     EngineOutputs, ParameterIndex, ReverbColor, ReverbMode, ReverbParamId, TunerAccidentals,
-    TunerDisplayMode, TunerTelemetrySnapshot, GATE_PARAMETERS, REVERB_BYPASS_ID, REVERB_COLOR_ID,
-    REVERB_DECAY_ID, REVERB_FREEZE_ID, REVERB_MODE_ID, REVERB_PARAMETERS, REVERB_TRAILS_ID,
-    TUNER_ACCIDENTALS_ID, TUNER_ACTIVE_ID, TUNER_DISPLAY_ID, TUNER_MUTE_ID, TUNER_PARAMETERS,
-    TUNER_REF_A4_ID,
+    TunerDisplayMode, TunerTelemetrySnapshot, DELAY_PARAMETERS, GATE_PARAMETERS, REVERB_BYPASS_ID,
+    REVERB_COLOR_ID, REVERB_DECAY_ID, REVERB_FREEZE_ID, REVERB_MODE_ID, REVERB_PARAMETERS,
+    REVERB_TRAILS_ID, TUNER_ACCIDENTALS_ID, TUNER_ACTIVE_ID, TUNER_DISPLAY_ID, TUNER_MUTE_ID,
+    TUNER_PARAMETERS, TUNER_REF_A4_ID,
 };
 use aidadx_ui::model::{
     advance_tuner_strobe_phase, extended_normalized_to_plain, extended_plain_to_normalized,
@@ -233,7 +233,10 @@ fn extended_param_log_skew_roundtrip_and_formatting() {
         format_extended_param_value(TUNER_ACCIDENTALS_ID, TunerAccidentals::Flat.value()),
         "FLAT"
     );
-    assert_eq!(format_extended_param_value(TUNER_REF_A4_ID, 442.5), "442.5 Hz");
+    assert_eq!(
+        format_extended_param_value(TUNER_REF_A4_ID, 442.5),
+        "442.5 Hz"
+    );
 
     // Tail glow perceptual curve & era colors
     assert_eq!(reverb_tail_glow_norm(0.0), 0.0);
@@ -303,7 +306,7 @@ fn ui_model_extended_edit_sink_dispatch_and_reset_all() {
     assert_eq!(model.params.reverb.mode, ReverbMode::ConcertHall);
     assert_eq!(model.params.reverb.color, ReverbColor::Era1980s);
 
-    // reset_all_parameters resets core + all 36 extended params (Gate + Tuner + Reverb)
+    // reset_all_parameters resets core + all 52 extended params (Gate + Tuner + Delay + Reverb)
     let mut reset_sink = RecordingExtendedSink::default();
     model.reset_all_parameters(&mut reset_sink);
     assert!(model.params.gate.bypass);
@@ -312,7 +315,10 @@ fn ui_model_extended_edit_sink_dispatch_and_reset_all() {
     assert_eq!(reset_sink.core_edits.len(), 21);
     assert_eq!(
         reset_sink.ext_sets.len(),
-        GATE_PARAMETERS.len() + TUNER_PARAMETERS.len() + REVERB_PARAMETERS.len()
+        GATE_PARAMETERS.len()
+            + TUNER_PARAMETERS.len()
+            + DELAY_PARAMETERS.len()
+            + REVERB_PARAMETERS.len()
     );
 }
 
@@ -405,7 +411,9 @@ mod headless_egui_tests {
     };
     use aidadx_ui::app::AidaUiApp;
     use aidadx_ui::model::UiModel;
-    use egui::{Context, Event, FullOutput, Key, Modifiers, PointerButton, Pos2, RawInput, Rect, Vec2};
+    use egui::{
+        Context, Event, FullOutput, Key, Modifiers, PointerButton, Pos2, RawInput, Rect, Vec2,
+    };
 
     use super::RecordingExtendedSink;
 
@@ -446,7 +454,14 @@ mod headless_egui_tests {
         app.ensure_initialized(&ctx).expect("init fonts & plates");
 
         // Warmup frame
-        let _ = run_frame_sized(&ctx, &mut app, &mut model, &mut sink, (1280.0, 720.0), vec![]);
+        let _ = run_frame_sized(
+            &ctx,
+            &mut app,
+            &mut model,
+            &mut sink,
+            (1280.0, 720.0),
+            vec![],
+        );
         assert!(!model.params.tuner.active);
 
         // Press `T` shortcut to open Tuner overlay
@@ -547,7 +562,14 @@ mod headless_egui_tests {
         app.ensure_initialized(&ctx).expect("init fonts & plates");
 
         // Warmup & locate REVERB pill in signal chain
-        let out = run_frame_sized(&ctx, &mut app, &mut model, &mut sink, (1280.0, 720.0), vec![]);
+        let out = run_frame_sized(
+            &ctx,
+            &mut app,
+            &mut model,
+            &mut sink,
+            (1280.0, 720.0),
+            vec![],
+        );
         assert!(model.reverb_tail_level > 0.4);
         let texts = collect_texts(&out);
         let (_, reverb_text_rect) = texts
@@ -607,8 +629,7 @@ mod headless_egui_tests {
                 model.params.reverb.color = era;
                 for mode in ReverbMode::ALL {
                     model.params.reverb.mode = mode;
-                    let out =
-                        run_frame_sized(&ctx, &mut app, &mut model, &mut sink, size, vec![]);
+                    let out = run_frame_sized(&ctx, &mut app, &mut model, &mut sink, size, vec![]);
                     let texts = collect_texts(&out);
                     for required in [
                         "MIX",
@@ -678,7 +699,10 @@ mod headless_egui_tests {
             }
             egui::Shape::Circle(c) => {
                 assert_pos_finite(c.center, ctx_label);
-                assert!(c.radius.is_finite(), "non-finite circle radius in {ctx_label}");
+                assert!(
+                    c.radius.is_finite(),
+                    "non-finite circle radius in {ctx_label}"
+                );
             }
             egui::Shape::Ellipse(e) => {
                 assert_pos_finite(e.center, ctx_label);
@@ -766,8 +790,7 @@ mod headless_egui_tests {
                 model.params.tuner.display = mode;
                 for snap in &pathological {
                     outputs.tuner().publish(snap);
-                    let out =
-                        run_frame_sized(&ctx, &mut app, &mut model, &mut sink, size, vec![]);
+                    let out = run_frame_sized(&ctx, &mut app, &mut model, &mut sink, size, vec![]);
                     let label = format!("{size:?} {mode:?} midi={}", snap.midi_note);
                     for clipped in &out.shapes {
                         assert_rect_finite(clipped.clip_rect, &label);
@@ -845,7 +868,14 @@ mod headless_egui_tests {
 
         // Warmup frame with Reverb Bay open and Tuner closed.
         model.reverb_bay_open = true;
-        let _ = run_frame_sized(&ctx, &mut app, &mut model, &mut sink, (1280.0, 720.0), vec![]);
+        let _ = run_frame_sized(
+            &ctx,
+            &mut app,
+            &mut model,
+            &mut sink,
+            (1280.0, 720.0),
+            vec![],
+        );
         assert!(model.reverb_bay_open);
         assert!(!model.params.tuner.active);
 
@@ -892,15 +922,19 @@ mod headless_egui_tests {
                     modifiers,
                 },
             ];
-            let _ = run_frame_sized(&ctx, &mut app, &mut model, &mut sink, (1280.0, 720.0), events);
+            let _ = run_frame_sized(
+                &ctx,
+                &mut app,
+                &mut model,
+                &mut sink,
+                (1280.0, 720.0),
+                events,
+            );
             assert!(
                 !model.params.tuner.active,
                 "{label} must NOT toggle tuner active"
             );
-            assert!(
-                model.reverb_bay_open,
-                "{label} must NOT close Reverb Bay"
-            );
+            assert!(model.reverb_bay_open, "{label} must NOT close Reverb Bay");
         }
 
         // Bare `T` (no modifiers) opens Tuner and closes Reverb Bay atomically.
@@ -911,7 +945,14 @@ mod headless_egui_tests {
             repeat: false,
             modifiers: Modifiers::NONE,
         }];
-        let _ = run_frame_sized(&ctx, &mut app, &mut model, &mut sink, (1280.0, 720.0), bare_t);
+        let _ = run_frame_sized(
+            &ctx,
+            &mut app,
+            &mut model,
+            &mut sink,
+            (1280.0, 720.0),
+            bare_t,
+        );
         assert!(
             model.params.tuner.active,
             "bare `T` must open Tuner overlay"

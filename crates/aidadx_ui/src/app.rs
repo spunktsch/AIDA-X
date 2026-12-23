@@ -20,8 +20,8 @@ use crate::theme::{
     SILKSCREEN_MUTED, SLOT_BORDER, SLOT_BORDER_HOVER, SLOT_RECESS, STAGE_OBSIDIAN, TUNER_IN_TUNE,
 };
 use crate::widgets::{
-    draw_gear_icon, draw_tuning_fork_icon, paint_textured_rect_uv, AidaBatSwitch, AidaFineTuneBar,
-    AidaGateDrawer, AidaHeaderFileSlot, AidaKnob, AidaPowerJewel, AidaReverbBay,
+    draw_gear_icon, draw_tuning_fork_icon, paint_textured_rect_uv, AidaBatSwitch, AidaDelayBay,
+    AidaFineTuneBar, AidaGateDrawer, AidaHeaderFileSlot, AidaKnob, AidaPowerJewel, AidaReverbBay,
     AidaSignalChainStrip, AidaStandaloneSettingsModal, AidaTunerOverlay,
 };
 
@@ -244,6 +244,8 @@ impl AidaUiApp {
                     model.set_tuner_active(false, sink);
                 } else if model.gate_bay_open {
                     model.gate_bay_open = false;
+                } else if model.delay_bay_open {
+                    model.delay_bay_open = false;
                 } else if model.reverb_bay_open {
                     model.reverb_bay_open = false;
                 } else if let Some(audio) = &mut model.standalone_audio {
@@ -283,6 +285,7 @@ impl AidaUiApp {
             });
 
         AidaStandaloneSettingsModal::new(&layout).show(ctx, model, sink);
+        AidaDelayBay::new(&layout).show(ctx, model, sink);
         AidaReverbBay::new(&layout).show(ctx, model, sink);
         AidaGateDrawer::new(&layout).show(ctx, model, sink);
         AidaTunerOverlay::new(&layout).show(ctx, model, sink);
@@ -517,6 +520,7 @@ fn draw_top_header_bar(
             audio.settings_open = next_open;
             if next_open {
                 model.gate_bay_open = false;
+                model.delay_bay_open = false;
                 model.reverb_bay_open = false;
                 if model.params.tuner.active {
                     model.set_tuner_active(false, sink);

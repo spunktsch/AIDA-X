@@ -177,6 +177,23 @@ pub const fn gate_state_color(state: GateState, bypassed: bool) -> RgbaColor {
     }
 }
 
+// ==================== STEREO DELAY COMP 3 TOKENS (TICKET-029) ====================
+
+/// Stereo Delay tempo-pulsing LED bright core (`#CDFF05`, `TICKET-029`).
+pub const DELAY_PULSE_CORE: RgbaColor = ACID_LIME_BRIGHT;
+/// Stereo Delay active LED base color: canonical Acid-Lime (`#9EF902`).
+pub const DELAY_LED_ON: RgbaColor = ACID_LIME;
+/// Stereo Delay bypassed LED color: unlit charcoal (`#363530`).
+pub const DELAY_LED_OFF: RgbaColor = GATE_LED_OFF;
+/// Stereo Delay `FEEDBACK > 100%` self-oscillation warning arc amber (`#F5A623`).
+pub const DELAY_SELF_OSC_WARN: RgbaColor = TUNER_AMBER;
+/// Stereo Delay `HOST` tempo-sync indicator icy-cyan accent (`#7CE8FF`).
+pub const DELAY_HOST_SYNC_ACCENT: RgbaColor = REVERB_FREEZE_ACCENT;
+/// Stereo Delay `HOST` tempo-sync subtle recessed fill (`#142933`).
+pub const DELAY_HOST_SYNC_FILL: RgbaColor = REVERB_FREEZE_FILL;
+/// Stereo Delay `TAP` / `SYNC` / `TRAILS` active olive surface (`#2A3911`).
+pub const DELAY_ACTIVE_FILL: RgbaColor = PILL_ACTIVE_OLIVE;
+
 /// Maps a core [`MeterColor`] directly to its single-source `DESIGN.md` [`RgbaColor`].
 pub const fn meter_color_rgba(color: MeterColor) -> RgbaColor {
     let [r, g, b] = color.rgb();

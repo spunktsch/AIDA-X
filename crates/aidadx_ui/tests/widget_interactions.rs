@@ -305,14 +305,15 @@ mod gpu_widget_event_tests {
         assert_eq!(model.params.mid_type, MidType::Bandpass);
 
         // 5. Click `TONE EQ` signal-chain pill (in `PRE` mode it moves to the left slot).
-        let (sc_cx, sc_cy) = layout.signal_chain_strip.center();
-        let eq_pre_x = sc_cx - 1280.0 * 0.105;
+        let (eq_pre_x, eq_pre_y) =
+            aidadx_ui::widgets::compute_signal_chain_geometry(&layout, false).pill_rects[1]
+                .center();
         click_at(
             &ctx,
             &mut app,
             &mut model,
             &mut sink,
-            Pos2::new(eq_pre_x, sc_cy),
+            Pos2::new(eq_pre_x, eq_pre_y),
         );
         assert!(model.params.eq_bypass);
 

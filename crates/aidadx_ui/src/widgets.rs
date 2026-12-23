@@ -10,17 +10,18 @@
 //! - [`AidaMeter`]: 60 fps dual-channel L/R 12-segment peak meter pill driven by
 //!   `aidadx_core::pipeline::MeterBallistics`.
 //! - [`AidaSignalChainStrip`]: Centered horizontal acid-lime signal rail connecting `IN`,
-//!   `NEURAL AMP`, `TONE EQ`, `CAB IR`, and `OUT`.
+//!   `GATE`, `NEURAL AMP`, `TONE EQ`, `CAB IR`, `DELAY`, `REVERB`, and `OUT`.
 //! - [`AidaHeaderFileSlot`]: Top-bar recessed `#181816` `.json` Model and `.wav`/`.flac` IR
 //!   selector slots with dropdown, `<`/`>` steppers, and folder `LOAD` button.
 //! - [`AidaFineTuneBar`]: Bottom `#171716` studio trim bar binding AIDA-X's 7 canonical
 //!   secondary DSP parameters (`EQ STAGE`, `DC 35 HZ`, `BFREQ`, `MFREQ`, `MID Q`, `TFREQ`, `ALIAS`).
 
 use std::f32::consts::PI;
+use std::time::Duration;
 
 use aidadx_core::pipeline::{
-    GateMode, GateParamId, GatePosition, GateState, MeterReading, ParameterIndex, ReverbColor,
-    ReverbMode, TunerAccidentals, TunerDisplayMode,
+    DelayMode, DelayParamId, GateMode, GateParamId, GatePosition, GateState, MeterReading,
+    ParameterIndex, ReverbColor, ReverbMode, TunerAccidentals, TunerDisplayMode,
 };
 use egui::{
     epaint::{Mesh, PathShape, Vertex},
@@ -31,24 +32,29 @@ use egui::{
 use crate::app::{font_condensed, font_mono, font_ui, PlateTextureSet};
 use crate::assets::PlateAssetId;
 use crate::model::{
-    advance_tuner_strobe_phase, apply_keyboard_step, apply_knob_drag_delta, apply_scroll_delta,
-    format_gate_param_value, format_meter_db, format_reverb_param_value, format_tuner_cents,
-    format_tuner_freq, format_tuner_note, gate_gr_db_to_norm, gate_level_db_to_norm,
-    gate_state_badge_label, is_dial_tick_lit, is_tuner_in_tune, reverb_tail_glow_norm,
-    segmented_meter_bar_color, DialScaleStyle, FaceplateKnobSpec, FaceplateSwitchSpec,
-    FileSlotKind, GateKnobSpec, MicrophonePermissionState, ParamEditSink, ReverbKnobSpec, UiModel,
-    FINETUNE_TRIMS, GATE_SECONDARY_KNOBS, REVERB_DAMPING_KNOBS, REVERB_HERO_KNOBS,
-    REVERB_MOD_EQ_KNOBS, REVERB_SHAPE_KNOBS, STANDALONE_BUFFER_SIZES, TUNER_REF_A4_STEP_HZ,
+    advance_delay_beat_phase, advance_tuner_strobe_phase, apply_keyboard_step,
+    apply_knob_drag_delta, apply_scroll_delta, delay_led_pulse, delay_tail_glow_norm,
+    format_delay_bpm, format_delay_param_value, format_gate_param_value, format_meter_db,
+    format_reverb_param_value, format_tuner_cents, format_tuner_freq, format_tuner_note,
+    gate_gr_db_to_norm, gate_level_db_to_norm, gate_state_badge_label, is_dial_tick_lit,
+    is_tuner_in_tune, reverb_tail_glow_norm, segmented_meter_bar_color, DelayKnobSpec,
+    DialScaleStyle, FaceplateKnobSpec, FaceplateSwitchSpec, FileSlotKind, GateKnobSpec,
+    MicrophonePermissionState, ParamEditSink, ReverbKnobSpec, UiModel, DELAY_HERO_KNOBS,
+    DELAY_RATIO_KNOB, DELAY_TONE_KNOBS, FINETUNE_TRIMS, GATE_SECONDARY_KNOBS, REVERB_DAMPING_KNOBS,
+    REVERB_HERO_KNOBS, REVERB_MOD_EQ_KNOBS, REVERB_SHAPE_KNOBS, STANDALONE_BUFFER_SIZES,
+    TUNER_REF_A4_STEP_HZ,
 };
 use crate::theme::{
     self, gate_state_color, meter_color_rgba, reverb_era_colors, LogicalRect, StageLayout,
-    ACID_LIME, ACID_LIME_BRIGHT, BAR_BORDER, DIAL_NUMERAL_STROKE, DIAL_TICK_MINOR, FOOTER_CHARCOAL,
-    GATE_GR_FILL_DEEP, GATE_GR_FILL_START, GATE_KEY_RING, GATE_LOOKAHEAD_ACCENT,
-    GATE_LOOKAHEAD_FILL, GATE_THRESH_MARKER, HEADER_CHARCOAL, METER_GREEN, METER_RED, METER_UNLIT,
-    METER_WELL, PILL_ACTIVE_OLIVE, PILL_BORDER, PILL_SURFACE, REVERB_FREEZE_ACCENT,
-    REVERB_FREEZE_FILL, SIGNAL_WIRE_OLIVE, SILKSCREEN_BRASS, SILKSCREEN_IVORY, SILKSCREEN_MUTED,
-    SLOT_BORDER, SLOT_BORDER_HOVER, SLOT_RECESS, STAGE_OBSIDIAN, TUNER_AMBER, TUNER_CRIMSON,
-    TUNER_HOLD_DIM, TUNER_IN_TUNE, TUNER_MUTE_CRIMSON_BG,
+    ACID_LIME, ACID_LIME_BRIGHT, BAR_BORDER, DELAY_ACTIVE_FILL, DELAY_HOST_SYNC_ACCENT,
+    DELAY_HOST_SYNC_FILL, DELAY_LED_ON, DELAY_PULSE_CORE, DELAY_SELF_OSC_WARN, DIAL_NUMERAL_STROKE,
+    DIAL_TICK_MINOR, FOOTER_CHARCOAL, GATE_GR_FILL_DEEP, GATE_GR_FILL_START, GATE_KEY_RING,
+    GATE_LOOKAHEAD_ACCENT, GATE_LOOKAHEAD_FILL, GATE_THRESH_MARKER, HEADER_CHARCOAL, METER_GREEN,
+    METER_RED, METER_UNLIT, METER_WELL, PILL_ACTIVE_OLIVE, PILL_BORDER, PILL_SURFACE,
+    REVERB_FREEZE_ACCENT, REVERB_FREEZE_FILL, SIGNAL_WIRE_OLIVE, SILKSCREEN_BRASS,
+    SILKSCREEN_IVORY, SILKSCREEN_MUTED, SLOT_BORDER, SLOT_BORDER_HOVER, SLOT_RECESS,
+    STAGE_OBSIDIAN, TUNER_AMBER, TUNER_CRIMSON, TUNER_HOLD_DIM, TUNER_IN_TUNE,
+    TUNER_MUTE_CRIMSON_BG,
 };
 
 // ==================== 1. AIDA KNOB ====================
@@ -547,24 +553,24 @@ impl<'a> AidaMeter<'a> {
     }
 }
 
-/// Computed non-overlapping geometry for Zone 2 (`AidaSignalChainStrip`) supporting all 5 pills
-/// (`GATE`, `NEURAL AMP`, `TONE EQ`, `CAB IR`, `REVERB`), `IN`/`OUT` meters, and optional standalone
-/// `ENABLE AUDIO INPUT` pill at `>= 960px` stage width.
+/// Computed non-overlapping geometry for Zone 2 (`AidaSignalChainStrip`) supporting all 6 pills
+/// (`GATE`, `NEURAL AMP`, `TONE EQ`, `CAB IR`, `DELAY`, `REVERB`), `IN`/`OUT` meters, and optional
+/// standalone `ENABLE AUDIO INPUT` pill at `>= 960px` stage width.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SignalChainGeometry {
     pub standalone_arm_rect: Option<LogicalRect>,
     pub in_meter_rect: LogicalRect,
     pub out_meter_rect: LogicalRect,
-    /// Five signal-chain pill rectangles: `[GATE, slot1, slot2, CAB IR, REVERB]`.
-    pub pill_rects: [LogicalRect; 5],
-    /// Horizontal centers of the 6 flow chevrons separating `IN`, the 5 pills, and `OUT`.
-    pub chevron_xs: [f32; 6],
+    /// Six signal-chain pill rectangles: `[GATE, slot1, slot2, CAB IR, DELAY, REVERB]`.
+    pub pill_rects: [LogicalRect; 6],
+    /// Horizontal centers of the 7 flow chevrons separating `IN`, the 6 pills, and `OUT`.
+    pub chevron_xs: [f32; 7],
     pub wire_l: f32,
     pub wire_r: f32,
     pub wire_y: f32,
 }
 
-/// Computes the responsive 5-pill layout for [`AidaSignalChainStrip`] (`TICKET-027`).
+/// Computes the responsive 6-pill layout for [`AidaSignalChainStrip`] (`TICKET-027`, `TICKET-029`).
 pub fn compute_signal_chain_geometry(
     layout: &StageLayout,
     has_standalone_arm: bool,
@@ -576,14 +582,31 @@ pub fn compute_signal_chain_geometry(
     let pill_h = (strip.h * 0.80).max(30.0);
     let pill_y = wire_y - pill_h * 0.5;
 
-    let outer_pad = (stage.w * 0.0125).max(12.0);
-    let meter_w = (stage.w * 0.128).max(124.0);
+    let compact_standalone = has_standalone_arm && stage.w < 1060.0;
+    let outer_pad = if compact_standalone {
+        8.0
+    } else {
+        (stage.w * 0.0125).max(8.0)
+    };
+    let meter_w = if compact_standalone {
+        116.0
+    } else {
+        (stage.w * 0.128).max(116.0)
+    };
     let desired_pill_w = (stage.w * 0.092).max(100.0);
     let desired_gap = (stage.w * 0.0125).max(10.0);
 
     let (standalone_arm_rect, rail_left_bound) = if has_standalone_arm {
-        let arm_w = (stage.w * 0.138).max(132.0);
-        let arm_gap = (stage.w * 0.010).max(8.0);
+        let arm_w = if compact_standalone {
+            124.0
+        } else {
+            (stage.w * 0.138).max(124.0)
+        };
+        let arm_gap = if compact_standalone {
+            6.0
+        } else {
+            (stage.w * 0.010).max(8.0)
+        };
         let arm_x = stage.x + outer_pad;
         let rect = LogicalRect::new(arm_x, pill_y, arm_w, pill_h);
         (Some(rect), arm_x + arm_w + arm_gap)
@@ -595,17 +618,17 @@ pub fn compute_signal_chain_geometry(
 
     let mut gap = desired_gap;
     let mut pill_w = desired_pill_w;
-    let mut total = meter_w * 2.0 + pill_w * 5.0 + gap * 6.0;
+    let mut total = meter_w * 2.0 + pill_w * 6.0 + gap * 7.0;
     if total > avail {
         let min_gap = 6.0_f32;
-        let max_gap_for_desired_pills = (avail - meter_w * 2.0 - pill_w * 5.0) / 6.0;
+        let max_gap_for_desired_pills = (avail - meter_w * 2.0 - pill_w * 6.0) / 7.0;
         if max_gap_for_desired_pills >= min_gap {
             gap = max_gap_for_desired_pills;
         } else {
             gap = min_gap;
-            pill_w = ((avail - meter_w * 2.0 - gap * 6.0) / 5.0).max(60.0);
+            pill_w = ((avail - meter_w * 2.0 - gap * 7.0) / 6.0).max(60.0);
         }
-        total = meter_w * 2.0 + pill_w * 5.0 + gap * 6.0;
+        total = meter_w * 2.0 + pill_w * 6.0 + gap * 7.0;
     }
 
     let start_x = rail_left_bound + ((avail - total) * 0.5).max(0.0);
@@ -621,7 +644,9 @@ pub fn compute_signal_chain_geometry(
     let p3 = LogicalRect::new(x, pill_y, pill_w, pill_h);
     x += pill_w + gap;
     let p4 = LogicalRect::new(x, pill_y, pill_w, pill_h);
-    let out_meter_rect = LogicalRect::new(p4.right() + gap, pill_y, meter_w, pill_h);
+    x += pill_w + gap;
+    let p5 = LogicalRect::new(x, pill_y, pill_w, pill_h);
+    let out_meter_rect = LogicalRect::new(p5.right() + gap, pill_y, meter_w, pill_h);
 
     let chevron_xs = [
         in_meter_rect.right() + gap * 0.5,
@@ -630,13 +655,14 @@ pub fn compute_signal_chain_geometry(
         p2.right() + gap * 0.5,
         p3.right() + gap * 0.5,
         p4.right() + gap * 0.5,
+        p5.right() + gap * 0.5,
     ];
 
     SignalChainGeometry {
         standalone_arm_rect,
         in_meter_rect,
         out_meter_rect,
-        pill_rects: [p0, p1, p2, p3, p4],
+        pill_rects: [p0, p1, p2, p3, p4, p5],
         chevron_xs,
         wire_l: in_meter_rect.x + meter_w * 0.5,
         wire_r: out_meter_rect.x + meter_w * 0.5,
@@ -694,7 +720,8 @@ impl<'a> AidaSignalChainStrip<'a> {
             (geom.pill_rects[1].to_egui(), geom.pill_rects[2].to_egui())
         };
         let cab_rect = geom.pill_rects[3].to_egui();
-        let reverb_rect = geom.pill_rects[4].to_egui();
+        let delay_rect = geom.pill_rects[4].to_egui();
+        let reverb_rect = geom.pill_rects[5].to_egui();
 
         draw_gate_chain_pill(ui, self.layout, gate_rect, global_on, model, sink);
         draw_stage_toggle_pill(
@@ -730,6 +757,7 @@ impl<'a> AidaSignalChainStrip<'a> {
             model,
             sink,
         );
+        draw_delay_chain_pill(ui, self.layout, delay_rect, global_on, model, sink);
         draw_reverb_chain_pill(ui, self.layout, reverb_rect, global_on, model, sink);
 
         if let (Some(arm_logical), Some((input_enabled, mic_perm))) = (
@@ -800,10 +828,17 @@ impl<'a> AidaSignalChainStrip<'a> {
                     .circle_stroke(led_pos, 3.3, Stroke::new(1.2_f32, led_col));
             }
 
+            let compact_arm = arm_rect.width() < 132.0;
             let label = if mic_perm == MicrophonePermissionState::Denied {
                 "MIC DENIED"
             } else if input_enabled {
-                "AUDIO INPUT ON"
+                if compact_arm {
+                    "INPUT ON"
+                } else {
+                    "AUDIO INPUT ON"
+                }
+            } else if compact_arm {
+                "ENABLE INPUT"
             } else {
                 "ENABLE AUDIO INPUT"
             };
@@ -2914,7 +2949,10 @@ fn draw_gate_threshold_knob(
     let label_y = (center.y - outer_visual_r - label_gap - label_half_h)
         .max(slot_rect.top() + label_half_h + 1.0);
     painter.galley(
-        Pos2::new(center.x - label_galley.size().x * 0.5, label_y - label_half_h),
+        Pos2::new(
+            center.x - label_galley.size().x * 0.5,
+            label_y - label_half_h,
+        ),
         label_galley,
         SILKSCREEN_IVORY.to_color32(),
     );
@@ -3030,11 +3068,8 @@ fn draw_gate_threshold_knob(
         .get_extended_param(id)
         .unwrap_or_else(|| param.descriptor().default);
     let val_str = format_gate_param_value(id, plain);
-    let val_galley = painter.layout_no_wrap(
-        val_str,
-        font_mono(val_px),
-        SILKSCREEN_BRASS.to_color32(),
-    );
+    let val_galley =
+        painter.layout_no_wrap(val_str, font_mono(val_px), SILKSCREEN_BRASS.to_color32());
     let val_half_h = val_galley.size().y * 0.5;
     let val_y = (center.y + outer_visual_r + label_gap + val_half_h)
         .min(slot_rect.bottom() - val_half_h - 1.0);
@@ -3284,7 +3319,10 @@ fn draw_gate_secondary_knob(
     let label_y = (center.y - outer_visual_r - label_gap - label_half_h)
         .max(slot_rect.top() + label_half_h + 1.0);
     painter.galley(
-        Pos2::new(center.x - label_galley.size().x * 0.5, label_y - label_half_h),
+        Pos2::new(
+            center.x - label_galley.size().x * 0.5,
+            label_y - label_half_h,
+        ),
         label_galley,
         SILKSCREEN_MUTED.to_color32(),
     );
@@ -3356,11 +3394,8 @@ fn draw_gate_secondary_knob(
         .get_extended_param(id)
         .unwrap_or_else(|| param.descriptor().default);
     let val_str = format_gate_param_value(id, plain);
-    let val_galley = painter.layout_no_wrap(
-        val_str,
-        font_mono(val_px),
-        SILKSCREEN_BRASS.to_color32(),
-    );
+    let val_galley =
+        painter.layout_no_wrap(val_str, font_mono(val_px), SILKSCREEN_BRASS.to_color32());
     let val_half_h = val_galley.size().y * 0.5;
     let val_y = (center.y + outer_visual_r + label_gap + val_half_h)
         .min(slot_rect.bottom() - val_half_h - 1.0);
@@ -3670,8 +3705,7 @@ impl<'a> AidaReverbBay<'a> {
                     .inner_margin(egui::Margin::ZERO);
 
                 frame.show(ui, |ui| {
-                    let (panel_rect, _) =
-                        ui.allocate_exact_size(bay_rect.size(), Sense::hover());
+                    let (panel_rect, _) = ui.allocate_exact_size(bay_rect.size(), Sense::hover());
 
                     // Top subtle era accent hairline
                     ui.painter().line_segment(
@@ -3688,10 +3722,8 @@ impl<'a> AidaReverbBay<'a> {
                     let char_h = (42.0 * scale).clamp(36.0, 46.0);
                     let body_h = (inner.height() - header_h - char_h - gap * 2.0).max(160.0);
 
-                    let header_rect = Rect::from_min_size(
-                        inner.min,
-                        Vec2::new(inner.width(), header_h),
-                    );
+                    let header_rect =
+                        Rect::from_min_size(inner.min, Vec2::new(inner.width(), header_h));
                     let body_rect = Rect::from_min_size(
                         Pos2::new(inner.left(), header_rect.bottom() + gap),
                         Vec2::new(inner.width(), body_h),
@@ -3714,10 +3746,8 @@ impl<'a> AidaReverbBay<'a> {
 
                     // --- 2. Split Body: Hero Left (38%) + Right Mini-Sections (62%) ---
                     let hero_w = (body_rect.width() * 0.375).floor();
-                    let hero_rect = Rect::from_min_size(
-                        body_rect.min,
-                        Vec2::new(hero_w, body_rect.height()),
-                    );
+                    let hero_rect =
+                        Rect::from_min_size(body_rect.min, Vec2::new(hero_w, body_rect.height()));
                     let right_rect = Rect::from_min_size(
                         Pos2::new(hero_rect.right() + gap, body_rect.top()),
                         Vec2::new(body_rect.width() - hero_w - gap, body_rect.height()),
@@ -3857,10 +3887,7 @@ fn draw_reverb_chain_pill(
 
     let power_w = (22.0 * layout.scale).clamp(18.0, 24.0);
     let power_rect = Rect::from_min_size(rect.min, Vec2::new(power_w, rect.height()));
-    let body_rect = Rect::from_min_max(
-        Pos2::new(power_rect.right(), rect.top()),
-        rect.max,
-    );
+    let body_rect = Rect::from_min_max(Pos2::new(power_rect.right(), rect.top()), rect.max);
 
     let power_resp = ui.interact(
         power_rect,
@@ -3899,7 +3926,11 @@ fn draw_reverb_chain_pill(
     } else {
         PILL_BORDER.to_color32()
     };
-    let border_w = if model.reverb_bay_open { 1.5_f32 } else { 1.1_f32 };
+    let border_w = if model.reverb_bay_open {
+        1.5_f32
+    } else {
+        1.1_f32
+    };
 
     ui.painter().rect_filled(rect, Rounding::same(6.0), fill);
     ui.painter()
@@ -3946,7 +3977,10 @@ fn draw_reverb_chain_pill(
     ui.painter().galley(text_pos, galley, text_col);
     if !engaged && tail_glow <= 0.02 {
         ui.painter().line_segment(
-            [Pos2::new(strike_x0, strike_y), Pos2::new(strike_x1, strike_y)],
+            [
+                Pos2::new(strike_x0, strike_y),
+                Pos2::new(strike_x1, strike_y),
+            ],
             Stroke::new(1.1_f32, SILKSCREEN_MUTED.to_color32()),
         );
     }
@@ -3982,6 +4016,7 @@ fn draw_reverb_chain_pill(
         model.reverb_bay_open = next_open;
         if next_open {
             model.gate_bay_open = false;
+            model.delay_bay_open = false;
             if model.params.tuner.active {
                 model.set_tuner_active(false, sink);
             }
@@ -4126,7 +4161,10 @@ fn draw_reverb_bay_header(
     let meter_w = 56.0;
     let meter_h = 6.0;
     let meter_rect = Rect::from_min_size(
-        Pos2::new(reset_rect.left() - meter_w - 12.0, rect.center().y - meter_h * 0.5),
+        Pos2::new(
+            reset_rect.left() - meter_w - 12.0,
+            rect.center().y - meter_h * 0.5,
+        ),
         Vec2::new(meter_w, meter_h),
     );
     ui.painter()
@@ -4365,11 +4403,8 @@ fn draw_reverb_character_bar(
         Id::new("reverb_mode_select"),
         Sense::click().union(Sense::focusable_noninteractive()),
     );
-    ui.painter().rect_filled(
-        mode_rect,
-        Rounding::same(4.0),
-        HEADER_CHARCOAL.to_color32(),
-    );
+    ui.painter()
+        .rect_filled(mode_rect, Rounding::same(4.0), HEADER_CHARCOAL.to_color32());
     ui.painter().rect_stroke(
         mode_rect,
         Rounding::same(4.0),
@@ -4594,6 +4629,1053 @@ fn draw_reverb_character_bar(
     {
         model.toggle_reverb_trails(sink);
     }
+}
+
+// ==================== STEREO DELAY COMP 3 BAY & PILL (TICKET-029) ====================
+
+/// Zero-scroll Comp 3 Stereo Delay overlay bay (`AidaDelayBay`, `TICKET-029` / `PRD-DELAY §6`).
+///
+/// Anchored inside `amp_head_unit.sub_rect(0.025, 0.035, 0.950, 0.930)` matching `AidaReverbBay`:
+/// - **Header Bar**: `ON/BYP` power button, `"DELAY"` title, 5-way segmented mode selector
+///   (`DIGITAL | TAPE | BBD | PING-PONG | DUAL`), `SYNC`, `TAP` (live BPM + `HOST`/`INT`),
+///   `TRAILS`, `RESET`, `CLOSE`.
+/// - **Hero Main Row**: 4 large boutique knobs (`TIME / DIV` context-switching on `SYNC`,
+///   `FEEDBACK` with `> 100%` self-oscillation warning arc, `MIX`, `DUCK`).
+/// - **Tone & Character Strip**: 6 compact knobs (`LO CUT`, `HI CUT`, `MOD RATE`, `MOD DEPTH`,
+///   `DRIVE`, `WIDTH`) plus `RATIO` (`0.25x–2.00x`) when `mode == DelayMode::Dual`.
+pub struct AidaDelayBay<'a> {
+    pub layout: &'a StageLayout,
+}
+
+impl<'a> AidaDelayBay<'a> {
+    pub const fn new(layout: &'a StageLayout) -> Self {
+        Self { layout }
+    }
+
+    pub fn show(self, ctx: &egui::Context, model: &mut UiModel, sink: &mut dyn ParamEditSink) {
+        if !model.delay_bay_open {
+            return;
+        }
+
+        // Dimmed backdrop covering amp head & bottom bar (keeps top bar + signal chain clickable).
+        let backdrop_top = self.layout.amp_head_unit.y;
+        let backdrop_rect = Rect::from_min_max(
+            Pos2::new(self.layout.stage.x, backdrop_top),
+            Pos2::new(
+                self.layout.stage.x + self.layout.stage.w,
+                self.layout.stage.y + self.layout.stage.h,
+            ),
+        );
+        egui::Area::new(Id::new("delay_bay_backdrop"))
+            .order(egui::Order::Middle)
+            .fade_in(false)
+            .fixed_pos(backdrop_rect.min)
+            .show(ctx, |ui| {
+                let (rect, resp) = ui.allocate_exact_size(backdrop_rect.size(), Sense::click());
+                ui.painter().rect_filled(
+                    rect,
+                    Rounding::ZERO,
+                    Color32::from_rgba_unmultiplied(8, 8, 7, 186),
+                );
+                if resp.clicked() {
+                    model.delay_bay_open = false;
+                }
+            });
+
+        let bay_rect = self
+            .layout
+            .amp_head_unit
+            .sub_rect(0.025, 0.035, 0.950, 0.930)
+            .to_egui();
+        let active_accent = if model.params.delay.bypass {
+            SILKSCREEN_MUTED.to_color32()
+        } else {
+            DELAY_LED_ON.to_color32()
+        };
+
+        egui::Area::new(Id::new("delay_bay_panel"))
+            .order(egui::Order::Middle)
+            .fade_in(false)
+            .fixed_pos(bay_rect.min)
+            .show(ctx, |ui| {
+                let scale = self.layout.scale;
+                let pad = (12.0 * scale).clamp(8.0, 14.0);
+                let frame = egui::Frame::none()
+                    .fill(HEADER_CHARCOAL.to_color32())
+                    .stroke(Stroke::new(1.2_f32, BAR_BORDER.to_color32()))
+                    .rounding(Rounding::same(8.0))
+                    .inner_margin(egui::Margin::ZERO);
+
+                frame.show(ui, |ui| {
+                    let (panel_rect, _) = ui.allocate_exact_size(bay_rect.size(), Sense::hover());
+
+                    // Top subtle Acid-Lime accent hairline
+                    ui.painter().line_segment(
+                        [
+                            Pos2::new(panel_rect.left() + 8.0, panel_rect.top() + 1.5),
+                            Pos2::new(panel_rect.right() - 8.0, panel_rect.top() + 1.5),
+                        ],
+                        Stroke::new(2.0_f32, active_accent),
+                    );
+
+                    let inner = panel_rect.shrink(pad);
+                    let gap = (8.0 * scale).clamp(6.0, 10.0);
+                    let header_h = (32.0 * scale).clamp(26.0, 34.0);
+                    let body_h = (inner.height() - header_h - gap).max(160.0);
+                    let hero_h = (body_h * 0.56).floor();
+                    let tone_h = (body_h - hero_h - gap).max(96.0);
+
+                    let header_rect =
+                        Rect::from_min_size(inner.min, Vec2::new(inner.width(), header_h));
+                    let hero_rect = Rect::from_min_size(
+                        Pos2::new(inner.left(), header_rect.bottom() + gap),
+                        Vec2::new(inner.width(), hero_h),
+                    );
+                    let tone_rect = Rect::from_min_size(
+                        Pos2::new(inner.left(), hero_rect.bottom() + gap),
+                        Vec2::new(inner.width(), tone_h),
+                    );
+
+                    // --- 1. Header Bar ---
+                    draw_delay_bay_header(ui, self.layout, header_rect, active_accent, model, sink);
+
+                    // --- 2. Hero Main Row (4 oversized knobs) ---
+                    ui.painter().rect_filled(
+                        hero_rect,
+                        Rounding::same(6.0),
+                        SLOT_RECESS.to_color32(),
+                    );
+                    ui.painter().rect_stroke(
+                        hero_rect,
+                        Rounding::same(6.0),
+                        Stroke::new(1.0_f32, BAR_BORDER.to_color32()),
+                    );
+                    let hero_title = if model.params.delay.sync {
+                        "MAIN  ·  TEMPO SYNC"
+                    } else {
+                        "MAIN  ·  FREE TIME"
+                    };
+                    ui.painter().text(
+                        Pos2::new(hero_rect.left() + 12.0, hero_rect.top() + 13.0),
+                        Align2::LEFT_CENTER,
+                        hero_title,
+                        font_condensed(self.layout.ui_font_px(0.0088)),
+                        SILKSCREEN_MUTED.to_color32(),
+                    );
+
+                    let hero_knobs_rect = Rect::from_min_max(
+                        Pos2::new(hero_rect.left() + 8.0, hero_rect.top() + 24.0),
+                        Pos2::new(hero_rect.right() - 8.0, hero_rect.bottom() - 8.0),
+                    );
+                    let hero_col_w = hero_knobs_rect.width() / (DELAY_HERO_KNOBS.len() as f32);
+                    let max_hero_d = (hero_knobs_rect.height() - 40.0).max(40.0);
+                    let hero_dial_d = (86.0 * scale).clamp(52.0, 92.0).min(max_hero_d);
+
+                    for (idx, base_spec) in DELAY_HERO_KNOBS.iter().enumerate() {
+                        let slot = Rect::from_min_size(
+                            Pos2::new(
+                                hero_knobs_rect.left() + (idx as f32) * hero_col_w,
+                                hero_knobs_rect.top(),
+                            ),
+                            Vec2::new(hero_col_w, hero_knobs_rect.height()),
+                        );
+                        let spec = if idx == 0 && model.params.delay.sync {
+                            DelayKnobSpec {
+                                param: DelayParamId::Subdiv,
+                                label: "DIVISION",
+                            }
+                        } else {
+                            *base_spec
+                        };
+                        draw_delay_knob(
+                            ui,
+                            self.layout,
+                            slot,
+                            hero_dial_d,
+                            &spec,
+                            active_accent,
+                            true,
+                            model,
+                            sink,
+                        );
+                    }
+
+                    // --- 3. Tone & Character Strip (6 or 7 compact knobs) ---
+                    draw_delay_tone_strip(ui, self.layout, tone_rect, active_accent, model, sink);
+                });
+            });
+    }
+}
+
+fn draw_delay_chain_pill(
+    ui: &mut Ui,
+    layout: &StageLayout,
+    rect: Rect,
+    global_on: bool,
+    model: &mut UiModel,
+    sink: &mut dyn ParamEditSink,
+) {
+    let engaged = global_on && !model.params.delay.bypass;
+    let tail_glow = delay_tail_glow_norm(model.delay_tail_level);
+
+    // Advance beat phase once per frame so the Acid-Lime LED and TAP dot stay tempo-locked.
+    if engaged || model.delay_bay_open {
+        let dt = ui.ctx().input(|i| {
+            if i.unstable_dt.is_finite() && i.unstable_dt > 0.0 {
+                i.unstable_dt
+            } else {
+                i.predicted_dt
+            }
+        });
+        model.delay_beat_phase =
+            advance_delay_beat_phase(model.delay_beat_phase, model.delay_effective_bpm, dt);
+        ui.ctx().request_repaint_after(Duration::from_millis(16));
+    }
+    let pulse = if engaged {
+        delay_led_pulse(model.delay_beat_phase)
+    } else {
+        0.0
+    };
+
+    let power_w = (22.0 * layout.scale).clamp(18.0, 24.0);
+    let power_rect = Rect::from_min_size(rect.min, Vec2::new(power_w, rect.height()));
+    let body_rect = Rect::from_min_max(Pos2::new(power_rect.right(), rect.top()), rect.max);
+
+    let power_resp = ui.interact(
+        power_rect,
+        Id::new("chain_delay_power"),
+        Sense::click().union(Sense::focusable_noninteractive()),
+    );
+    let body_resp = ui.interact(
+        body_rect,
+        Id::new("chain_delay_open"),
+        Sense::click().union(Sense::focusable_noninteractive()),
+    );
+
+    // Tail activity Acid-Lime glow halo (active during delay processing & TRAILS decay)
+    if tail_glow > 0.02 {
+        ui.painter().rect_stroke(
+            rect.expand(1.5),
+            Rounding::same(7.0),
+            Stroke::new(
+                1.4 + tail_glow * 1.4,
+                Color32::from_rgba_unmultiplied(0x9E, 0xF9, 0x02, (tail_glow * 150.0) as u8),
+            ),
+        );
+    }
+
+    let fill = if engaged {
+        PILL_ACTIVE_OLIVE.to_color32()
+    } else {
+        PILL_SURFACE.to_color32()
+    };
+    let border = if model.delay_bay_open {
+        DELAY_PULSE_CORE.to_color32()
+    } else if engaged {
+        DELAY_LED_ON.to_color32()
+    } else if power_resp.hovered() || body_resp.hovered() {
+        SLOT_BORDER_HOVER.to_color32()
+    } else {
+        PILL_BORDER.to_color32()
+    };
+    let border_w = if model.delay_bay_open {
+        1.5_f32
+    } else {
+        1.1_f32
+    };
+
+    ui.painter().rect_filled(rect, Rounding::same(6.0), fill);
+    ui.painter()
+        .rect_stroke(rect, Rounding::same(6.0), Stroke::new(border_w, border));
+
+    if power_resp.has_focus() || body_resp.has_focus() {
+        ui.painter().rect_stroke(
+            rect.expand(2.0),
+            Rounding::same(7.0),
+            Stroke::new(1.5_f32, DELAY_PULSE_CORE.to_color32()),
+        );
+    }
+
+    // Tempo-pulsing Acid-Lime LED indicator inside left hit target
+    let led_center = Pos2::new(power_rect.center().x + 1.0, rect.center().y);
+    if engaged {
+        let halo_alpha = (35.0 + pulse * 145.0).clamp(0.0, 255.0) as u8;
+        let halo_r = 4.5 + pulse * 2.4;
+        ui.painter().circle_filled(
+            led_center,
+            halo_r,
+            Color32::from_rgba_unmultiplied(0x9E, 0xF9, 0x02, halo_alpha),
+        );
+        let led_col = lerp_color32(
+            DELAY_LED_ON.to_color32(),
+            DELAY_PULSE_CORE.to_color32(),
+            pulse,
+        );
+        ui.painter()
+            .circle_filled(led_center, 3.0 + pulse * 0.6, led_col);
+    } else {
+        ui.painter().circle_stroke(
+            led_center,
+            3.2,
+            Stroke::new(1.2_f32, SILKSCREEN_MUTED.to_color32()),
+        );
+    }
+
+    // Label in right hit target
+    let text_col = if engaged || model.delay_bay_open {
+        SILKSCREEN_IVORY.to_color32()
+    } else {
+        SILKSCREEN_MUTED.to_color32()
+    };
+    let font = font_ui(layout.ui_font_px(0.0074));
+    let galley = ui
+        .painter()
+        .layout_no_wrap("DELAY".to_owned(), font, text_col);
+    let text_pos = Pos2::new(
+        body_rect.center().x - galley.size().x * 0.5 - 2.0,
+        body_rect.center().y - galley.size().y * 0.5,
+    );
+    let strike_y = body_rect.center().y;
+    let strike_x0 = text_pos.x;
+    let strike_x1 = text_pos.x + galley.size().x;
+    ui.painter().galley(text_pos, galley, text_col);
+    if !engaged && tail_glow <= 0.02 {
+        ui.painter().line_segment(
+            [
+                Pos2::new(strike_x0, strike_y),
+                Pos2::new(strike_x1, strike_y),
+            ],
+            Stroke::new(1.1_f32, SILKSCREEN_MUTED.to_color32()),
+        );
+    }
+
+    // Bottom interior Acid-Lime trails activity bar
+    if tail_glow > 0.02 {
+        let bar_w = (rect.width() - 10.0) * tail_glow;
+        let bar_rect = Rect::from_min_size(
+            Pos2::new(rect.left() + 5.0, rect.bottom() - 2.5),
+            Vec2::new(bar_w, 2.0),
+        );
+        ui.painter().rect_filled(
+            bar_rect,
+            Rounding::same(1.0),
+            Color32::from_rgba_unmultiplied(0xCD, 0xFF, 0x05, (tail_glow * 220.0) as u8),
+        );
+    }
+
+    let power_resp = power_resp.on_hover_text("Toggle Stereo Delay bypass (ON / BYP)");
+    if power_resp.clicked()
+        || (power_resp.has_focus()
+            && ui.input(|i| i.key_pressed(Key::Space) || i.key_pressed(Key::Enter)))
+    {
+        model.toggle_delay_bypass(sink);
+    }
+
+    let body_resp = body_resp.on_hover_text("Open / close Comp 3 Stereo Delay FX Bay");
+    if body_resp.clicked()
+        || (body_resp.has_focus()
+            && ui.input(|i| i.key_pressed(Key::Space) || i.key_pressed(Key::Enter)))
+    {
+        let next_open = !model.delay_bay_open;
+        model.set_delay_bay_open(next_open, sink);
+    }
+}
+
+fn draw_delay_bay_header(
+    ui: &mut Ui,
+    layout: &StageLayout,
+    rect: Rect,
+    active_accent: Color32,
+    model: &mut UiModel,
+    sink: &mut dyn ParamEditSink,
+) {
+    let compact = rect.width() < 960.0;
+    let btn_gap = if compact { 4.0 } else { 6.0 };
+    let engaged = !model.params.delay.bypass;
+
+    // --- Left cluster: Power + Title ---
+    let pwr_w = if compact { 46.0 } else { 52.0 };
+    let pwr_rect = Rect::from_min_size(rect.min, Vec2::new(pwr_w, rect.height()));
+    let pwr_resp = ui.interact(
+        pwr_rect,
+        Id::new("delay_bay_power"),
+        Sense::click().union(Sense::focusable_noninteractive()),
+    );
+    ui.painter().rect_filled(
+        pwr_rect,
+        Rounding::same(5.0),
+        if engaged {
+            DELAY_ACTIVE_FILL.to_color32()
+        } else {
+            SLOT_RECESS.to_color32()
+        },
+    );
+    ui.painter().rect_stroke(
+        pwr_rect,
+        Rounding::same(5.0),
+        Stroke::new(
+            1.1_f32,
+            if engaged {
+                active_accent
+            } else {
+                SLOT_BORDER.to_color32()
+            },
+        ),
+    );
+    ui.painter().text(
+        pwr_rect.center(),
+        Align2::CENTER_CENTER,
+        if engaged { "ON" } else { "BYP" },
+        font_ui(11.0),
+        if engaged {
+            SILKSCREEN_IVORY.to_color32()
+        } else {
+            SILKSCREEN_MUTED.to_color32()
+        },
+    );
+    if pwr_resp.clicked() {
+        model.toggle_delay_bypass(sink);
+    }
+
+    let title_x = pwr_rect.right() + if compact { 8.0 } else { 10.0 };
+    let title_text = if compact {
+        "DELAY".to_owned()
+    } else {
+        format!("DELAY  ·  {}", model.params.delay.mode.label())
+    };
+    let title_galley = ui.painter().layout_no_wrap(
+        title_text,
+        font_condensed(layout.ui_font_px(0.0110)),
+        SILKSCREEN_IVORY.to_color32(),
+    );
+    let title_right = title_x + title_galley.size().x;
+    ui.painter().galley(
+        Pos2::new(title_x, rect.center().y - title_galley.size().y * 0.5),
+        title_galley,
+        SILKSCREEN_IVORY.to_color32(),
+    );
+
+    // --- Right cluster (laid out right-to-left): CLOSE, RESET, TRAILS, TAP, SYNC ---
+    let close_w = if compact { 48.0 } else { 56.0 };
+    let close_rect = Rect::from_min_size(
+        Pos2::new(rect.right() - close_w, rect.top()),
+        Vec2::new(close_w, rect.height()),
+    );
+    let close_resp = ui.interact(close_rect, Id::new("delay_bay_close"), Sense::click());
+    ui.painter()
+        .rect_filled(close_rect, Rounding::same(4.0), SLOT_RECESS.to_color32());
+    ui.painter().rect_stroke(
+        close_rect,
+        Rounding::same(4.0),
+        Stroke::new(
+            1.0_f32,
+            if close_resp.hovered() {
+                SLOT_BORDER_HOVER.to_color32()
+            } else {
+                SLOT_BORDER.to_color32()
+            },
+        ),
+    );
+    ui.painter().text(
+        close_rect.center(),
+        Align2::CENTER_CENTER,
+        "CLOSE",
+        font_ui(11.0),
+        SILKSCREEN_IVORY.to_color32(),
+    );
+    if close_resp.clicked() {
+        model.delay_bay_open = false;
+    }
+
+    let reset_w = if compact { 48.0 } else { 56.0 };
+    let reset_rect = Rect::from_min_size(
+        Pos2::new(close_rect.left() - btn_gap - reset_w, rect.top()),
+        Vec2::new(reset_w, rect.height()),
+    );
+    let reset_resp = ui.interact(reset_rect, Id::new("delay_bay_reset"), Sense::click());
+    ui.painter()
+        .rect_filled(reset_rect, Rounding::same(4.0), SLOT_RECESS.to_color32());
+    ui.painter().rect_stroke(
+        reset_rect,
+        Rounding::same(4.0),
+        Stroke::new(
+            1.0_f32,
+            if reset_resp.hovered() {
+                SLOT_BORDER_HOVER.to_color32()
+            } else {
+                SLOT_BORDER.to_color32()
+            },
+        ),
+    );
+    ui.painter().text(
+        reset_rect.center(),
+        Align2::CENTER_CENTER,
+        "RESET",
+        font_ui(11.0),
+        SILKSCREEN_MUTED.to_color32(),
+    );
+    if reset_resp
+        .on_hover_text("Reset Delay parameters to defaults (preserves bypass)")
+        .clicked()
+    {
+        model.reset_all_delay_params(sink);
+    }
+
+    // TRAILS toggle
+    let trails_on = model.params.delay.trails;
+    let trails_w = if compact { 52.0 } else { 60.0 };
+    let trails_rect = Rect::from_min_size(
+        Pos2::new(reset_rect.left() - btn_gap - trails_w, rect.top()),
+        Vec2::new(trails_w, rect.height()),
+    );
+    let trails_resp = ui.interact(
+        trails_rect,
+        Id::new("delay_trails_toggle"),
+        Sense::click().union(Sense::focusable_noninteractive()),
+    );
+    ui.painter().rect_filled(
+        trails_rect,
+        Rounding::same(4.0),
+        if trails_on {
+            DELAY_ACTIVE_FILL.to_color32()
+        } else {
+            SLOT_RECESS.to_color32()
+        },
+    );
+    ui.painter().rect_stroke(
+        trails_rect,
+        Rounding::same(4.0),
+        Stroke::new(
+            1.0_f32,
+            if trails_on {
+                DELAY_LED_ON.to_color32()
+            } else if trails_resp.hovered() {
+                SLOT_BORDER_HOVER.to_color32()
+            } else {
+                SLOT_BORDER.to_color32()
+            },
+        ),
+    );
+    ui.painter().text(
+        trails_rect.center(),
+        Align2::CENTER_CENTER,
+        "TRAILS",
+        font_ui(11.0),
+        if trails_on {
+            SILKSCREEN_IVORY.to_color32()
+        } else {
+            SILKSCREEN_MUTED.to_color32()
+        },
+    );
+    if trails_resp
+        .on_hover_text("Allow natural echo tail decay when bypassed")
+        .clicked()
+    {
+        model.toggle_delay_trails(sink);
+    }
+
+    // TAP tempo button with pulsing dot + live BPM + HOST/INT badge
+    let tap_w = if compact { 126.0 } else { 148.0 };
+    let tap_rect = Rect::from_min_size(
+        Pos2::new(trails_rect.left() - btn_gap - tap_w, rect.top()),
+        Vec2::new(tap_w, rect.height()),
+    );
+    let tap_resp = ui.interact(
+        tap_rect,
+        Id::new("delay_tap_button"),
+        Sense::click().union(Sense::focusable_noninteractive()),
+    );
+    let host_active = model.delay_host_tempo_active;
+    ui.painter().rect_filled(
+        tap_rect,
+        Rounding::same(4.0),
+        if host_active {
+            DELAY_HOST_SYNC_FILL.to_color32()
+        } else {
+            SLOT_RECESS.to_color32()
+        },
+    );
+    ui.painter().rect_stroke(
+        tap_rect,
+        Rounding::same(4.0),
+        Stroke::new(
+            1.0_f32,
+            if tap_resp.is_pointer_button_down_on() {
+                DELAY_PULSE_CORE.to_color32()
+            } else if host_active {
+                DELAY_HOST_SYNC_ACCENT.to_color32()
+            } else if tap_resp.hovered() {
+                SLOT_BORDER_HOVER.to_color32()
+            } else {
+                SLOT_BORDER.to_color32()
+            },
+        ),
+    );
+    let pulse = delay_led_pulse(model.delay_beat_phase);
+    let dot_pos = Pos2::new(tap_rect.left() + 9.0, tap_rect.center().y);
+    let dot_col = if host_active {
+        DELAY_HOST_SYNC_ACCENT.to_color32()
+    } else {
+        lerp_color32(
+            DELAY_LED_ON.to_color32(),
+            DELAY_PULSE_CORE.to_color32(),
+            pulse,
+        )
+    };
+    ui.painter().circle_filled(
+        dot_pos,
+        2.8 + pulse * 0.9,
+        if engaged || model.delay_bay_open {
+            dot_col
+        } else {
+            SILKSCREEN_MUTED.to_color32()
+        },
+    );
+    let bpm_str = format_delay_bpm(model.delay_effective_bpm);
+    let src_tag = if host_active { "HOST" } else { "INT" };
+    ui.painter().text(
+        Pos2::new(tap_rect.left() + 18.0, tap_rect.center().y),
+        Align2::LEFT_CENTER,
+        bpm_str,
+        font_mono(11.0),
+        SILKSCREEN_IVORY.to_color32(),
+    );
+    ui.painter().text(
+        Pos2::new(tap_rect.right() - 7.0, tap_rect.center().y),
+        Align2::RIGHT_CENTER,
+        src_tag,
+        font_ui(11.0),
+        if host_active {
+            DELAY_HOST_SYNC_ACCENT.to_color32()
+        } else {
+            SILKSCREEN_MUTED.to_color32()
+        },
+    );
+    if tap_resp
+        .on_hover_text("Tap Tempo (click rhythmically; resets after 2.5 s pause)")
+        .clicked()
+    {
+        let now_sec = ui.input(|i| i.time);
+        model.register_tap_tempo(now_sec, sink);
+    }
+
+    // SYNC toggle
+    let sync_on = model.params.delay.sync;
+    let sync_w = if compact { 44.0 } else { 50.0 };
+    let sync_rect = Rect::from_min_size(
+        Pos2::new(tap_rect.left() - btn_gap - sync_w, rect.top()),
+        Vec2::new(sync_w, rect.height()),
+    );
+    let sync_resp = ui.interact(
+        sync_rect,
+        Id::new("delay_sync_toggle"),
+        Sense::click().union(Sense::focusable_noninteractive()),
+    );
+    ui.painter().rect_filled(
+        sync_rect,
+        Rounding::same(4.0),
+        if sync_on {
+            DELAY_ACTIVE_FILL.to_color32()
+        } else {
+            SLOT_RECESS.to_color32()
+        },
+    );
+    ui.painter().rect_stroke(
+        sync_rect,
+        Rounding::same(4.0),
+        Stroke::new(
+            1.0_f32,
+            if sync_on {
+                DELAY_LED_ON.to_color32()
+            } else if sync_resp.hovered() {
+                SLOT_BORDER_HOVER.to_color32()
+            } else {
+                SLOT_BORDER.to_color32()
+            },
+        ),
+    );
+    ui.painter().text(
+        sync_rect.center(),
+        Align2::CENTER_CENTER,
+        "SYNC",
+        font_ui(11.0),
+        if sync_on {
+            SILKSCREEN_IVORY.to_color32()
+        } else {
+            SILKSCREEN_MUTED.to_color32()
+        },
+    );
+    if sync_resp
+        .on_hover_text("Toggle tempo sync (switches TIME between free ms and note division)")
+        .clicked()
+    {
+        model.toggle_delay_sync(sink);
+    }
+
+    // --- Center 5-way Segmented Mode Selector ---
+    let mode_left = title_right + if compact { 10.0 } else { 14.0 };
+    let mode_right = sync_rect.left() - if compact { 10.0 } else { 14.0 };
+    let avail_w = (mode_right - mode_left).max(160.0);
+    let seg_gap = 2.0_f32;
+    let weights: [f32; DelayMode::COUNT] = [1.15, 0.85, 0.72, 1.48, 0.82];
+    let weight_sum: f32 = weights.iter().sum();
+    let usable_w = (avail_w - seg_gap * ((DelayMode::COUNT - 1) as f32)).max(120.0);
+    let cur_mode = model.params.delay.mode;
+
+    let mut x = mode_left;
+    for (idx, &mode) in DelayMode::ALL.iter().enumerate() {
+        let w = (usable_w * (weights[idx] / weight_sum)).floor();
+        let seg_rect = Rect::from_min_size(Pos2::new(x, rect.top()), Vec2::new(w, rect.height()));
+        let selected = mode == cur_mode;
+        let seg_resp = ui.interact(
+            seg_rect,
+            Id::new(("delay_mode", mode.as_index())),
+            Sense::click().union(Sense::focusable_noninteractive()),
+        );
+        ui.painter().rect_filled(
+            seg_rect,
+            Rounding::same(4.0),
+            if selected {
+                DELAY_ACTIVE_FILL.to_color32()
+            } else {
+                SLOT_RECESS.to_color32()
+            },
+        );
+        ui.painter().rect_stroke(
+            seg_rect,
+            Rounding::same(4.0),
+            Stroke::new(
+                if selected { 1.2_f32 } else { 1.0_f32 },
+                if selected {
+                    active_accent
+                } else if seg_resp.hovered() {
+                    SLOT_BORDER_HOVER.to_color32()
+                } else {
+                    SLOT_BORDER.to_color32()
+                },
+            ),
+        );
+        ui.painter().text(
+            seg_rect.center(),
+            Align2::CENTER_CENTER,
+            mode.label(),
+            font_ui(11.0),
+            if selected {
+                SILKSCREEN_IVORY.to_color32()
+            } else {
+                SILKSCREEN_MUTED.to_color32()
+            },
+        );
+        if seg_resp.clicked() {
+            model.set_delay_mode(mode, sink);
+        }
+        x += w + seg_gap;
+    }
+}
+
+fn draw_delay_tone_strip(
+    ui: &mut Ui,
+    layout: &StageLayout,
+    tone_rect: Rect,
+    active_accent: Color32,
+    model: &mut UiModel,
+    sink: &mut dyn ParamEditSink,
+) {
+    ui.painter()
+        .rect_filled(tone_rect, Rounding::same(6.0), SLOT_RECESS.to_color32());
+    ui.painter().rect_stroke(
+        tone_rect,
+        Rounding::same(6.0),
+        Stroke::new(1.0_f32, BAR_BORDER.to_color32()),
+    );
+
+    let is_dual = model.params.delay.mode == DelayMode::Dual;
+    let header_text = if is_dual {
+        "TONE & CHARACTER  ·  DUAL RATIO"
+    } else {
+        "TONE & CHARACTER"
+    };
+    ui.painter().text(
+        Pos2::new(tone_rect.left() + 12.0, tone_rect.top() + 12.0),
+        Align2::LEFT_CENTER,
+        header_text,
+        font_condensed(layout.ui_font_px(0.0086)),
+        SILKSCREEN_BRASS.to_color32(),
+    );
+
+    let knobs_rect = Rect::from_min_max(
+        Pos2::new(tone_rect.left() + 8.0, tone_rect.top() + 20.0),
+        Pos2::new(tone_rect.right() - 8.0, tone_rect.bottom() - 6.0),
+    );
+    let col_count = if is_dual {
+        DELAY_TONE_KNOBS.len() + 1
+    } else {
+        DELAY_TONE_KNOBS.len()
+    };
+    let col_w = knobs_rect.width() / (col_count as f32);
+    let max_d = (knobs_rect.height() - 36.0).max(28.0);
+    let dial_d = (50.0 * layout.scale).clamp(34.0, 54.0).min(max_d);
+
+    for (idx, spec) in DELAY_TONE_KNOBS.iter().enumerate() {
+        let slot = Rect::from_min_size(
+            Pos2::new(knobs_rect.left() + (idx as f32) * col_w, knobs_rect.top()),
+            Vec2::new(col_w, knobs_rect.height()),
+        );
+        draw_delay_knob(
+            ui,
+            layout,
+            slot,
+            dial_d,
+            spec,
+            active_accent,
+            false,
+            model,
+            sink,
+        );
+    }
+
+    if is_dual {
+        let slot = Rect::from_min_size(
+            Pos2::new(
+                knobs_rect.left() + (DELAY_TONE_KNOBS.len() as f32) * col_w,
+                knobs_rect.top(),
+            ),
+            Vec2::new(col_w, knobs_rect.height()),
+        );
+        draw_delay_knob(
+            ui,
+            layout,
+            slot,
+            dial_d,
+            &DELAY_RATIO_KNOB,
+            active_accent,
+            false,
+            model,
+            sink,
+        );
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_delay_knob(
+    ui: &mut Ui,
+    layout: &StageLayout,
+    slot_rect: Rect,
+    dial_diameter: f32,
+    spec: &DelayKnobSpec,
+    accent: Color32,
+    is_hero: bool,
+    model: &mut UiModel,
+    sink: &mut dyn ParamEditSink,
+) {
+    let param = spec.param;
+    let id = param as u32;
+    let label_px = if is_hero {
+        layout.ui_font_px(0.0088)
+    } else {
+        layout.ui_font_px(0.0076)
+    };
+    let val_px = if is_hero {
+        layout.ui_font_px(0.0092)
+    } else {
+        layout.ui_font_px(0.0078)
+    };
+
+    let center = Pos2::new(slot_rect.center().x, slot_rect.center().y);
+    let r = dial_diameter * 0.5;
+    let dial_rect = Rect::from_center_size(center, Vec2::splat(dial_diameter));
+
+    let resp = ui.interact(
+        slot_rect,
+        Id::new(("delay_knob", id)),
+        Sense::click_and_drag().union(Sense::focusable_noninteractive()),
+    );
+
+    let shift_fine = ui.input(|i| i.modifiers.shift);
+    if resp.drag_started() {
+        sink.begin_extended_edit(id);
+    }
+    if resp.dragged() {
+        let dy_up = -resp.drag_delta().y;
+        if dy_up.abs() > 0.0 {
+            let cur_norm = model.delay_normalized_value(param);
+            let next_norm = apply_knob_drag_delta(cur_norm, dy_up, shift_fine);
+            model.set_delay_normalized(param, next_norm, sink);
+        }
+    }
+    if resp.drag_stopped() {
+        sink.end_extended_edit(id);
+    }
+    if resp.double_clicked() {
+        model.reset_delay_param(param, sink);
+    }
+    if resp.hovered() {
+        let scroll_y = ui.input(|i| i.smooth_scroll_delta.y);
+        if scroll_y.abs() > 0.0 {
+            let cur_norm = model.delay_normalized_value(param);
+            let next_norm = apply_scroll_delta(cur_norm, scroll_y, shift_fine);
+            sink.begin_extended_edit(id);
+            model.set_delay_normalized(param, next_norm, sink);
+            sink.end_extended_edit(id);
+        }
+    }
+    if resp.has_focus() {
+        handle_extended_keyboard_keys(ui, id, shift_fine, model, sink);
+    }
+
+    let plain = model
+        .params
+        .get_extended_param(id)
+        .unwrap_or_else(|| param.descriptor().default);
+    let self_osc_warn = param == DelayParamId::Feedback && plain > 100.0;
+    let knob_accent = if self_osc_warn && !model.params.delay.bypass {
+        DELAY_SELF_OSC_WARN.to_color32()
+    } else {
+        accent
+    };
+
+    let norm = model.delay_normalized_value(param);
+    let painter = ui.painter();
+
+    // Label above knob
+    let label_y = (dial_rect.top() - label_px * 0.65).max(slot_rect.top() + label_px * 0.55);
+    painter.text(
+        Pos2::new(center.x, label_y),
+        Align2::CENTER_CENTER,
+        spec.label,
+        font_ui(label_px),
+        if is_hero {
+            SILKSCREEN_IVORY.to_color32()
+        } else {
+            SILKSCREEN_MUTED.to_color32()
+        },
+    );
+
+    // Outer 270° track arc
+    let start_rad = (-135.0 - 90.0_f32).to_radians();
+    let sweep_rad = 270.0_f32.to_radians();
+    let arc_r = r + if is_hero { 3.5 } else { 2.5 };
+    let arc_stroke_w = if is_hero { 3.0_f32 } else { 2.2_f32 };
+
+    paint_arc(
+        painter,
+        center,
+        arc_r,
+        start_rad,
+        start_rad + sweep_rad,
+        24,
+        Stroke::new(arc_stroke_w, BAR_BORDER.to_color32()),
+    );
+    if norm > 0.005 {
+        paint_arc(
+            painter,
+            center,
+            arc_r,
+            start_rad,
+            start_rad + sweep_rad * norm,
+            24,
+            Stroke::new(arc_stroke_w, knob_accent),
+        );
+    }
+
+    // Subtle 100% self-oscillation boundary tick on FEEDBACK arc
+    if param == DelayParamId::Feedback {
+        let mark_angle = start_rad + sweep_rad * (100.0 / 110.0);
+        let t0 = Pos2::new(
+            center.x + mark_angle.cos() * (arc_r - 3.5),
+            center.y + mark_angle.sin() * (arc_r - 3.5),
+        );
+        let t1 = Pos2::new(
+            center.x + mark_angle.cos() * (arc_r + 3.5),
+            center.y + mark_angle.sin() * (arc_r + 3.5),
+        );
+        painter.line_segment(
+            [t0, t1],
+            Stroke::new(1.2_f32, DELAY_SELF_OSC_WARN.to_color32()),
+        );
+    }
+
+    // Machined dark dial body
+    painter.circle_filled(center, r - 1.5, PILL_SURFACE.to_color32());
+    painter.circle_stroke(
+        center,
+        r - 1.5,
+        Stroke::new(
+            1.1_f32,
+            if resp.hovered() || resp.dragged() || self_osc_warn {
+                knob_accent
+            } else {
+                SLOT_BORDER.to_color32()
+            },
+        ),
+    );
+    if resp.has_focus() {
+        painter.circle_stroke(
+            center,
+            arc_r + 2.5,
+            Stroke::new(1.4_f32, DELAY_PULSE_CORE.to_color32()),
+        );
+    }
+
+    // Pointer indicator line
+    let ptr_angle = start_rad + sweep_rad * norm;
+    let p0 = Pos2::new(
+        center.x + ptr_angle.cos() * (r * 0.25),
+        center.y + ptr_angle.sin() * (r * 0.25),
+    );
+    let p1 = Pos2::new(
+        center.x + ptr_angle.cos() * (r * 0.78),
+        center.y + ptr_angle.sin() * (r * 0.78),
+    );
+    painter.line_segment(
+        [p0, p1],
+        Stroke::new(
+            if is_hero { 2.6_f32 } else { 2.0_f32 },
+            if resp.hovered() || resp.dragged() || self_osc_warn {
+                knob_accent
+            } else {
+                SILKSCREEN_IVORY.to_color32()
+            },
+        ),
+    );
+
+    // Value readout below knob (include live resolved ms for synced DIVISION)
+    let val_str = if param == DelayParamId::Subdiv {
+        let subdiv_label = format_delay_param_value(param, plain);
+        let resolved_ms = model
+            .params
+            .delay
+            .subdiv
+            .ms_for_bpm(model.delay_effective_bpm);
+        format!("{subdiv_label} · {resolved_ms:.0} ms")
+    } else {
+        format_delay_param_value(param, plain)
+    };
+    let val_y = (dial_rect.bottom() + val_px * 0.70).min(slot_rect.bottom() - val_px * 0.55);
+    painter.text(
+        Pos2::new(center.x, val_y),
+        Align2::CENTER_CENTER,
+        val_str,
+        font_mono(val_px),
+        if self_osc_warn && !model.params.delay.bypass {
+            DELAY_SELF_OSC_WARN.to_color32()
+        } else {
+            SILKSCREEN_BRASS.to_color32()
+        },
+    );
+
+    let tip = if self_osc_warn {
+        format!(
+            "{} — self-oscillation zone (> 100%, soft-limited). Drag to adjust, Shift for fine, double-click to reset",
+            param.descriptor().name
+        )
+    } else {
+        format!(
+            "{} — drag to adjust, Shift for fine, double-click to reset",
+            param.descriptor().name
+        )
+    };
+    let _ = resp.on_hover_text(tip);
 }
 
 fn paint_arc(
@@ -4862,22 +5944,25 @@ fn draw_stage_toggle_pill(
         );
     }
 
+    let compact = rect.width() < 96.0;
+    let led_r = if compact { 2.5 } else { 3.0 };
+    let led_gap = if compact { 4.0 } else { 6.0 };
     let FontId { size, family } = font_ui(layout.ui_font_px(0.0076));
     let galley = painter.layout_no_wrap(label.to_owned(), FontId::new(size, family), text_col);
-    let total_w = 6.0 + 6.0 + galley.size().x;
+    let total_w = (led_r * 2.0) + led_gap + galley.size().x;
     let start_x = rect.center().x - total_w * 0.5;
     let cy = rect.center().y;
 
     if active {
-        painter.circle_filled(Pos2::new(start_x + 3.0, cy), 3.0, led_col);
+        painter.circle_filled(Pos2::new(start_x + led_r, cy), led_r, led_col);
     } else {
         painter.circle_stroke(
-            Pos2::new(start_x + 3.0, cy),
-            3.0,
+            Pos2::new(start_x + led_r, cy),
+            led_r,
             Stroke::new(1.2_f32, led_col),
         );
     }
-    let text_pos = Pos2::new(start_x + 12.0, cy - galley.size().y * 0.5);
+    let text_pos = Pos2::new(start_x + led_r * 2.0 + led_gap, cy - galley.size().y * 0.5);
     let text_w = galley.size().x;
     painter.galley(text_pos, galley, text_col);
     if !active {

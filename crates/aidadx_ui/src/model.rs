@@ -8,14 +8,16 @@ use std::f32::consts::PI;
 use std::sync::Arc;
 
 use aidadx_core::pipeline::{
-    EngineOutputs, EqPosition, ExtendedParamDescriptor, GateMode, GateParamId, GatePosition,
-    GateState, MeterBallistics, MeterColor, MeterReading, MidType, ModelInputSize, ParamDescriptor,
-    ParamSnapshot, ParameterIndex, ReverbColor, ReverbMode, ReverbParamId, TunerAccidentals,
-    TunerDisplayMode, TunerParamId, TunerTelemetrySnapshot, GATE_BYPASS_ID, GATE_LOOKAHEAD_ID,
-    GATE_MODE_ID, GATE_PARAMETERS, GATE_POS_ID, REVERB_BYPASS_ID, REVERB_COLOR_ID,
-    REVERB_FREEZE_ID, REVERB_MODE_ID, REVERB_PARAMETERS, REVERB_TRAILS_ID, STATE_DEFAULT_FILE,
-    TUNER_ACCIDENTALS_ID, TUNER_ACTIVE_ID, TUNER_DISPLAY_ID, TUNER_MUTE_ID, TUNER_PARAMETERS,
-    TUNER_REF_A4_DEFAULT, TUNER_REF_A4_ID, TUNER_REF_A4_MAX, TUNER_REF_A4_MIN,
+    DelayMode, DelayParamId, DelaySubdiv, EngineOutputs, EqPosition, ExtendedParamDescriptor,
+    GateMode, GateParamId, GatePosition, GateState, MeterBallistics, MeterColor, MeterReading,
+    MidType, ModelInputSize, ParamDescriptor, ParamSnapshot, ParameterIndex, ReverbColor,
+    ReverbMode, ReverbParamId, TunerAccidentals, TunerDisplayMode, TunerParamId,
+    TunerTelemetrySnapshot, DELAY_BYPASS_ID, DELAY_MODE_ID, DELAY_PARAMETERS, DELAY_SUBDIV_ID,
+    DELAY_SYNC_ID, DELAY_TRAILS_ID, GATE_BYPASS_ID, GATE_LOOKAHEAD_ID, GATE_MODE_ID,
+    GATE_PARAMETERS, GATE_POS_ID, REVERB_BYPASS_ID, REVERB_COLOR_ID, REVERB_FREEZE_ID,
+    REVERB_MODE_ID, REVERB_PARAMETERS, REVERB_TRAILS_ID, STATE_DEFAULT_FILE, TUNER_ACCIDENTALS_ID,
+    TUNER_ACTIVE_ID, TUNER_DISPLAY_ID, TUNER_MUTE_ID, TUNER_PARAMETERS, TUNER_REF_A4_DEFAULT,
+    TUNER_REF_A4_ID, TUNER_REF_A4_MAX, TUNER_REF_A4_MIN,
 };
 
 /// Identifies which top-bar file-loader slot triggered a file dialog or preset step.
@@ -151,12 +153,14 @@ pub trait ParamEditSink {
     fn select_buffer_size(&mut self, _buffer_size: u32) {}
     /// Standalone only: re-enumerates host audio input/output devices.
     fn refresh_audio_devices(&mut self) {}
-    /// Begins an automation gesture for an extended parameter (`24..=34` Gate, `35..=39` Tuner, `56..=75` Reverb).
+    /// Begins an automation gesture for an extended parameter (`24..=34` Gate, `35..=39` Tuner, `40..=55` Delay, `56..=75` Reverb).
     fn begin_extended_edit(&mut self, _id: u32) {}
-    /// Sets an extended parameter (`24..=34` Gate, `35..=39` Tuner, `56..=75` Reverb) to `value` in plain units.
+    /// Sets an extended parameter (`24..=34` Gate, `35..=39` Tuner, `40..=55` Delay, `56..=75` Reverb) to `value` in plain units.
     fn set_extended_parameter(&mut self, _id: u32, _value: f32) {}
-    /// Ends an automation gesture for an extended parameter (`24..=34` Gate, `35..=39` Tuner, `56..=75` Reverb).
+    /// Ends an automation gesture for an extended parameter (`24..=34` Gate, `35..=39` Tuner, `40..=55` Delay, `56..=75` Reverb).
     fn end_extended_edit(&mut self, _id: u32) {}
+    /// Updates the internal/standalone BPM (e.g. from the Comp 3 `TAP` tempo button).
+    fn set_internal_bpm(&mut self, _bpm: f64) {}
 }
 
 /// No-op [`ParamEditSink`] useful for read-only rendering passes and headless layout snapshots.
@@ -417,6 +421,169 @@ pub const REVERB_MOD_EQ_KNOBS: [ReverbKnobSpec; 4] = [
     },
 ];
 
+/// Static layout & parameter binding for one rotary knob inside the Comp 3 `AidaDelayBay` (`TICKET-029`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DelayKnobSpec {
+    /// Core `aidadx_core::pipeline` Delay parameter ID.
+    pub param: DelayParamId,
+    /// Uppercase label displayed above the knob.
+    pub label: &'static str,
+}
+
+/// Hero row of 4 large boutique knobs inside `AidaDelayBay` (`TIME`, `FEEDBACK`, `MIX`, `DUCK`).
+///
+/// When `DELAY_SYNC` is enabled, slot 0 dynamically switches to [`DelayParamId::Subdiv`] (`"DIVISION"`).
+pub const DELAY_HERO_KNOBS: [DelayKnobSpec; 4] = [
+    DelayKnobSpec {
+        param: DelayParamId::TimeMs,
+        label: "TIME",
+    },
+    DelayKnobSpec {
+        param: DelayParamId::Feedback,
+        label: "FEEDBACK",
+    },
+    DelayKnobSpec {
+        param: DelayParamId::Mix,
+        label: "MIX",
+    },
+    DelayKnobSpec {
+        param: DelayParamId::Duck,
+        label: "DUCK",
+    },
+];
+
+/// Base tone & character strip knobs (6 columns) inside `AidaDelayBay`.
+pub const DELAY_TONE_KNOBS: [DelayKnobSpec; 6] = [
+    DelayKnobSpec {
+        param: DelayParamId::LoCut,
+        label: "LO CUT",
+    },
+    DelayKnobSpec {
+        param: DelayParamId::HiCut,
+        label: "HI CUT",
+    },
+    DelayKnobSpec {
+        param: DelayParamId::ModRate,
+        label: "MOD RATE",
+    },
+    DelayKnobSpec {
+        param: DelayParamId::ModDepth,
+        label: "MOD DEPTH",
+    },
+    DelayKnobSpec {
+        param: DelayParamId::Drive,
+        label: "DRIVE",
+    },
+    DelayKnobSpec {
+        param: DelayParamId::Width,
+        label: "WIDTH",
+    },
+];
+
+/// Additional 7th column knob shown in `AidaDelayBay` when `DELAY_MODE == DelayMode::Dual`.
+pub const DELAY_RATIO_KNOB: DelayKnobSpec = DelayKnobSpec {
+    param: DelayParamId::Ratio,
+    label: "RATIO",
+};
+
+/// Maximum number of recent tap timestamps retained by [`TapTempoTracker`].
+pub const TAP_TEMPO_MAX_TAPS: usize = 8;
+/// Idle pause threshold (seconds) after which [`TapTempoTracker`] resets its tap history.
+pub const TAP_TEMPO_RESET_SECS: f64 = 2.5;
+/// Minimum clamped tap-tempo BPM.
+pub const TAP_TEMPO_MIN_BPM: f64 = 40.0;
+/// Maximum clamped tap-tempo BPM.
+pub const TAP_TEMPO_MAX_BPM: f64 = 300.0;
+
+/// Zero-allocation tap-tempo tracker storing up to 8 recent tap timestamps in seconds.
+///
+/// Resets after any pause longer than [`TAP_TEMPO_RESET_SECS`] (`2.5 s`), averages the
+/// inter-tap intervals, and clamps the resulting tempo to `40.0..=300.0 BPM`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TapTempoTracker {
+    timestamps: [f64; TAP_TEMPO_MAX_TAPS],
+    len: usize,
+    last_bpm: Option<f64>,
+}
+
+impl Default for TapTempoTracker {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl TapTempoTracker {
+    /// Creates an empty [`TapTempoTracker`].
+    pub const fn new() -> Self {
+        Self {
+            timestamps: [0.0; TAP_TEMPO_MAX_TAPS],
+            len: 0,
+            last_bpm: None,
+        }
+    }
+
+    /// Clears recorded tap timestamps and last computed BPM.
+    pub fn reset(&mut self) {
+        self.timestamps = [0.0; TAP_TEMPO_MAX_TAPS];
+        self.len = 0;
+        self.last_bpm = None;
+    }
+
+    /// Records a tap at `now_sec` (monotonic seconds) and returns the averaged BPM once at least
+    /// two taps are present within [`TAP_TEMPO_RESET_SECS`].
+    pub fn tap(&mut self, now_sec: f64) -> Option<f64> {
+        if !now_sec.is_finite() {
+            return None;
+        }
+        if self.len > 0 {
+            let last = self.timestamps[self.len - 1];
+            if now_sec <= last || (now_sec - last) > TAP_TEMPO_RESET_SECS {
+                self.reset();
+            }
+        }
+        if self.len < TAP_TEMPO_MAX_TAPS {
+            self.timestamps[self.len] = now_sec;
+            self.len += 1;
+        } else {
+            self.timestamps.copy_within(1..TAP_TEMPO_MAX_TAPS, 0);
+            self.timestamps[TAP_TEMPO_MAX_TAPS - 1] = now_sec;
+        }
+        if self.len < 2 {
+            self.last_bpm = None;
+            return None;
+        }
+        let span = self.timestamps[self.len - 1] - self.timestamps[0];
+        let intervals = (self.len - 1) as f64;
+        let avg_dt = span / intervals;
+        if !avg_dt.is_finite() || avg_dt <= 0.0 {
+            self.last_bpm = None;
+            return None;
+        }
+        let bpm = (60.0 / avg_dt).clamp(TAP_TEMPO_MIN_BPM, TAP_TEMPO_MAX_BPM);
+        self.last_bpm = Some(bpm);
+        Some(bpm)
+    }
+
+    /// Number of taps currently stored (`0..=8`).
+    pub const fn tap_count(&self) -> usize {
+        self.len
+    }
+
+    /// Most recently computed tap BPM, if at least two valid taps were recorded.
+    pub const fn last_bpm(&self) -> Option<f64> {
+        self.last_bpm
+    }
+
+    /// Timestamp of the most recent tap in seconds, if any.
+    pub fn last_tap_sec(&self) -> Option<f64> {
+        if self.len == 0 {
+            None
+        } else {
+            Some(self.timestamps[self.len - 1])
+        }
+    }
+}
+
 /// Static layout & parameter binding for one rotary knob inside `AidaGateDrawer` (`TICKET-027`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct GateKnobSpec {
@@ -516,6 +683,18 @@ pub struct UiModel {
     pub gate_key_level_db: f32,
     /// Latest lock-free Noise Gate FSM telemetry state (`Closed`, `HoldRelease`, `Open`, `TICKET-027`).
     pub gate_state: GateState,
+    /// Whether the Comp 3 `AidaDelayBay` overlay is currently open (`TICKET-029`).
+    pub delay_bay_open: bool,
+    /// Current `[0.0..1.0)` tempo beat phase driving the pulsing Acid-Lime LED on the `DELAY` pill.
+    pub delay_beat_phase: f32,
+    /// Latest lock-free stereo delay tail energy level polled from [`EngineOutputs::delay_tail_level`] (`TICKET-029`).
+    pub delay_tail_level: f32,
+    /// Effective delay tempo in BPM (host BPM when active, otherwise internal/tapped BPM; default `120.0`).
+    pub delay_effective_bpm: f64,
+    /// Whether the active delay tempo is currently driven by a DAW host transport clock.
+    pub delay_host_tempo_active: bool,
+    /// Zero-allocation tap-tempo interval tracker (`40..=300 BPM`, resets after `2.5 s` pause).
+    pub tap_tempo: TapTempoTracker,
 }
 
 impl Default for UiModel {
@@ -564,6 +743,12 @@ impl UiModel {
             gate_gr_db: 0.0,
             gate_key_level_db: -120.0,
             gate_state: GateState::Closed,
+            delay_bay_open: false,
+            delay_beat_phase: 0.0,
+            delay_tail_level: 0.0,
+            delay_effective_bpm: 120.0,
+            delay_host_tempo_active: false,
+            tap_tempo: TapTempoTracker::new(),
         }
     }
 
@@ -638,12 +823,13 @@ impl UiModel {
     }
 
     /// Consumes the latest 60 fps peak amplitudes from [`EngineOutputs::take_meters`]
-    /// through [`MeterBallistics::update`], and polls lock-free Gate, Tuner, and Reverb telemetry.
+    /// through [`MeterBallistics::update`], and polls lock-free Gate, Tuner, Delay, and Reverb telemetry.
     pub fn poll_engine_outputs(&mut self) {
         let (lin_in, lin_out) = self.outputs.take_meters();
         self.in_meter = self.in_ballistics.update(lin_in);
         self.out_meter = self.out_ballistics.update(lin_out);
         self.tuner_telemetry = self.outputs.tuner().snapshot();
+        self.delay_tail_level = self.outputs.delay_tail_level();
         self.reverb_tail_level = self.outputs.reverb_tail_level();
         if self.params.gate.bypass {
             self.gate_gr_db = 0.0;
@@ -746,7 +932,7 @@ impl UiModel {
         self.commit_plain_edit(index, index.descriptor().default, sink);
     }
 
-    /// Resets all 21 core parameters and all 36 extended Gate/Tuner/Reverb parameters back to
+    /// Resets all 21 core parameters and all 52 extended Gate/Tuner/Delay/Reverb parameters back to
     /// their canonical defaults.
     pub fn reset_all_parameters(&mut self, sink: &mut dyn ParamEditSink) {
         self.params = ParamSnapshot::new();
@@ -768,6 +954,11 @@ impl UiModel {
             sink.set_extended_parameter(desc.id, desc.default);
             sink.end_extended_edit(desc.id);
         }
+        for desc in &DELAY_PARAMETERS {
+            sink.begin_extended_edit(desc.id);
+            sink.set_extended_parameter(desc.id, desc.default);
+            sink.end_extended_edit(desc.id);
+        }
         for desc in &REVERB_PARAMETERS {
             sink.begin_extended_edit(desc.id);
             sink.set_extended_parameter(desc.id, desc.default);
@@ -775,10 +966,10 @@ impl UiModel {
         }
     }
 
-    // ==================== EXTENDED PARAMETERS (GATE 24..=34, TUNER 35..=39, REVERB 56..=75) ====================
+    // ==================== EXTENDED PARAMETERS (GATE 24..=34, TUNER 35..=39, DELAY 40..=55, REVERB 56..=75) ====================
 
     /// Reads the normalized `[0.0..1.0]` position of an extended parameter (`24..=34`, `35..=39`,
-    /// or `56..=75`), honoring logarithmic skew (`ExtendedParamDescriptor::is_log`).
+    /// `40..=55`, or `56..=75`), honoring logarithmic skew (`ExtendedParamDescriptor::is_log`).
     pub fn extended_normalized_value(&self, id: u32) -> f32 {
         let Some(desc) = extended_param_descriptor(id) else {
             return 0.0;
@@ -841,8 +1032,9 @@ impl UiModel {
         self.commit_extended_plain_edit(id, desc.default, sink);
     }
 
-    /// Toggles a boolean extended parameter (`TUNER_ACTIVE`, `TUNER_MUTE`, `REVERB_BYPASS`,
-    /// `REVERB_FREEZE`, `REVERB_TRAILS`) and commits the edit to `sink`.
+    /// Toggles a boolean extended parameter (`TUNER_ACTIVE`, `TUNER_MUTE`, `DELAY_BYPASS`,
+    /// `DELAY_SYNC`, `DELAY_TRAILS`, `REVERB_BYPASS`, `REVERB_FREEZE`, `REVERB_TRAILS`) and
+    /// commits the edit to `sink`.
     pub fn toggle_extended_boolean(&mut self, id: u32, sink: &mut dyn ParamEditSink) {
         let Some(desc) = extended_param_descriptor(id) else {
             return;
@@ -855,7 +1047,7 @@ impl UiModel {
         self.commit_extended_plain_edit(id, next, sink);
     }
 
-    /// Formats the current value of an extended parameter (`35..=39`, `56..=75`).
+    /// Formats the current value of an extended parameter (`24..=34`, `35..=39`, `40..=55`, `56..=75`).
     pub fn format_extended_readout(&self, id: u32) -> String {
         let Some(desc) = extended_param_descriptor(id) else {
             return String::new();
@@ -874,6 +1066,7 @@ impl UiModel {
     pub fn set_tuner_active(&mut self, active: bool, sink: &mut dyn ParamEditSink) {
         if active {
             self.gate_bay_open = false;
+            self.delay_bay_open = false;
             self.reverb_bay_open = false;
             if let Some(audio) = &mut self.standalone_audio {
                 audio.settings_open = false;
@@ -951,6 +1144,7 @@ impl UiModel {
     pub fn set_gate_bay_open(&mut self, open: bool, sink: &mut dyn ParamEditSink) {
         self.gate_bay_open = open;
         if open {
+            self.delay_bay_open = false;
             self.reverb_bay_open = false;
             if self.params.tuner.active {
                 self.set_tuner_active(false, sink);
@@ -1053,6 +1247,103 @@ impl UiModel {
     /// Sets `REVERB_COLOR` (ID `58`).
     pub fn set_reverb_color(&mut self, color: ReverbColor, sink: &mut dyn ParamEditSink) {
         self.commit_extended_plain_edit(REVERB_COLOR_ID, color.value(), sink);
+    }
+
+    /// Reads the normalized `[0.0..1.0]` position of a Delay parameter (honoring log skew).
+    pub fn delay_normalized_value(&self, param: DelayParamId) -> f32 {
+        self.extended_normalized_value(param as u32)
+    }
+
+    /// Sets a Delay parameter from a normalized `[0.0..1.0]` drag value (no begin/end wrapper).
+    pub fn set_delay_normalized(
+        &mut self,
+        param: DelayParamId,
+        normalized: f32,
+        sink: &mut dyn ParamEditSink,
+    ) {
+        self.set_extended_normalized(param as u32, normalized, sink);
+    }
+
+    /// Commits a Delay parameter edit in plain units (`begin` / `set` / `end`).
+    pub fn commit_delay_plain(
+        &mut self,
+        param: DelayParamId,
+        plain: f32,
+        sink: &mut dyn ParamEditSink,
+    ) {
+        self.commit_extended_plain_edit(param as u32, plain, sink);
+    }
+
+    /// Resets a single Delay parameter to its default value.
+    pub fn reset_delay_param(&mut self, param: DelayParamId, sink: &mut dyn ParamEditSink) {
+        self.reset_extended_parameter(param as u32, sink);
+    }
+
+    /// Resets Delay sound-shaping parameters (`41..=55`) to defaults while preserving current
+    /// `DELAY_BYPASS` state.
+    pub fn reset_all_delay_params(&mut self, sink: &mut dyn ParamEditSink) {
+        for desc in &DELAY_PARAMETERS {
+            if desc.id != DELAY_BYPASS_ID {
+                self.commit_extended_plain_edit(desc.id, desc.default, sink);
+            }
+        }
+    }
+
+    /// Toggles `DELAY_BYPASS` (ID `40`).
+    pub fn toggle_delay_bypass(&mut self, sink: &mut dyn ParamEditSink) {
+        self.toggle_extended_boolean(DELAY_BYPASS_ID, sink);
+    }
+
+    /// Toggles `DELAY_SYNC` (ID `42`).
+    pub fn toggle_delay_sync(&mut self, sink: &mut dyn ParamEditSink) {
+        self.toggle_extended_boolean(DELAY_SYNC_ID, sink);
+    }
+
+    /// Toggles `DELAY_TRAILS` (ID `55`).
+    pub fn toggle_delay_trails(&mut self, sink: &mut dyn ParamEditSink) {
+        self.toggle_extended_boolean(DELAY_TRAILS_ID, sink);
+    }
+
+    /// Sets `DELAY_MODE` (ID `41`: `DIGITAL`, `TAPE`, `BBD`, `PING-PONG`, `DUAL`).
+    pub fn set_delay_mode(&mut self, mode: DelayMode, sink: &mut dyn ParamEditSink) {
+        self.commit_extended_plain_edit(DELAY_MODE_ID, mode.as_index() as f32, sink);
+    }
+
+    /// Sets `DELAY_SUBDIV` (ID `44`: `1/1`..`1/64 T`).
+    pub fn set_delay_subdiv(&mut self, subdiv: DelaySubdiv, sink: &mut dyn ParamEditSink) {
+        self.commit_extended_plain_edit(DELAY_SUBDIV_ID, subdiv.as_index() as f32, sink);
+    }
+
+    /// Opens or closes `AidaDelayBay`. Opening closes mutually exclusive overlays.
+    pub fn set_delay_bay_open(&mut self, open: bool, sink: &mut dyn ParamEditSink) {
+        self.delay_bay_open = open;
+        if open {
+            self.gate_bay_open = false;
+            self.reverb_bay_open = false;
+            if self.params.tuner.active {
+                self.set_tuner_active(false, sink);
+            }
+            if let Some(audio) = &mut self.standalone_audio {
+                audio.settings_open = false;
+            }
+        }
+    }
+
+    /// Records a tap-tempo click at `now_sec`. When a new averaged BPM is computed, updates
+    /// [`Self::delay_effective_bpm`] if no host clock is active, resets the LED pulse phase to
+    /// `0.0`, and forwards the BPM to [`ParamEditSink::set_internal_bpm`].
+    pub fn register_tap_tempo(
+        &mut self,
+        now_sec: f64,
+        sink: &mut dyn ParamEditSink,
+    ) -> Option<f64> {
+        let bpm = self.tap_tempo.tap(now_sec)?;
+        if !self.delay_host_tempo_active {
+            self.delay_effective_bpm = bpm;
+        }
+        self.delay_beat_phase = 0.0;
+        sink.set_internal_bpm(bpm);
+        Some(bpm)
     }
 
     /// Returns `true` when the bat switch for `param` should render in the UP position:
@@ -1193,14 +1484,17 @@ pub const TUNER_IN_TUNE_CENTS: f32 = 2.0;
 /// Step increment in Hz for the `A4` reference pitch stepper (`0.5 Hz`).
 pub const TUNER_REF_A4_STEP_HZ: f32 = 0.5;
 
-/// Looks up the static [`ExtendedParamDescriptor`] for a Gate (`24..=34`), Tuner (`35..=39`), or
-/// Reverb (`56..=75`) ID.
+/// Looks up the static [`ExtendedParamDescriptor`] for a Gate (`24..=34`), Tuner (`35..=39`),
+/// Delay (`40..=55`), or Reverb (`56..=75`) ID.
 pub fn extended_param_descriptor(id: u32) -> Option<&'static ExtendedParamDescriptor> {
     if let Some(g) = GateParamId::from_id(id) {
         return Some(g.descriptor());
     }
     if let Some(t) = TunerParamId::from_id(id) {
         return Some(t.descriptor());
+    }
+    if let Some(d) = DelayParamId::from_id(id) {
+        return Some(d.descriptor());
     }
     if let Some(r) = ReverbParamId::from_id(id) {
         return Some(r.descriptor());
@@ -1383,11 +1677,69 @@ pub const fn gate_state_badge_label(state: GateState, bypassed: bool) -> &'stati
     }
 }
 
-/// Formats any extended parameter (`24..=34` Gate, `35..=39` Tuner, `56..=75` Reverb) in
-/// canonical Comp 3 units.
+/// Converts a plain float value into a [`DelayMode`] by rounding and clamping to `0..=4`.
+pub fn delay_mode_from_value(val: f32) -> DelayMode {
+    let v = if val.is_finite() { val } else { 1.0 };
+    let idx = v.round().clamp(0.0, (DelayMode::COUNT - 1) as f32) as u32;
+    DelayMode::from_index(idx)
+}
+
+/// Converts a plain float value into a [`DelaySubdiv`] by rounding and clamping to `0..=17`.
+pub fn delay_subdiv_from_value(val: f32) -> DelaySubdiv {
+    let v = if val.is_finite() { val } else { 7.0 };
+    let idx = v.round().clamp(0.0, (DelaySubdiv::COUNT - 1) as f32) as u32;
+    DelaySubdiv::from_index(idx)
+}
+
+/// Formats a Stereo Delay parameter value (`40..=55`) in canonical Comp 3 units
+/// (`"TAPE"`, `"1/8 D"`, `"375 ms"`, `"0.75x"`, `"35%"`, `"120 Hz"`, `"6.5 kHz"`, `"0.80 Hz"`, `"ON"`/`"OFF"`).
+pub fn format_delay_param_value(param: DelayParamId, val: f32) -> String {
+    let desc = param.descriptor();
+    let v = if val.is_finite() {
+        val.clamp(desc.min, desc.max)
+    } else {
+        desc.default
+    };
+    let v = if v == 0.0 { 0.0 } else { v };
+    match param {
+        DelayParamId::Bypass | DelayParamId::Sync | DelayParamId::Trails => {
+            if v > 0.5 { "ON" } else { "OFF" }.to_owned()
+        }
+        DelayParamId::Mode => delay_mode_from_value(v).label().to_owned(),
+        DelayParamId::Subdiv => delay_subdiv_from_value(v).label().to_owned(),
+        DelayParamId::TimeMs => {
+            if v < 10.0 {
+                format!("{v:.1} ms")
+            } else {
+                format!("{v:.0} ms")
+            }
+        }
+        DelayParamId::Ratio => format!("{v:.2}x"),
+        DelayParamId::Feedback
+        | DelayParamId::Mix
+        | DelayParamId::ModDepth
+        | DelayParamId::Drive
+        | DelayParamId::Duck
+        | DelayParamId::Width => format!("{v:.0}%"),
+        DelayParamId::LoCut | DelayParamId::HiCut => {
+            if v >= 1000.0 {
+                format!("{:.1} kHz", v / 1000.0)
+            } else {
+                format!("{v:.0} Hz")
+            }
+        }
+        DelayParamId::ModRate => format!("{v:.2} Hz"),
+    }
+}
+
+/// Formats any extended parameter (`24..=34` Gate, `35..=39` Tuner, `40..=55` Delay, `56..=75` Reverb)
+/// in canonical Comp 3 units.
 pub fn format_extended_param_value(id: u32, val: f32) -> String {
     if GateParamId::from_id(id).is_some() {
         return format_gate_param_value(id, val);
+    }
+    if let Some(delay) = DelayParamId::from_id(id) {
+        return format_delay_param_value(delay, val);
     }
     if let Some(reverb) = ReverbParamId::from_id(id) {
         return format_reverb_param_value(reverb, val);
@@ -1410,7 +1762,11 @@ pub fn format_extended_param_value(id: u32, val: f32) -> String {
         };
     }
     let v = if val.is_finite() {
-        if val == 0.0 { 0.0 } else { val }
+        if val == 0.0 {
+            0.0
+        } else {
+            val
+        }
     } else {
         0.0
     };
@@ -1476,11 +1832,7 @@ pub fn is_tuner_in_tune(snap: &TunerTelemetrySnapshot) -> bool {
 ///
 /// Positive cents (sharp) scrolls right/CW; negative cents (flat) scrolls left/CCW;
 /// `|cents| <= 0.5` or unlocked holds stationary.
-pub fn advance_tuner_strobe_phase(
-    phase: f32,
-    snap: &TunerTelemetrySnapshot,
-    dt_sec: f32,
-) -> f32 {
+pub fn advance_tuner_strobe_phase(phase: f32, snap: &TunerTelemetrySnapshot, dt_sec: f32) -> f32 {
     let base = if phase.is_finite() {
         phase.rem_euclid(1.0)
     } else {
@@ -1509,6 +1861,49 @@ pub fn reverb_tail_glow_norm(tail_level: f32) -> f32 {
         return 0.0;
     }
     ((20.0 * tail_level.log10() + 60.0) / 60.0).clamp(0.0, 1.0)
+}
+
+/// Advances the `[0.0..1.0)` Delay beat phase by `dt_sec` seconds at `bpm` beats per minute.
+pub fn advance_delay_beat_phase(phase: f32, bpm: f64, dt_sec: f32) -> f32 {
+    let base = if phase.is_finite() {
+        phase.rem_euclid(1.0)
+    } else {
+        0.0
+    };
+    if !bpm.is_finite() || !dt_sec.is_finite() || dt_sec <= 0.0 {
+        return base;
+    }
+    let safe_bpm = bpm.clamp(20.0, 400.0) as f32;
+    let dt = dt_sec.clamp(0.0, 0.25);
+    (base + (safe_bpm / 60.0) * dt).rem_euclid(1.0)
+}
+
+/// Evaluates the sharp Acid-Lime LED pulse intensity `(1.0 - phase)^4` for `[0.0..1.0)`.
+pub fn delay_led_pulse(phase: f32) -> f32 {
+    if !phase.is_finite() {
+        return 0.0;
+    }
+    let p = phase.rem_euclid(1.0);
+    (1.0 - p).powi(4).clamp(0.0, 1.0)
+}
+
+/// Maps linear delay tail amplitude into a perceptual `[0.0..1.0]` glow intensity for the
+/// signal-chain `DELAY` pill (`-60 dBFS..0 dBFS`).
+pub fn delay_tail_glow_norm(tail_level: f32) -> f32 {
+    if !tail_level.is_finite() || tail_level <= 1e-4 {
+        return 0.0;
+    }
+    ((20.0 * tail_level.log10() + 60.0) / 60.0).clamp(0.0, 1.0)
+}
+
+/// Formats the active delay tempo readout (`"120.0 BPM"`).
+pub fn format_delay_bpm(bpm: f64) -> String {
+    let safe = if bpm.is_finite() {
+        bpm.clamp(20.0, 400.0)
+    } else {
+        120.0
+    };
+    format!("{safe:.1} BPM")
 }
 
 /// Formats any controllable AIDA-X parameter value in canonical Comp 3 units
