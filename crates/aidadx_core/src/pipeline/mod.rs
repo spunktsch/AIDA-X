@@ -13,6 +13,9 @@
 //!   - [`tuner`]: Chromatic Tuner DSP, [`TunerParams`], [`TunerParamId`], [`TUNER_PARAMETERS`],
 //!     [`AtomicTunerTelemetry`], [`TunerTap`], [`TunerConsumer`], [`TunerProcessor`], and
 //!     [`TunerMuteRamp`].
+//!   - [`delay`]: 5-mode Stereo Delay DSP, [`DelayParams`], [`DelayParamId`],
+//!     [`DELAY_PARAMETERS`], [`DelayMode`], [`DelaySubdiv`], [`TransportContext`], and
+//!     [`StereoDelay`].
 //!   - [`reverb`]: Algorithmic Stereo Reverb DSP, [`ReverbParams`], [`ReverbParamId`],
 //!     [`REVERB_PARAMETERS`], [`ReverbMode`], [`ReverbColor`], and [`VintageReverb`].
 //! - **Backend-gated** (`#[cfg(any(feature = "rtneural", feature = "candle"))]`) — requires a
@@ -20,6 +23,7 @@
 //!   - [`AidaEngine`], [`BypassMode`], [`FrequencySmoothing`], [`AudioGraph`],
 //!     [`AudioGraphBuilder`], and [`loader`].
 
+pub mod delay;
 pub mod gate;
 pub mod meter;
 pub mod outputs;
@@ -36,6 +40,13 @@ pub mod graph;
 #[cfg(any(feature = "rtneural", feature = "candle"))]
 pub mod loader;
 
+pub use delay::{
+    DelayMode, DelayParamId, DelayParams, DelaySubdiv, StereoDelay, TransportContext,
+    DELAY_BYPASS_ID, DELAY_DRIVE_ID, DELAY_DUCK_ID, DELAY_FEEDBACK_ID, DELAY_HICUT_ID,
+    DELAY_LOCUT_ID, DELAY_MIX_ID, DELAY_MODE_ID, DELAY_MOD_DEPTH_ID, DELAY_MOD_RATE_ID,
+    DELAY_PARAMETERS, DELAY_PARAM_COUNT, DELAY_RATIO_ID, DELAY_SUBDIV_ID, DELAY_SYNC_ID,
+    DELAY_TIME_MS_ID, DELAY_TRAILS_ID, DELAY_WIDTH_ID,
+};
 pub use gate::{
     AtomicGateTelemetry, GateMode, GateParamId, GateParams, GatePosition, GateState,
     GateTelemetrySnapshot, NoiseGate, GATE_ATTACK_ID, GATE_BYPASS_ID, GATE_HOLD_ID, GATE_HYST_ID,

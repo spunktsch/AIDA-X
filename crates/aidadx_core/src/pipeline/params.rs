@@ -7,6 +7,7 @@
 
 pub use crate::biquad::ParameterIndex;
 
+use super::delay::DelayParams;
 use super::gate::GateParams;
 use super::reverb::ReverbParams;
 use super::tuner::TunerParams;
@@ -729,6 +730,8 @@ pub struct ParamSnapshot {
     pub gate: GateParams,
     /// Chromatic Tuner parameters (`35..=39`, default: inactive).
     pub tuner: TunerParams,
+    /// Stereo Delay parameters (`40..=55`, default: bypassed).
+    pub delay: DelayParams,
     /// Algorithmic Stereo Reverb parameters (`56..=75`, default: bypassed).
     pub reverb: ReverbParams,
 }
@@ -768,6 +771,7 @@ impl ParamSnapshot {
             dc_blocker: PARAMETERS[ParameterIndex::DCBLOCKER as usize].default > 0.5,
             gate: GateParams::new(),
             tuner: TunerParams::new(),
+            delay: DelayParams::new(),
             reverb: ReverbParams::new(),
         }
     }
@@ -797,9 +801,9 @@ impl ParamSnapshot {
             ParameterIndex::PARAM1 => self.param1,
             ParameterIndex::PARAM2 => self.param2,
             ParameterIndex::DCBLOCKER => bool_to_f32(self.dc_blocker),
-            ParameterIndex::ModelInputSize
-            | ParameterIndex::MeterIn
-            | ParameterIndex::MeterOut => return None,
+            ParameterIndex::ModelInputSize | ParameterIndex::MeterIn | ParameterIndex::MeterOut => {
+                return None
+            }
         };
         Some(v)
     }
@@ -838,9 +842,9 @@ impl ParamSnapshot {
             ParameterIndex::PARAM1 => self.param1 = v,
             ParameterIndex::PARAM2 => self.param2 = v,
             ParameterIndex::DCBLOCKER => self.dc_blocker = v > 0.5,
-            ParameterIndex::ModelInputSize
-            | ParameterIndex::MeterIn
-            | ParameterIndex::MeterOut => return false,
+            ParameterIndex::ModelInputSize | ParameterIndex::MeterIn | ParameterIndex::MeterOut => {
+                return false
+            }
         }
         true
     }
@@ -886,23 +890,27 @@ impl ParamSnapshot {
     }
 
     /// Reads an extended (non-legacy-DPF) parameter by canonical ID
-    /// (`24..=34` for Gate, `35..=39` for Tuner, `56..=75` for Reverb). Returns `None`
-    /// for legacy DPF IDs (`0..=23`) or unknown IDs.
+    /// (`24..=34` for Gate, `35..=39` for Tuner, `40..=55` for Delay, `56..=75` for Reverb).
+    /// Returns `None` for legacy DPF IDs (`0..=23`) or unknown IDs.
     #[inline]
     pub fn get_extended_param(&self, id: u32) -> Option<f32> {
         self.gate
             .get(id)
             .or_else(|| self.tuner.get(id))
+            .or_else(|| self.delay.get(id))
             .or_else(|| self.reverb.get(id))
     }
 
     /// Writes an extended (non-legacy-DPF) parameter by canonical ID
-    /// (`24..=34` for Gate, `35..=39` for Tuner, `56..=75` for Reverb), clamping to its
-    /// canonical descriptor range and rejecting `NaN`. Returns `true` if `id` matched
-    /// and was updated.
+    /// (`24..=34` for Gate, `35..=39` for Tuner, `40..=55` for Delay, `56..=75` for Reverb),
+    /// clamping to its canonical descriptor range and rejecting `NaN`. Returns `true` if `id`
+    /// matched and was updated.
     #[inline]
     pub fn set_extended_param(&mut self, id: u32, value: f32) -> bool {
-        self.gate.set(id, value) || self.tuner.set(id, value) || self.reverb.set(id, value)
+        self.gate.set(id, value)
+            || self.tuner.set(id, value)
+            || self.delay.set(id, value)
+            || self.reverb.set(id, value)
     }
 }
 
@@ -1391,6 +1399,7 @@ mod tests {
 
     #[test]
     fn extended_params_defaults_round_trip_clamp_and_reject_invalid() {
+        use super::super::delay::{DelayMode, DelayParams, DelaySubdiv, DELAY_PARAMETERS};
         use super::super::gate::{GateMode, GatePosition, GATE_PARAMETERS};
         use super::super::reverb::{ReverbColor, ReverbMode, REVERB_PARAMETERS};
         use super::super::tuner::{TunerAccidentals, TunerDisplayMode, TUNER_PARAMETERS};
@@ -1398,15 +1407,18 @@ mod tests {
         let mut s = ParamSnapshot::default();
         assert_eq!(s.gate, GateParams::default());
         assert_eq!(s.tuner, TunerParams::default());
+        assert_eq!(s.delay, DelayParams::default());
         assert_eq!(s.reverb, ReverbParams::default());
         assert!(s.gate.bypass);
         assert!(!s.tuner.active);
+        assert!(s.delay.bypass);
         assert!(s.reverb.bypass);
 
-        // Every gate (24..=34), tuner (35..=39), and reverb (56..=75) parameter reads its default.
+        // Every gate (24..=34), tuner (35..=39), delay (40..=55), and reverb (56..=75) parameter reads its default.
         for desc in GATE_PARAMETERS
             .iter()
             .chain(TUNER_PARAMETERS.iter())
+            .chain(DELAY_PARAMETERS.iter())
             .chain(REVERB_PARAMETERS.iter())
         {
             assert_eq!(
@@ -1418,7 +1430,7 @@ mod tests {
         }
 
         // Legacy DPF IDs (0..=23) and unassigned gap IDs return None / false.
-        for id in [0u32, 17, 23, 40, 55, 76, 999] {
+        for id in [0u32, 17, 23, 76, 999] {
             assert_eq!(s.get_extended_param(id), None);
             assert!(!s.set_extended_param(id, 1.0));
         }
@@ -1460,6 +1472,32 @@ mod tests {
         assert_eq!(s.tuner.display, TunerDisplayMode::Strobe);
         assert!(s.set_extended_param(39, 1.0));
         assert_eq!(s.tuner.accidentals, TunerAccidentals::Flat);
+
+        // Delay round-trip, clamping, and NaN rejection.
+        assert!(s.set_extended_param(40, 0.0));
+        assert!(!s.delay.bypass);
+        assert!(s.set_extended_param(41, 3.0));
+        assert_eq!(s.delay.mode, DelayMode::PingPong);
+        assert!(s.set_extended_param(42, 0.0));
+        assert!(!s.delay.sync);
+        assert!(s.set_extended_param(43, 5000.0));
+        assert_eq!(s.get_extended_param(43), Some(2500.0));
+        assert!(s.set_extended_param(43, 0.1));
+        assert_eq!(s.get_extended_param(43), Some(1.0));
+        assert!(!s.set_extended_param(43, f32::NAN));
+        assert_eq!(s.get_extended_param(43), Some(1.0));
+        assert!(s.set_extended_param(44, 5.0));
+        assert_eq!(s.delay.subdiv, DelaySubdiv::Quarter);
+        assert!(s.set_extended_param(45, 3.0));
+        assert_eq!(s.get_extended_param(45), Some(2.0));
+        assert!(s.set_extended_param(46, 150.0));
+        assert_eq!(s.get_extended_param(46), Some(110.0));
+        assert!(s.set_extended_param(47, f32::INFINITY));
+        assert_eq!(s.get_extended_param(47), Some(100.0));
+        assert!(s.set_extended_param(53, 65.0));
+        assert_eq!(s.get_extended_param(53), Some(65.0));
+        assert!(s.set_extended_param(55, 0.0));
+        assert!(!s.delay.trails);
 
         // Reverb round-trip, clamping, and NaN rejection.
         assert!(s.set_extended_param(56, 0.0));

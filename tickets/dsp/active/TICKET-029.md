@@ -1,10 +1,10 @@
 ---
 id: TICKET-029
-status: backlog
+status: active
 assignee: unassigned
 priority: high
 created: 2026-12-21
-updated: 2026-12-21
+updated: 2026-12-23
 ---
 
 # Implement Stereo Delay & Mono-to-Stereo FX Loop (`aidadx_core` + `aidadx_plugin` + `aidadx_ui`)

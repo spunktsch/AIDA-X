@@ -73,6 +73,8 @@ pub struct EngineOutputs {
     gate: AtomicGateTelemetry,
     /// Lock-free Chromatic Tuner pitch telemetry (`TICKET-028`).
     tuner: AtomicTunerTelemetry,
+    /// Linear delay tail energy level for UI pill glow (`TICKET-029`).
+    delay_tail_level: AtomicF32,
     /// Linear reverb tail energy level for UI pill glow (`TICKET-030`).
     reverb_tail_level: AtomicF32,
 }
@@ -89,6 +91,7 @@ impl EngineOutputs {
             meter_published: AtomicBool::new(false),
             gate: AtomicGateTelemetry::new(),
             tuner: AtomicTunerTelemetry::new(),
+            delay_tail_level: AtomicF32::new(0.0),
             reverb_tail_level: AtomicF32::new(0.0),
         }
     }
@@ -168,6 +171,24 @@ impl EngineOutputs {
     #[inline]
     pub fn tuner(&self) -> &AtomicTunerTelemetry {
         &self.tuner
+    }
+
+    /// Returns the latest linear delay tail energy level (`>= 0.0`).
+    #[inline]
+    pub fn delay_tail_level(&self) -> f32 {
+        self.delay_tail_level.load(Ordering::Relaxed)
+    }
+
+    /// Publishes the latest linear delay tail energy level (RT-safe; non-finite or
+    /// negative values are sanitized to `0.0`).
+    #[inline]
+    pub fn set_delay_tail_level(&self, level: f32) {
+        let sanitized = if level.is_finite() && level > 0.0 {
+            level
+        } else {
+            0.0
+        };
+        self.delay_tail_level.store(sanitized, Ordering::Relaxed);
     }
 
     /// Returns the latest linear reverb tail energy level (`>= 0.0`).
@@ -268,6 +289,16 @@ mod tests {
         assert_eq!(out.tuner().snapshot(), snap);
         out.tuner().clear();
         assert_eq!(out.tuner().snapshot(), TunerTelemetrySnapshot::unlocked());
+
+        out.set_delay_tail_level(0.42);
+        assert_eq!(out.delay_tail_level(), 0.42);
+        out.set_delay_tail_level(-0.2);
+        assert_eq!(out.delay_tail_level(), 0.0);
+        out.set_delay_tail_level(f32::NAN);
+        assert_eq!(out.delay_tail_level(), 0.0);
+        out.set_delay_tail_level(f32::INFINITY);
+        assert_eq!(out.delay_tail_level(), 0.0);
+        assert!(format!("{out:?}").contains("delay_tail_level"));
 
         out.set_reverb_tail_level(0.35);
         assert_eq!(out.reverb_tail_level(), 0.35);

@@ -13,9 +13,11 @@ use std::time::Duration;
 
 use aidadx_core::pipeline::loader::{load_cabinet, load_model, FileSource};
 use aidadx_core::pipeline::{
-    AidaEngine, AudioGraph, BypassMode, EngineOutputs, EqPosition, FrequencySmoothing, GateMode,
-    GatePosition, GateState, MeterBallistics, MidType, ModelInputSize, ParamSnapshot,
-    ParameterIndex, ReverbColor, ReverbMode, GATE_BYPASS_ID, GATE_LOOKAHEAD_ID, GATE_POS_ID,
+    AidaEngine, AudioGraph, BypassMode, DelayMode, DelayParams, DelaySubdiv, EngineOutputs,
+    EqPosition, FrequencySmoothing, GateMode, GatePosition, GateState, MeterBallistics, MidType,
+    ModelInputSize, ParamSnapshot, ParameterIndex, ReverbColor, ReverbMode, StereoDelay,
+    TransportContext, DELAY_BYPASS_ID, DELAY_MODE_ID, DELAY_SUBDIV_ID, DELAY_SYNC_ID,
+    DELAY_TIME_MS_ID, DELAY_TRAILS_ID, GATE_BYPASS_ID, GATE_LOOKAHEAD_ID, GATE_POS_ID,
     INPUT_PARAMETER_COUNT, MINIMUM_METER_DB, PARAMETERS, REVERB_BYPASS_ID, TUNER_ACTIVE_ID,
     TUNER_MUTE_ID, TUNER_REF_A4_ID,
 };
@@ -260,8 +262,14 @@ fn full_chain_real_wav_and_flac_across_all_rates_without_dropouts() {
             }
 
             let (peak_in, peak_out) = graph.outputs().take_meters();
-            assert!(peak_in > 0.1, "expected input peak > 0.1 at {sr}, got {peak_in}");
-            assert!(peak_out > 0.001, "expected output peak > floor at {sr}, got {peak_out}");
+            assert!(
+                peak_in > 0.1,
+                "expected input peak > 0.1 at {sr}, got {peak_in}"
+            );
+            assert!(
+                peak_out > 0.001,
+                "expected output peak > floor at {sr}, got {peak_out}"
+            );
         }
     }
 }
@@ -1001,7 +1009,10 @@ fn tuner_mute_overrides_global_bypass_in_both_bypass_modes() {
         let peak_mono = mono[512..].iter().map(|s| s.abs()).fold(0.0_f32, f32::max);
         let peak_l = st_l[512..].iter().map(|s| s.abs()).fold(0.0_f32, f32::max);
         let peak_r = st_r[512..].iter().map(|s| s.abs()).fold(0.0_f32, f32::max);
-        assert!(peak_mono < 1e-5, "{mode:?} mono not muted: peak={peak_mono}");
+        assert!(
+            peak_mono < 1e-5,
+            "{mode:?} mono not muted: peak={peak_mono}"
+        );
         assert!(peak_l < 1e-5, "{mode:?} stereo L not muted: peak={peak_l}");
         assert!(peak_r < 1e-5, "{mode:?} stereo R not muted: peak={peak_r}");
     }
@@ -1036,10 +1047,22 @@ fn tuner_mute_overrides_global_bypass_in_both_bypass_modes() {
         let end = (start + BLOCK).min(LEN);
         graph.process_stereo(&mut next_l[start..end], &mut next_r[start..end]);
     }
-    let settled_l = next_l[512..].iter().map(|s| s.abs()).fold(0.0_f32, f32::max);
-    let settled_r = next_r[512..].iter().map(|s| s.abs()).fold(0.0_f32, f32::max);
-    assert!(settled_l < 1e-5, "mid-stream tuner mute L failed: {settled_l}");
-    assert!(settled_r < 1e-5, "mid-stream tuner mute R failed: {settled_r}");
+    let settled_l = next_l[512..]
+        .iter()
+        .map(|s| s.abs())
+        .fold(0.0_f32, f32::max);
+    let settled_r = next_r[512..]
+        .iter()
+        .map(|s| s.abs())
+        .fold(0.0_f32, f32::max);
+    assert!(
+        settled_l < 1e-5,
+        "mid-stream tuner mute L failed: {settled_l}"
+    );
+    assert!(
+        settled_r < 1e-5,
+        "mid-stream tuner mute R failed: {settled_r}"
+    );
 }
 
 #[test]
@@ -1081,7 +1104,10 @@ fn poll_tuner_end_to_end_pitch_lock_under_amp_and_reverb() {
     }
     let latest = graph.poll_tuner();
 
-    assert!(latest.locked, "tuner failed to lock on 110 Hz A2: {latest:?}");
+    assert!(
+        latest.locked,
+        "tuner failed to lock on 110 Hz A2: {latest:?}"
+    );
     assert_eq!(latest.midi_note, 45);
     let err_cents = 1200.0 * (latest.freq_hz as f64 / 110.0).log2();
     assert!(
@@ -1111,7 +1137,10 @@ fn poll_tuner_end_to_end_pitch_lock_under_amp_and_reverb() {
     }
     let latest = graph.poll_tuner();
 
-    assert!(latest.locked, "tuner failed to lock on 432 Hz A4: {latest:?}");
+    assert!(
+        latest.locked,
+        "tuner failed to lock on 432 Hz A4: {latest:?}"
+    );
     assert_eq!(latest.midi_note, 69);
     assert!(
         latest.cents.abs() <= 0.5,
@@ -1630,4 +1659,662 @@ fn audio_graph_latency_samples_tracks_gate_lookahead() {
     assert_eq!(graph.latency_samples(), 72);
     assert!(graph.set_extended_parameter(GATE_BYPASS_ID, 1.0));
     assert_eq!(graph.latency_samples(), 0);
+}
+
+// ---------------------------------------------------------------------------
+// Stereo Delay (`TICKET-029` / `PRD-DELAY §8`) Integration Tests
+// ---------------------------------------------------------------------------
+
+fn find_peak_in_window(buf: &[f32], start: usize, end: usize) -> (usize, f32) {
+    let lo = start.min(buf.len());
+    let hi = end.min(buf.len());
+    let mut best_idx = lo;
+    let mut best_amp = 0.0_f32;
+    for (i, &s) in buf[lo..hi].iter().enumerate() {
+        let a = s.abs();
+        if a > best_amp {
+            best_amp = a;
+            best_idx = lo + i;
+        }
+    }
+    (best_idx, best_amp)
+}
+
+#[test]
+fn delay_bypass_parity_mono_and_stereo_bit_exact() {
+    const SR: f64 = 48_000.0;
+    const BLOCK: usize = 128;
+    const TOTAL: usize = BLOCK * 8;
+
+    let input = deterministic_guitar_like_signal(TOTAL, SR);
+    let model_a = load_model(&FileSource::Default).unwrap();
+    let cab_a = load_cabinet(&FileSource::Default, SR).unwrap();
+    let model_b = load_model(&FileSource::Default).unwrap();
+    let cab_b = load_cabinet(&FileSource::Default, SR).unwrap();
+
+    let params = ParamSnapshot::default();
+    assert!(params.delay.bypass);
+
+    let mut g_mono = AudioGraph::builder()
+        .sample_rate(SR)
+        .max_block_size(BLOCK)
+        .params(params)
+        .model(model_a)
+        .cabinet(cab_a)
+        .build();
+    let mut g_stereo = AudioGraph::builder()
+        .sample_rate(SR)
+        .max_block_size(BLOCK)
+        .params(params)
+        .model(model_b)
+        .cabinet(cab_b)
+        .build();
+
+    let mut mono_buf = input.clone();
+    let mut stereo_l = input;
+    let mut stereo_r = vec![-0.5_f32; TOTAL];
+
+    for start in (0..TOTAL).step_by(BLOCK) {
+        let end = start + BLOCK;
+        g_mono.process(&mut mono_buf[start..end]);
+        g_stereo.process_stereo(&mut stereo_l[start..end], &mut stereo_r[start..end]);
+    }
+
+    assert_eq!(mono_buf, stereo_l);
+    assert_eq!(stereo_l, stereo_r);
+    assert_eq!(g_mono.outputs().delay_tail_level(), 0.0);
+    assert_eq!(g_stereo.outputs().delay_tail_level(), 0.0);
+
+    // Ensure non-trivial amp+cab signal ran.
+    assert!(rms(&mono_buf) > 0.01);
+
+    // Confirm params remain bypassed default.
+    assert_eq!(g_mono.extended_parameter(DELAY_BYPASS_ID), Some(1.0));
+}
+
+#[test]
+fn delay_digital_500ms_impulse_timing_and_feedback_decay() {
+    const SR: f64 = 48_000.0;
+    const TOTAL: usize = 48_000 * 2; // 2 seconds
+
+    let params = DelayParams {
+        bypass: false,
+        mode: DelayMode::Digital,
+        sync: false,
+        time_ms: 500.0,
+        feedback: 50.0,
+        mix: 50.0, // dry=1.0, wet=1.0
+        mod_depth: 0.0,
+        locut_hz: 20.0,
+        hicut_hz: 20_000.0,
+        ..DelayParams::default()
+    };
+
+    let mut delay = StereoDelay::new(SR);
+    delay.set_params(&params);
+
+    let mut left = vec![0.0_f32; TOTAL];
+    let mut right = vec![0.0_f32; TOTAL];
+    left[0] = 1.0;
+    right[0] = 1.0;
+
+    delay.process_stereo(&mut left, &mut right);
+    assert_eq!(left, right);
+
+    let (idx0, amp0) = find_peak_in_window(&left, 0, 100);
+    let (idx1, amp1) = find_peak_in_window(&left, 23_900, 24_100);
+    let (idx2, amp2) = find_peak_in_window(&left, 47_900, 48_100);
+    let (idx3, amp3) = find_peak_in_window(&left, 71_900, 72_100);
+
+    assert_eq!(idx0, 0);
+    assert!(
+        (idx1 as isize - 24_000).abs() <= 1,
+        "1st echo at {idx1}, expected 24000±1"
+    );
+    assert!(
+        (idx2 as isize - 48_000).abs() <= 1,
+        "2nd echo at {idx2}, expected 48000±1"
+    );
+    assert!(
+        (idx3 as isize - 72_000).abs() <= 1,
+        "3rd echo at {idx3}, expected 72000±1"
+    );
+
+    // Echo 1 enters at full wet level (1.0 at mix=50%); feedback applies between echoes 1->2->3.
+    assert!(
+        (amp1 - amp0).abs() < 1e-4,
+        "1st echo {amp1} should match input {amp0} at 50% mix"
+    );
+    let db2 = 20.0 * (amp2 / amp1).log10();
+    let db3 = 20.0 * (amp3 / amp2).log10();
+    for (rep, db) in [(2, db2), (3, db3)] {
+        assert!(
+            (db - (-6.0206)).abs() < 0.15,
+            "repeat {rep} decay {db:.3} dB, expected ~-6.02 dB"
+        );
+    }
+}
+
+#[test]
+fn delay_tempo_sync_math_120_bpm_quarter_dotted_eighth_triplet() {
+    const SR: f64 = 48_000.0;
+    const TOTAL: usize = 30_000;
+
+    let cases = [
+        (DelaySubdiv::Quarter, 24_000_isize),
+        (DelaySubdiv::EighthDotted, 18_000_isize),
+        (DelaySubdiv::EighthTriplet, 8_000_isize),
+    ];
+
+    for (subdiv, expected_sample) in cases {
+        let mut params = ParamSnapshot {
+            antialiasing: 0.0,
+            net_bypass: true,
+            cabsim_bypass: true,
+            eq_bypass: true,
+            dc_blocker: false,
+            ..ParamSnapshot::default()
+        };
+        params.delay.bypass = false;
+        params.delay.mode = DelayMode::Digital;
+        params.delay.sync = true;
+        params.delay.subdiv = subdiv;
+        params.delay.feedback = 0.0;
+        params.delay.mix = 100.0;
+        params.delay.mod_depth = 0.0;
+        params.delay.locut_hz = 20.0;
+        params.delay.hicut_hz = 20_000.0;
+
+        let mut engine = AidaEngine::new();
+        engine.prepare(SR, 256, &params);
+        engine.set_transport(TransportContext {
+            tempo_bpm: Some(120.0),
+            is_playing: true,
+        });
+        let outputs = EngineOutputs::new();
+
+        let mut left = vec![0.0_f32; TOTAL];
+        let mut right = vec![0.0_f32; TOTAL];
+        left[0] = 0.8;
+        right[0] = 0.8;
+
+        for start in (0..TOTAL).step_by(256) {
+            let end = (start + 256).min(TOTAL);
+            engine.process_stereo(&mut left[start..end], &mut right[start..end], &outputs);
+        }
+
+        let (peak_idx, peak_amp) = find_peak_in_window(&left, 1000, TOTAL);
+        assert!(peak_amp > 0.5, "{subdiv:?}: echo peak too low ({peak_amp})");
+        assert!(
+            (peak_idx as isize - expected_sample).abs() <= 1,
+            "{subdiv:?}: echo at {peak_idx}, expected {expected_sample}±1"
+        );
+    }
+}
+
+#[test]
+fn delay_ping_pong_alternates_lr_with_high_separation() {
+    const SR: f64 = 48_000.0;
+    const T: usize = 4_800; // 100 ms @ 48 kHz
+    const TOTAL: usize = T * 4;
+
+    let mut params = DelayParams {
+        bypass: false,
+        mode: DelayMode::PingPong,
+        sync: false,
+        time_ms: 100.0,
+        feedback: 60.0,
+        mix: 100.0,
+        mod_depth: 0.0,
+        width: 100.0,
+        locut_hz: 20.0,
+        hicut_hz: 20_000.0,
+        ..DelayParams::default()
+    };
+
+    let mut delay = StereoDelay::new(SR);
+    delay.set_params(&params);
+
+    let mut left = vec![0.0_f32; TOTAL];
+    let mut right = vec![0.0_f32; TOTAL];
+    left[0] = 0.8;
+    right[0] = 0.8;
+    delay.process_stereo(&mut left, &mut right);
+
+    // 1*T: Left only
+    let (l1, l1_amp) = find_peak_in_window(&left, T - 50, T + 50);
+    let (_, r1_amp) = find_peak_in_window(&right, T - 50, T + 50);
+    assert!((l1 as isize - T as isize).abs() <= 1);
+    assert!(l1_amp > 0.5);
+    assert!(
+        r1_amp < l1_amp * 0.01,
+        "1*T L/R separation < 40 dB (L={l1_amp}, R={r1_amp})"
+    );
+
+    // 2*T: Right only
+    let (_, l2_amp) = find_peak_in_window(&left, 2 * T - 50, 2 * T + 50);
+    let (r2, r2_amp) = find_peak_in_window(&right, 2 * T - 50, 2 * T + 50);
+    assert!((r2 as isize - (2 * T) as isize).abs() <= 1);
+    assert!(r2_amp > 0.3);
+    assert!(
+        l2_amp < r2_amp * 0.01,
+        "2*T L/R separation < 40 dB (L={l2_amp}, R={r2_amp})"
+    );
+
+    // 3*T: Left only
+    let (l3, l3_amp) = find_peak_in_window(&left, 3 * T - 50, 3 * T + 50);
+    let (_, r3_amp) = find_peak_in_window(&right, 3 * T - 50, 3 * T + 50);
+    assert!((l3 as isize - (3 * T) as isize).abs() <= 1);
+    assert!(l3_amp > 0.15);
+    assert!(
+        r3_amp < l3_amp * 0.01,
+        "3*T L/R separation < 40 dB (L={l3_amp}, R={r3_amp})"
+    );
+
+    // WIDTH = 0% collapses Ping-Pong cleanly to mono.
+    params.width = 0.0;
+    delay.reset();
+    delay.set_params(&params);
+    let mut ml = vec![0.0_f32; TOTAL];
+    let mut mr = vec![0.0_f32; TOTAL];
+    ml[0] = 0.8;
+    mr[0] = 0.8;
+    delay.process_stereo(&mut ml, &mut mr);
+    for (l, r) in ml.iter().zip(mr.iter()) {
+        assert!((l - r).abs() < 1e-6);
+    }
+}
+
+#[test]
+fn delay_dual_mode_independent_lr_ratio_timing() {
+    const SR: f64 = 48_000.0;
+    const TOTAL: usize = 16_000;
+
+    let params = DelayParams {
+        bypass: false,
+        mode: DelayMode::Dual,
+        sync: false,
+        time_ms: 200.0, // 9600 samples L
+        ratio: 0.5,     // 100 ms = 4800 samples R
+        feedback: 30.0,
+        mix: 100.0,
+        mod_depth: 0.0,
+        locut_hz: 20.0,
+        hicut_hz: 20_000.0,
+        ..DelayParams::default()
+    };
+
+    let mut delay = StereoDelay::new(SR);
+    delay.set_params(&params);
+
+    let mut left = vec![0.0_f32; TOTAL];
+    let mut right = vec![0.0_f32; TOTAL];
+    left[0] = 0.8;
+    right[0] = 0.8;
+    delay.process_stereo(&mut left, &mut right);
+
+    let (r_idx, r_amp) = find_peak_in_window(&right, 4_700, 4_900);
+    let (l_idx, l_amp) = find_peak_in_window(&left, 9_500, 9_700);
+    let (_, l_early) = find_peak_in_window(&left, 4_700, 4_900);
+
+    assert!((r_idx as isize - 4_800).abs() <= 1, "R echo at {r_idx}");
+    assert!((l_idx as isize - 9_600).abs() <= 1, "L echo at {l_idx}");
+    assert!(r_amp > 0.5 && l_amp > 0.5);
+    assert!(l_early < 1e-4, "L should be silent at R's first echo");
+}
+
+#[test]
+fn delay_tape_and_bbd_modes_darken_and_modulate_cleanly() {
+    const SR: f64 = 48_000.0;
+    const T: usize = 4_800; // 100 ms
+    const TOTAL: usize = T * 3;
+
+    let run_mode = |mode: DelayMode, mod_depth: f32, drive: f32| -> Vec<f32> {
+        let params = DelayParams {
+            bypass: false,
+            mode,
+            sync: false,
+            time_ms: 100.0,
+            feedback: 55.0,
+            mix: 100.0,
+            mod_depth,
+            drive,
+            locut_hz: 20.0,
+            hicut_hz: 16_000.0,
+            ..DelayParams::default()
+        };
+
+        let mut d = StereoDelay::new(SR);
+        d.set_params(&params);
+        let mut l = vec![0.0_f32; TOTAL];
+        let mut r = vec![0.0_f32; TOTAL];
+        l[0] = 0.9;
+        r[0] = 0.9;
+        d.process_stereo(&mut l, &mut r);
+        l
+    };
+
+    let dig = run_mode(DelayMode::Digital, 0.0, 0.0);
+    let tape = run_mode(DelayMode::Tape, 0.0, 60.0);
+    let tape_mod = run_mode(DelayMode::Tape, 80.0, 60.0);
+    let bbd = run_mode(DelayMode::Bbd, 0.0, 60.0);
+    let bbd_mod = run_mode(DelayMode::Bbd, 80.0, 60.0);
+
+    for buf in [&dig, &tape, &tape_mod, &bbd, &bbd_mod] {
+        assert!(buf.iter().all(|s| s.is_finite() && s.abs() <= 1.5));
+    }
+
+    // Measure HF proxy via diff RMS normalized by RMS on repeat 2 (after feedback loop EQ).
+    let hf_ratio = |buf: &[f32]| -> f32 {
+        let w = &buf[2 * T - 200..2 * T + 400];
+        let r = rms(w).max(1e-6);
+        let diff_rms = rms(&w.windows(2).map(|p| p[1] - p[0]).collect::<Vec<_>>());
+        diff_rms / r
+    };
+
+    assert!(
+        hf_ratio(&tape) < hf_ratio(&dig),
+        "Tape must darken repeats vs Digital"
+    );
+    assert!(
+        hf_ratio(&bbd) < hf_ratio(&dig),
+        "BBD must darken repeats vs Digital"
+    );
+    assert_ne!(
+        tape, tape_mod,
+        "Tape wow/flutter modulation must affect output"
+    );
+    assert_ne!(bbd, bbd_mod, "BBD chorus modulation must affect output");
+}
+
+#[test]
+fn delay_sidechain_ducking_attenuates_wet_during_active_playing() {
+    const SR: f64 = 48_000.0;
+    const TOTAL: usize = 24_000; // 500 ms
+
+    let run = |duck_pct: f32| -> f32 {
+        let params = DelayParams {
+            bypass: false,
+            mode: DelayMode::Digital,
+            sync: false,
+            time_ms: 50.0,
+            feedback: 40.0,
+            mix: 100.0,
+            duck: duck_pct,
+            mod_depth: 0.0,
+            ..DelayParams::default()
+        };
+
+        let mut d = StereoDelay::new(SR);
+        d.set_params(&params);
+        let mut l = deterministic_guitar_like_signal(TOTAL, SR);
+        let mut r = l.clone();
+        d.process_stereo(&mut l, &mut r);
+        rms(&l[12_000..])
+    };
+
+    let wet_unducked = run(0.0);
+    let wet_ducked = run(100.0);
+    assert!(wet_unducked > 0.05);
+    let atten_db = 20.0 * (wet_ducked / wet_unducked).log10();
+    assert!(
+        atten_db < -10.0,
+        "expected >= 10 dB ducking attenuation, got {atten_db:.2} dB"
+    );
+}
+
+#[test]
+fn delay_self_oscillation_110_percent_stays_bounded_30s() {
+    const SR: f64 = 48_000.0;
+    const BLOCK: usize = 512;
+    const TOTAL: usize = 48_000 * 30; // 30 full seconds
+
+    for mode in [DelayMode::Tape, DelayMode::Digital] {
+        let params = DelayParams {
+            bypass: false,
+            mode,
+            sync: false,
+            time_ms: 50.0,
+            feedback: 110.0,
+            mix: 100.0,
+            drive: 50.0,
+            ..DelayParams::default()
+        };
+
+        let mut d = StereoDelay::new(SR);
+        d.set_params(&params);
+
+        let mut l = vec![0.0_f32; BLOCK];
+        let mut r = vec![0.0_f32; BLOCK];
+        l[0] = 0.5;
+        r[0] = 0.5;
+
+        let mut peak = 0.0_f32;
+        let mut final_rms = 0.0_f32;
+        for start in (0..TOTAL).step_by(BLOCK) {
+            if start > 0 {
+                l.fill(0.0);
+                r.fill(0.0);
+            }
+            d.process_stereo(&mut l, &mut r);
+            for &s in l.iter().chain(r.iter()) {
+                assert!(s.is_finite(), "{mode:?}: non-finite sample at {start}");
+                let a = s.abs();
+                assert!(
+                    a <= 1.5,
+                    "{mode:?}: sample {s} exceeded 1.5 ceiling at {start}"
+                );
+                peak = peak.max(a);
+            }
+            if start + BLOCK >= TOTAL {
+                final_rms = rms(&l);
+            }
+        }
+        assert!(
+            peak > 0.5 && final_rms > 0.05,
+            "{mode:?}: expected sustained self-oscillation (peak={peak}, final_rms={final_rms})"
+        );
+    }
+}
+
+#[test]
+fn delay_trails_on_vs_off_and_auto_sleep() {
+    const SR: f64 = 48_000.0;
+    const T: usize = 4_800; // 100 ms
+    const RAMP: usize = 480; // 10 ms
+
+    // TRAILS = ON: echo continues decaying while new impulses are rejected; eventually auto-sleeps.
+    {
+        let mut params = DelayParams {
+            bypass: false,
+            mode: DelayMode::Digital,
+            sync: false,
+            time_ms: 100.0,
+            feedback: 50.0,
+            mix: 100.0,
+            mod_depth: 0.0,
+            trails: true,
+            locut_hz: 20.0,
+            hicut_hz: 20_000.0,
+            ..DelayParams::default()
+        };
+
+        let mut d = StereoDelay::new(SR);
+        d.set_params(&params);
+
+        // Inject initial impulse and advance 20 ms (before 1st echo at 100 ms).
+        let mut l = vec![0.0_f32; 960];
+        let mut r = vec![0.0_f32; 960];
+        l[0] = 0.8;
+        r[0] = 0.8;
+        d.process_stereo(&mut l, &mut r);
+
+        // Bypass mid-echo with TRAILS = ON.
+        params.bypass = true;
+        d.set_params(&params);
+        assert!(!d.is_idle());
+
+        // Advance past the 10 ms input-send ramp, inject a NEW impulse, and check echoes.
+        let rest_len = T * 3;
+        let mut rest_l = vec![0.0_f32; rest_len];
+        let mut rest_r = vec![0.0_f32; rest_len];
+        let new_imp_pos = RAMP + 500;
+        rest_l[new_imp_pos] = 0.9;
+        rest_r[new_imp_pos] = 0.9;
+        d.process_stereo(&mut rest_l, &mut rest_r);
+
+        // Original echo at global sample T (rest_l index T - 960) MUST still be present!
+        let (_, orig_echo) = find_peak_in_window(&rest_l, T - 960 - 20, T - 960 + 20);
+        assert!(
+            orig_echo > 0.5,
+            "TRAILS=ON lost existing echo ({orig_echo})"
+        );
+
+        // New impulse echo at new_imp_pos + T MUST be rejected!
+        let (_, new_echo) =
+            find_peak_in_window(&rest_l, new_imp_pos + T - 20, new_imp_pos + T + 20);
+        assert!(
+            new_echo < 1e-4,
+            "TRAILS=ON leaked new impulse echo ({new_echo})"
+        );
+
+        // Feed silence until auto-sleep below -100 dBFS.
+        let mut sil_l = vec![0.0_f32; 4800];
+        let mut sil_r = vec![0.0_f32; 4800];
+        for _ in 0..40 {
+            sil_l.fill(0.0);
+            sil_r.fill(0.0);
+            d.process_stereo(&mut sil_l, &mut sil_r);
+            if d.is_idle() {
+                break;
+            }
+        }
+        assert!(
+            d.is_idle(),
+            "TRAILS=ON delay did not auto-sleep after decay"
+        );
+        assert_eq!(d.tail_level(), 0.0);
+    }
+
+    // TRAILS = OFF: wet path silenced within 10 ms.
+    {
+        let mut params = DelayParams {
+            bypass: false,
+            mode: DelayMode::Digital,
+            sync: false,
+            time_ms: 100.0,
+            feedback: 80.0,
+            mix: 100.0,
+            mod_depth: 0.0,
+            trails: false,
+            ..DelayParams::default()
+        };
+
+        let mut d = StereoDelay::new(SR);
+        d.set_params(&params);
+
+        let mut l = vec![0.0_f32; 960];
+        let mut r = vec![0.0_f32; 960];
+        l[0] = 0.8;
+        r[0] = 0.8;
+        d.process_stereo(&mut l, &mut r);
+
+        params.bypass = true;
+        d.set_params(&params);
+
+        let mut out_l = vec![0.0_f32; RAMP + T * 2];
+        let mut out_r = vec![0.0_f32; RAMP + T * 2];
+        d.process_stereo(&mut out_l, &mut out_r);
+        assert!(d.is_idle(), "TRAILS=OFF should settle to idle after 10 ms");
+        assert_eq!(
+            out_l[RAMP..]
+                .iter()
+                .map(|s| s.abs())
+                .fold(0.0_f32, f32::max),
+            0.0,
+            "TRAILS=OFF left non-zero audio after 10 ms"
+        );
+    }
+}
+
+#[test]
+fn delay_to_reverb_mono_downmix_matches_stereo_sum() {
+    const SR: f64 = 48_000.0;
+    const BLOCK: usize = 128;
+    const TOTAL: usize = 48_000;
+
+    let input = deterministic_guitar_like_signal(2400, SR);
+    let mut padded = input;
+    padded.resize(TOTAL, 0.0);
+
+    let make_graph = || {
+        let mut params = ParamSnapshot {
+            antialiasing: 0.0,
+            net_bypass: true,
+            cabsim_bypass: true,
+            eq_bypass: true,
+            dc_blocker: false,
+            ..ParamSnapshot::default()
+        };
+        params.delay.bypass = false;
+        params.delay.mode = DelayMode::PingPong;
+        params.delay.sync = false;
+        params.delay.time_ms = 120.0;
+        params.delay.feedback = 55.0;
+        params.delay.mix = 60.0;
+        params.reverb.bypass = false;
+        params.reverb.mode = ReverbMode::ConcertHall;
+        params.reverb.mix = 40.0;
+
+        AudioGraph::builder()
+            .sample_rate(SR)
+            .max_block_size(BLOCK)
+            .params(params)
+            .build()
+    };
+
+    let mut g_mono = make_graph();
+    let mut g_stereo = make_graph();
+
+    let mut mono_buf = padded.clone();
+    let mut st_l = padded;
+    let mut st_r = vec![0.0_f32; TOTAL];
+
+    for start in (0..TOTAL).step_by(BLOCK) {
+        let end = (start + BLOCK).min(TOTAL);
+        g_mono.process(&mut mono_buf[start..end]);
+        g_stereo.process_stereo(&mut st_l[start..end], &mut st_r[start..end]);
+    }
+
+    // Verify stereo output is genuinely wide (Ping-Pong + stereo Reverb).
+    let max_lr_diff = st_l
+        .iter()
+        .zip(st_r.iter())
+        .map(|(l, r)| (l - r).abs())
+        .fold(0.0_f32, f32::max);
+    assert!(
+        max_lr_diff > 0.05,
+        "expected stereo spread, got max diff {max_lr_diff}"
+    );
+
+    // Verify mono process() equals single 0.5*(L+R) downmix of true stereo Delay->Reverb.
+    let max_downmix_err = mono_buf
+        .iter()
+        .zip(st_l.iter().zip(st_r.iter()))
+        .map(|(m, (l, r))| (m - 0.5 * (l + r)).abs())
+        .fold(0.0_f32, f32::max);
+    assert!(
+        max_downmix_err < 1e-6,
+        "mono downmix diverged from stereo 0.5*(L+R): {max_downmix_err}"
+    );
+    assert!(g_mono.outputs().delay_tail_level() > 0.0);
+    assert!(g_mono.outputs().reverb_tail_level() > 0.0);
+
+    // Confirm extended parameter API works end-to-end on AudioGraph.
+    assert!(g_mono.set_extended_parameter(DELAY_MODE_ID, 1.0));
+    assert!(g_mono.set_extended_parameter(DELAY_SYNC_ID, 0.0));
+    assert!(g_mono.set_extended_parameter(DELAY_TIME_MS_ID, 250.0));
+    assert!(g_mono.set_extended_parameter(DELAY_SUBDIV_ID, 5.0));
+    assert!(g_mono.set_extended_parameter(DELAY_TRAILS_ID, 0.0));
+    assert_eq!(g_mono.extended_parameter(DELAY_TIME_MS_ID), Some(250.0));
 }
