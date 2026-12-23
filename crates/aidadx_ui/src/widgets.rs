@@ -19,7 +19,8 @@
 use std::f32::consts::PI;
 
 use aidadx_core::pipeline::{
-    MeterReading, ParameterIndex, ReverbColor, ReverbMode, TunerAccidentals, TunerDisplayMode,
+    GateMode, GateParamId, GatePosition, GateState, MeterReading, ParameterIndex, ReverbColor,
+    ReverbMode, TunerAccidentals, TunerDisplayMode,
 };
 use egui::{
     epaint::{Mesh, PathShape, Vertex},
@@ -31,21 +32,23 @@ use crate::app::{font_condensed, font_mono, font_ui, PlateTextureSet};
 use crate::assets::PlateAssetId;
 use crate::model::{
     advance_tuner_strobe_phase, apply_keyboard_step, apply_knob_drag_delta, apply_scroll_delta,
-    format_meter_db, format_reverb_param_value, format_tuner_cents, format_tuner_freq,
-    format_tuner_note, is_dial_tick_lit, is_tuner_in_tune, reverb_tail_glow_norm,
+    format_gate_param_value, format_meter_db, format_reverb_param_value, format_tuner_cents,
+    format_tuner_freq, format_tuner_note, gate_gr_db_to_norm, gate_level_db_to_norm,
+    gate_state_badge_label, is_dial_tick_lit, is_tuner_in_tune, reverb_tail_glow_norm,
     segmented_meter_bar_color, DialScaleStyle, FaceplateKnobSpec, FaceplateSwitchSpec,
-    FileSlotKind, MicrophonePermissionState, ParamEditSink, ReverbKnobSpec, UiModel,
-    FINETUNE_TRIMS, REVERB_DAMPING_KNOBS, REVERB_HERO_KNOBS, REVERB_MOD_EQ_KNOBS,
-    REVERB_SHAPE_KNOBS, STANDALONE_BUFFER_SIZES, TUNER_REF_A4_STEP_HZ,
+    FileSlotKind, GateKnobSpec, MicrophonePermissionState, ParamEditSink, ReverbKnobSpec, UiModel,
+    FINETUNE_TRIMS, GATE_SECONDARY_KNOBS, REVERB_DAMPING_KNOBS, REVERB_HERO_KNOBS,
+    REVERB_MOD_EQ_KNOBS, REVERB_SHAPE_KNOBS, STANDALONE_BUFFER_SIZES, TUNER_REF_A4_STEP_HZ,
 };
 use crate::theme::{
-    self, meter_color_rgba, reverb_era_colors, StageLayout, ACID_LIME, ACID_LIME_BRIGHT,
-    BAR_BORDER, DIAL_NUMERAL_STROKE, DIAL_TICK_MINOR, FOOTER_CHARCOAL, HEADER_CHARCOAL,
-    METER_GREEN, METER_RED, METER_UNLIT, METER_WELL, PILL_ACTIVE_OLIVE, PILL_BORDER, PILL_SURFACE,
-    REVERB_FREEZE_ACCENT, REVERB_FREEZE_FILL, SIGNAL_WIRE_OLIVE, SILKSCREEN_BRASS,
-    SILKSCREEN_IVORY, SILKSCREEN_MUTED, SLOT_BORDER, SLOT_BORDER_HOVER, SLOT_RECESS,
-    STAGE_OBSIDIAN, TUNER_AMBER, TUNER_CRIMSON, TUNER_HOLD_DIM, TUNER_IN_TUNE,
-    TUNER_MUTE_CRIMSON_BG,
+    self, gate_state_color, meter_color_rgba, reverb_era_colors, LogicalRect, StageLayout,
+    ACID_LIME, ACID_LIME_BRIGHT, BAR_BORDER, DIAL_NUMERAL_STROKE, DIAL_TICK_MINOR, FOOTER_CHARCOAL,
+    GATE_GR_FILL_DEEP, GATE_GR_FILL_START, GATE_KEY_RING, GATE_LOOKAHEAD_ACCENT,
+    GATE_LOOKAHEAD_FILL, GATE_THRESH_MARKER, HEADER_CHARCOAL, METER_GREEN, METER_RED, METER_UNLIT,
+    METER_WELL, PILL_ACTIVE_OLIVE, PILL_BORDER, PILL_SURFACE, REVERB_FREEZE_ACCENT,
+    REVERB_FREEZE_FILL, SIGNAL_WIRE_OLIVE, SILKSCREEN_BRASS, SILKSCREEN_IVORY, SILKSCREEN_MUTED,
+    SLOT_BORDER, SLOT_BORDER_HOVER, SLOT_RECESS, STAGE_OBSIDIAN, TUNER_AMBER, TUNER_CRIMSON,
+    TUNER_HOLD_DIM, TUNER_IN_TUNE, TUNER_MUTE_CRIMSON_BG,
 };
 
 // ==================== 1. AIDA KNOB ====================
@@ -544,6 +547,103 @@ impl<'a> AidaMeter<'a> {
     }
 }
 
+/// Computed non-overlapping geometry for Zone 2 (`AidaSignalChainStrip`) supporting all 5 pills
+/// (`GATE`, `NEURAL AMP`, `TONE EQ`, `CAB IR`, `REVERB`), `IN`/`OUT` meters, and optional standalone
+/// `ENABLE AUDIO INPUT` pill at `>= 960px` stage width.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SignalChainGeometry {
+    pub standalone_arm_rect: Option<LogicalRect>,
+    pub in_meter_rect: LogicalRect,
+    pub out_meter_rect: LogicalRect,
+    /// Five signal-chain pill rectangles: `[GATE, slot1, slot2, CAB IR, REVERB]`.
+    pub pill_rects: [LogicalRect; 5],
+    /// Horizontal centers of the 6 flow chevrons separating `IN`, the 5 pills, and `OUT`.
+    pub chevron_xs: [f32; 6],
+    pub wire_l: f32,
+    pub wire_r: f32,
+    pub wire_y: f32,
+}
+
+/// Computes the responsive 5-pill layout for [`AidaSignalChainStrip`] (`TICKET-027`).
+pub fn compute_signal_chain_geometry(
+    layout: &StageLayout,
+    has_standalone_arm: bool,
+) -> SignalChainGeometry {
+    let strip = layout.signal_chain_strip;
+    let stage = layout.stage;
+
+    let wire_y = strip.y + strip.h * 0.5;
+    let pill_h = (strip.h * 0.80).max(30.0);
+    let pill_y = wire_y - pill_h * 0.5;
+
+    let outer_pad = (stage.w * 0.0125).max(12.0);
+    let meter_w = (stage.w * 0.128).max(124.0);
+    let desired_pill_w = (stage.w * 0.092).max(100.0);
+    let desired_gap = (stage.w * 0.0125).max(10.0);
+
+    let (standalone_arm_rect, rail_left_bound) = if has_standalone_arm {
+        let arm_w = (stage.w * 0.138).max(132.0);
+        let arm_gap = (stage.w * 0.010).max(8.0);
+        let arm_x = stage.x + outer_pad;
+        let rect = LogicalRect::new(arm_x, pill_y, arm_w, pill_h);
+        (Some(rect), arm_x + arm_w + arm_gap)
+    } else {
+        (None, stage.x + outer_pad)
+    };
+    let rail_right_bound = stage.right() - outer_pad;
+    let avail = (rail_right_bound - rail_left_bound).max(0.0);
+
+    let mut gap = desired_gap;
+    let mut pill_w = desired_pill_w;
+    let mut total = meter_w * 2.0 + pill_w * 5.0 + gap * 6.0;
+    if total > avail {
+        let min_gap = 6.0_f32;
+        let max_gap_for_desired_pills = (avail - meter_w * 2.0 - pill_w * 5.0) / 6.0;
+        if max_gap_for_desired_pills >= min_gap {
+            gap = max_gap_for_desired_pills;
+        } else {
+            gap = min_gap;
+            pill_w = ((avail - meter_w * 2.0 - gap * 6.0) / 5.0).max(60.0);
+        }
+        total = meter_w * 2.0 + pill_w * 5.0 + gap * 6.0;
+    }
+
+    let start_x = rail_left_bound + ((avail - total) * 0.5).max(0.0);
+    let in_meter_rect = LogicalRect::new(start_x, pill_y, meter_w, pill_h);
+
+    let mut x = in_meter_rect.right() + gap;
+    let p0 = LogicalRect::new(x, pill_y, pill_w, pill_h);
+    x += pill_w + gap;
+    let p1 = LogicalRect::new(x, pill_y, pill_w, pill_h);
+    x += pill_w + gap;
+    let p2 = LogicalRect::new(x, pill_y, pill_w, pill_h);
+    x += pill_w + gap;
+    let p3 = LogicalRect::new(x, pill_y, pill_w, pill_h);
+    x += pill_w + gap;
+    let p4 = LogicalRect::new(x, pill_y, pill_w, pill_h);
+    let out_meter_rect = LogicalRect::new(p4.right() + gap, pill_y, meter_w, pill_h);
+
+    let chevron_xs = [
+        in_meter_rect.right() + gap * 0.5,
+        p0.right() + gap * 0.5,
+        p1.right() + gap * 0.5,
+        p2.right() + gap * 0.5,
+        p3.right() + gap * 0.5,
+        p4.right() + gap * 0.5,
+    ];
+
+    SignalChainGeometry {
+        standalone_arm_rect,
+        in_meter_rect,
+        out_meter_rect,
+        pill_rects: [p0, p1, p2, p3, p4],
+        chevron_xs,
+        wire_l: in_meter_rect.x + meter_w * 0.5,
+        wire_r: out_meter_rect.x + meter_w * 0.5,
+        wire_y,
+    }
+}
+
 /// Centered horizontal acid-lime signal rail & interactive stage bypass strip (`AidaSignalChainStrip`, `TICKET-007`).
 pub struct AidaSignalChainStrip<'a> {
     pub layout: &'a StageLayout,
@@ -555,54 +655,31 @@ impl<'a> AidaSignalChainStrip<'a> {
     }
 
     pub fn show(self, ui: &mut Ui, model: &mut UiModel, sink: &mut dyn ParamEditSink) {
-        let strip = self.layout.signal_chain_strip.to_egui();
+        let has_standalone = model.standalone_audio.is_some();
+        let geom = compute_signal_chain_geometry(self.layout, has_standalone);
         let painter = ui.painter();
 
-        let wire_y = strip.center().y;
-        let wire_l = strip.left() + strip.width() * 0.08;
-        let wire_r = strip.right() - strip.width() * 0.08;
-        let wire_mid = (wire_l + wire_r) * 0.5;
+        let wire_y = geom.wire_y;
+        let wire_mid = (geom.wire_l + geom.wire_r) * 0.5;
         painter.line_segment(
-            [Pos2::new(wire_l, wire_y), Pos2::new(wire_mid, wire_y)],
+            [Pos2::new(geom.wire_l, wire_y), Pos2::new(wire_mid, wire_y)],
             Stroke::new(2.0_f32, ACID_LIME.to_color32()),
         );
         painter.line_segment(
-            [Pos2::new(wire_mid, wire_y), Pos2::new(wire_r, wire_y)],
+            [Pos2::new(wire_mid, wire_y), Pos2::new(geom.wire_r, wire_y)],
             Stroke::new(2.0_f32, SIGNAL_WIRE_OLIVE.to_color32()),
         );
 
-        let pill_h = (strip.height() * 0.80).max(30.0);
-        let pill_y = strip.center().y - pill_h * 0.5;
-        let meter_w = self.layout.stage.w * 0.128;
-        let stage_btn_w = self.layout.stage.w * 0.086;
-
-        let in_rect =
-            Rect::from_min_size(Pos2::new(strip.left(), pill_y), Vec2::new(meter_w, pill_h));
-        let out_rect = Rect::from_min_size(
-            Pos2::new(strip.right() - meter_w, pill_y),
-            Vec2::new(meter_w, pill_h),
-        );
-
-        let inner_span = (out_rect.left() - in_rect.right()).max(stage_btn_w * 4.0);
-        let gap = (inner_span - stage_btn_w * 4.0) / 5.0;
-        let n1_x = in_rect.right() + gap;
-        let n2_x = n1_x + stage_btn_w + gap;
-        let n3_x = n2_x + stage_btn_w + gap;
-        let n4_x = n3_x + stage_btn_w + gap;
+        let in_rect = geom.in_meter_rect.to_egui();
+        let out_rect = geom.out_meter_rect.to_egui();
 
         let chevron_col = if model.params.bypass {
             SILKSCREEN_MUTED.to_color32()
         } else {
             ACID_LIME.to_color32()
         };
-        for cx in [
-            in_rect.right() + gap * 0.5,
-            n1_x + stage_btn_w + gap * 0.5,
-            n2_x + stage_btn_w + gap * 0.5,
-            n3_x + stage_btn_w + gap * 0.5,
-            n4_x + stage_btn_w + gap * 0.5,
-        ] {
-            draw_chevron(ui.painter(), Pos2::new(cx, wire_y), 3.6, 1, chevron_col);
+        for cx in geom.chevron_xs {
+            draw_chevron(ui.painter(), Pos2::new(cx, wire_y), 3.4, 1, chevron_col);
         }
 
         AidaMeter::new(self.layout, in_rect, "IN", &model.in_meter, true).paint(ui.painter());
@@ -610,12 +687,20 @@ impl<'a> AidaSignalChainStrip<'a> {
 
         let global_on = !model.params.bypass;
         let eq_pre = model.params.eq_pos == aidadx_core::pipeline::EqPosition::Pre;
-        let (neural_x, eq_x) = if eq_pre { (n2_x, n1_x) } else { (n1_x, n2_x) };
+        let gate_rect = geom.pill_rects[0].to_egui();
+        let (neural_rect, eq_rect) = if eq_pre {
+            (geom.pill_rects[2].to_egui(), geom.pill_rects[1].to_egui())
+        } else {
+            (geom.pill_rects[1].to_egui(), geom.pill_rects[2].to_egui())
+        };
+        let cab_rect = geom.pill_rects[3].to_egui();
+        let reverb_rect = geom.pill_rects[4].to_egui();
 
+        draw_gate_chain_pill(ui, self.layout, gate_rect, global_on, model, sink);
         draw_stage_toggle_pill(
             ui,
             self.layout,
-            Rect::from_min_size(Pos2::new(neural_x, pill_y), Vec2::new(stage_btn_w, pill_h)),
+            neural_rect,
             Id::new("chain_neural_amp"),
             "NEURAL AMP",
             global_on && !model.params.net_bypass,
@@ -626,7 +711,7 @@ impl<'a> AidaSignalChainStrip<'a> {
         draw_stage_toggle_pill(
             ui,
             self.layout,
-            Rect::from_min_size(Pos2::new(eq_x, pill_y), Vec2::new(stage_btn_w, pill_h)),
+            eq_rect,
             Id::new("chain_tone_eq"),
             model.tone_eq_node_label(),
             global_on && !model.params.eq_bypass,
@@ -637,7 +722,7 @@ impl<'a> AidaSignalChainStrip<'a> {
         draw_stage_toggle_pill(
             ui,
             self.layout,
-            Rect::from_min_size(Pos2::new(n3_x, pill_y), Vec2::new(stage_btn_w, pill_h)),
+            cab_rect,
             Id::new("chain_cab_ir"),
             "CAB IR",
             global_on && !model.params.cabsim_bypass,
@@ -645,24 +730,16 @@ impl<'a> AidaSignalChainStrip<'a> {
             model,
             sink,
         );
-        draw_reverb_chain_pill(
-            ui,
-            self.layout,
-            Rect::from_min_size(Pos2::new(n4_x, pill_y), Vec2::new(stage_btn_w, pill_h)),
-            global_on,
-            model,
-            sink,
-        );
+        draw_reverb_chain_pill(ui, self.layout, reverb_rect, global_on, model, sink);
 
-        if let Some((input_enabled, mic_perm)) = model
-            .standalone_audio
-            .as_ref()
-            .map(|a| (a.input_enabled, a.mic_permission))
-        {
-            let arm_w = self.layout.stage.w * 0.142;
-            let arm_x = (in_rect.left() - self.layout.stage.w * 0.014 - arm_w)
-                .max(self.layout.stage.x + self.layout.stage.w * 0.015);
-            let arm_rect = Rect::from_min_size(Pos2::new(arm_x, pill_y), Vec2::new(arm_w, pill_h));
+        if let (Some(arm_logical), Some((input_enabled, mic_perm))) = (
+            geom.standalone_arm_rect,
+            model
+                .standalone_audio
+                .as_ref()
+                .map(|a| (a.input_enabled, a.mic_permission)),
+        ) {
+            let arm_rect = arm_logical.to_egui();
 
             let trace_color = if input_enabled && mic_perm.can_request_or_capture() {
                 ACID_LIME.to_color32()
@@ -2210,6 +2287,1313 @@ fn paint_tuner_note_readout(
     );
 }
 
+// ==================== 9B. AIDA NOISE GATE DRAWER (TICKET-027) ====================
+
+/// Comp 3 Key-Input Noise Gate drawer overlay (`AidaGateDrawer`, `TICKET-027`).
+///
+/// Zero-scroll layout from `960x540` through `1280x720+`:
+/// - **Header**: `ON`/`BYP` power button, `"NOISE GATE"` title, live state badge, `RESET`, `×`.
+/// - **Primary Row**: Oversized `THRESHOLD` knob (`25`) with live post-SC-HPF input level ring and
+///   threshold marker tick, paired with a horizontal `0` to `-80 dB` Gain Reduction bar meter.
+/// - **Secondary Row**: `RELEASE` (`29`), `HOLD` (`28`), `FLOOR` (`30`), `ATTACK` (`27`),
+///   `HYSTERESIS` (`26`), `SC HPF` (`31`, log-skewed).
+/// - **Bottom Bar**: `PRE / POST / DUAL` (`32`), `MANUAL / ADAPTIVE` (`33`), `LOOKAHEAD` (`34`)
+///   with `"1.5 ms"` latency hint when enabled.
+pub struct AidaGateDrawer<'a> {
+    pub layout: &'a StageLayout,
+}
+
+impl<'a> AidaGateDrawer<'a> {
+    pub const fn new(layout: &'a StageLayout) -> Self {
+        Self { layout }
+    }
+
+    pub fn show(self, ctx: &egui::Context, model: &mut UiModel, sink: &mut dyn ParamEditSink) {
+        if !model.gate_bay_open {
+            return;
+        }
+
+        // Dimmed backdrop covering amp head & bottom bar (keeps top bar + signal chain clickable).
+        let backdrop_top = self.layout.amp_head_unit.y;
+        let backdrop_rect = Rect::from_min_max(
+            Pos2::new(self.layout.stage.x, backdrop_top),
+            Pos2::new(
+                self.layout.stage.x + self.layout.stage.w,
+                self.layout.stage.y + self.layout.stage.h,
+            ),
+        );
+        egui::Area::new(Id::new("gate_drawer_backdrop"))
+            .order(egui::Order::Middle)
+            .fade_in(false)
+            .fixed_pos(backdrop_rect.min)
+            .show(ctx, |ui| {
+                let (rect, resp) = ui.allocate_exact_size(backdrop_rect.size(), Sense::click());
+                ui.painter().rect_filled(
+                    rect,
+                    Rounding::ZERO,
+                    Color32::from_rgba_unmultiplied(8, 8, 7, 186),
+                );
+                if resp.clicked() {
+                    model.gate_bay_open = false;
+                }
+            });
+
+        let drawer_rect = self
+            .layout
+            .amp_head_unit
+            .sub_rect(0.025, 0.035, 0.950, 0.930)
+            .to_egui();
+        let bypassed = model.params.gate.bypass;
+        let state_col = gate_state_color(model.gate_state, bypassed).to_color32();
+        let active_accent = if bypassed {
+            SILKSCREEN_MUTED.to_color32()
+        } else {
+            ACID_LIME.to_color32()
+        };
+
+        egui::Area::new(Id::new("gate_drawer_panel"))
+            .order(egui::Order::Middle)
+            .fade_in(false)
+            .fixed_pos(drawer_rect.min)
+            .show(ctx, |ui| {
+                let scale = self.layout.scale;
+                let pad = (12.0 * scale).clamp(8.0, 14.0);
+                let frame = egui::Frame::none()
+                    .fill(HEADER_CHARCOAL.to_color32())
+                    .stroke(Stroke::new(1.2_f32, BAR_BORDER.to_color32()))
+                    .rounding(Rounding::same(8.0))
+                    .inner_margin(egui::Margin::ZERO);
+
+                frame.show(ui, |ui| {
+                    let (panel_rect, _) =
+                        ui.allocate_exact_size(drawer_rect.size(), Sense::hover());
+
+                    // Top subtle status hairline reflecting live gate state
+                    ui.painter().line_segment(
+                        [
+                            Pos2::new(panel_rect.left() + 8.0, panel_rect.top() + 1.5),
+                            Pos2::new(panel_rect.right() - 8.0, panel_rect.top() + 1.5),
+                        ],
+                        Stroke::new(
+                            2.0_f32,
+                            if bypassed {
+                                BAR_BORDER.to_color32()
+                            } else {
+                                state_col
+                            },
+                        ),
+                    );
+
+                    let inner = panel_rect.shrink(pad);
+                    let gap = (8.0 * scale).clamp(6.0, 10.0);
+                    let header_h = (28.0 * scale).clamp(24.0, 30.0);
+                    let bottom_h = (42.0 * scale).clamp(36.0, 46.0);
+                    let body_h = (inner.height() - header_h - bottom_h - gap * 2.0).max(160.0);
+                    let primary_h = (body_h * 0.49).floor();
+                    let secondary_h = (body_h - primary_h - gap).max(80.0);
+
+                    let header_rect =
+                        Rect::from_min_size(inner.min, Vec2::new(inner.width(), header_h));
+                    let primary_rect = Rect::from_min_size(
+                        Pos2::new(inner.left(), header_rect.bottom() + gap),
+                        Vec2::new(inner.width(), primary_h),
+                    );
+                    let secondary_rect = Rect::from_min_size(
+                        Pos2::new(inner.left(), primary_rect.bottom() + gap),
+                        Vec2::new(inner.width(), secondary_h),
+                    );
+                    let bottom_rect = Rect::from_min_size(
+                        Pos2::new(inner.left(), secondary_rect.bottom() + gap),
+                        Vec2::new(inner.width(), bottom_h),
+                    );
+
+                    draw_gate_drawer_header(ui, self.layout, header_rect, state_col, model, sink);
+
+                    // Primary row card: Threshold knob (with key-level ring) + horizontal GR meter
+                    ui.painter().rect_filled(
+                        primary_rect,
+                        Rounding::same(6.0),
+                        SLOT_RECESS.to_color32(),
+                    );
+                    ui.painter().rect_stroke(
+                        primary_rect,
+                        Rounding::same(6.0),
+                        Stroke::new(1.0_f32, BAR_BORDER.to_color32()),
+                    );
+
+                    let thresh_area_w = (primary_rect.width() * 0.34).floor();
+                    let thresh_rect = Rect::from_min_size(
+                        primary_rect.min,
+                        Vec2::new(thresh_area_w, primary_rect.height()),
+                    );
+                    let meter_rect = Rect::from_min_max(
+                        Pos2::new(thresh_rect.right() + gap, primary_rect.top()),
+                        primary_rect.max,
+                    );
+                    ui.painter().line_segment(
+                        [
+                            Pos2::new(thresh_rect.right() + gap * 0.5, primary_rect.top() + 12.0),
+                            Pos2::new(
+                                thresh_rect.right() + gap * 0.5,
+                                primary_rect.bottom() - 12.0,
+                            ),
+                        ],
+                        Stroke::new(1.0_f32, BAR_BORDER.to_color32()),
+                    );
+
+                    draw_gate_threshold_knob(
+                        ui,
+                        self.layout,
+                        thresh_rect,
+                        active_accent,
+                        state_col,
+                        model,
+                        sink,
+                    );
+                    draw_gate_gr_meter(ui, self.layout, meter_rect, state_col, model);
+
+                    // Secondary row card: 6 rotary controls
+                    ui.painter().rect_filled(
+                        secondary_rect,
+                        Rounding::same(6.0),
+                        SLOT_RECESS.to_color32(),
+                    );
+                    ui.painter().rect_stroke(
+                        secondary_rect,
+                        Rounding::same(6.0),
+                        Stroke::new(1.0_f32, BAR_BORDER.to_color32()),
+                    );
+                    let col_w = secondary_rect.width() / (GATE_SECONDARY_KNOBS.len() as f32);
+                    let sec_dial_d = (54.0 * scale)
+                        .clamp(34.0, 58.0)
+                        .min((secondary_rect.height() - 40.0).max(28.0));
+                    for (idx, spec) in GATE_SECONDARY_KNOBS.iter().enumerate() {
+                        let slot = Rect::from_min_size(
+                            Pos2::new(
+                                secondary_rect.left() + (idx as f32) * col_w,
+                                secondary_rect.top(),
+                            ),
+                            Vec2::new(col_w, secondary_rect.height()),
+                        );
+                        draw_gate_secondary_knob(
+                            ui,
+                            self.layout,
+                            slot,
+                            sec_dial_d,
+                            spec,
+                            active_accent,
+                            model,
+                            sink,
+                        );
+                    }
+
+                    // Bottom control bar: PRE/POST/DUAL, MANUAL/ADAPTIVE, LOOKAHEAD
+                    draw_gate_bottom_bar(ui, self.layout, bottom_rect, active_accent, model, sink);
+                });
+            });
+    }
+}
+
+fn draw_gate_chain_pill(
+    ui: &mut Ui,
+    layout: &StageLayout,
+    rect: Rect,
+    global_on: bool,
+    model: &mut UiModel,
+    sink: &mut dyn ParamEditSink,
+) {
+    let engaged = global_on && !model.params.gate.bypass;
+    let led_col = gate_state_color(model.gate_state, !engaged).to_color32();
+    let gr_norm = if engaged {
+        gate_gr_db_to_norm(model.gate_gr_db)
+    } else {
+        0.0
+    };
+
+    let power_w = (22.0 * layout.scale).clamp(18.0, 24.0);
+    let power_rect = Rect::from_min_size(rect.min, Vec2::new(power_w, rect.height()));
+    let body_rect = Rect::from_min_max(Pos2::new(power_rect.right(), rect.top()), rect.max);
+
+    let power_resp = ui.interact(
+        power_rect,
+        Id::new("chain_gate_power"),
+        Sense::click().union(Sense::focusable_noninteractive()),
+    );
+    let body_resp = ui.interact(
+        body_rect,
+        Id::new("chain_gate_open"),
+        Sense::click().union(Sense::focusable_noninteractive()),
+    );
+
+    ui.painter().rect_filled(
+        rect.translate(Vec2::new(0.0, 2.5)),
+        Rounding::same(6.0),
+        Color32::from_black_alpha(135),
+    );
+
+    let fill = if engaged {
+        PILL_ACTIVE_OLIVE.to_color32()
+    } else {
+        PILL_SURFACE.to_color32()
+    };
+    let border = if model.gate_bay_open {
+        ACID_LIME_BRIGHT.to_color32()
+    } else if engaged {
+        if model.gate_state == GateState::HoldRelease {
+            TUNER_AMBER.to_color32()
+        } else {
+            ACID_LIME.to_color32()
+        }
+    } else if power_resp.hovered() || body_resp.hovered() {
+        SLOT_BORDER_HOVER.to_color32()
+    } else {
+        PILL_BORDER.to_color32()
+    };
+    let border_w = if model.gate_bay_open {
+        1.5_f32
+    } else {
+        1.1_f32
+    };
+
+    ui.painter().rect_filled(rect, Rounding::same(6.0), fill);
+    ui.painter()
+        .rect_stroke(rect, Rounding::same(6.0), Stroke::new(border_w, border));
+
+    if power_resp.has_focus() || body_resp.has_focus() {
+        ui.painter().rect_stroke(
+            rect.expand(2.0),
+            Rounding::same(7.0),
+            Stroke::new(1.5_f32, ACID_LIME_BRIGHT.to_color32()),
+        );
+    }
+
+    // Tri-color LED indicator inside left power hit target
+    let led_center = Pos2::new(power_rect.center().x + 1.0, rect.center().y);
+    if engaged {
+        if model.gate_state == GateState::Open {
+            ui.painter().circle_filled(
+                led_center,
+                5.4,
+                Color32::from_rgba_unmultiplied(0x9E, 0xF9, 0x02, 58),
+            );
+        }
+        ui.painter().circle_filled(led_center, 3.3, led_col);
+        if model.gate_state == GateState::Closed {
+            ui.painter().circle_stroke(
+                led_center,
+                3.3,
+                Stroke::new(0.8_f32, SILKSCREEN_MUTED.to_color32()),
+            );
+        }
+    } else {
+        ui.painter().circle_filled(led_center, 3.1, led_col);
+        ui.painter().circle_stroke(
+            led_center,
+            3.1,
+            Stroke::new(1.1_f32, SILKSCREEN_MUTED.to_color32()),
+        );
+    }
+
+    // Label in right drawer-open hit target
+    let text_col = if engaged || model.gate_bay_open {
+        SILKSCREEN_IVORY.to_color32()
+    } else {
+        SILKSCREEN_MUTED.to_color32()
+    };
+    let galley = ui.painter().layout_no_wrap(
+        "GATE".to_owned(),
+        font_ui(layout.ui_font_px(0.0074)),
+        text_col,
+    );
+    let text_pos = Pos2::new(
+        body_rect.center().x - galley.size().x * 0.5 - 2.0,
+        body_rect.center().y - galley.size().y * 0.5,
+    );
+    let strike_y = body_rect.center().y;
+    let strike_x0 = text_pos.x;
+    let strike_x1 = text_pos.x + galley.size().x;
+    ui.painter().galley(text_pos, galley, text_col);
+    if !engaged {
+        ui.painter().line_segment(
+            [
+                Pos2::new(strike_x0, strike_y),
+                Pos2::new(strike_x1, strike_y),
+            ],
+            Stroke::new(1.1_f32, SILKSCREEN_MUTED.to_color32()),
+        );
+    }
+
+    // Subtle bottom interior GR bar indicator while actively attenuating
+    if gr_norm > 0.01 {
+        let bar_w = (rect.width() - 10.0) * gr_norm;
+        let bar_col = lerp_color32(
+            GATE_GR_FILL_START.to_color32(),
+            GATE_GR_FILL_DEEP.to_color32(),
+            gr_norm,
+        );
+        let bar_rect = Rect::from_min_size(
+            Pos2::new(rect.right() - 5.0 - bar_w, rect.bottom() - 2.6),
+            Vec2::new(bar_w, 2.0),
+        );
+        ui.painter()
+            .rect_filled(bar_rect, Rounding::same(1.0), bar_col);
+    }
+
+    let badge = gate_state_badge_label(model.gate_state, !engaged);
+    let power_resp = power_resp.on_hover_text(format!("Toggle Noise Gate bypass (state: {badge})"));
+    if power_resp.clicked()
+        || (power_resp.has_focus()
+            && ui.input(|i| i.key_pressed(Key::Space) || i.key_pressed(Key::Enter)))
+    {
+        model.toggle_gate_bypass(sink);
+    }
+
+    let body_resp = body_resp.on_hover_text("Open / close Comp 3 Noise Gate drawer");
+    if body_resp.clicked()
+        || (body_resp.has_focus()
+            && ui.input(|i| i.key_pressed(Key::Space) || i.key_pressed(Key::Enter)))
+    {
+        let next_open = !model.gate_bay_open;
+        model.set_gate_bay_open(next_open, sink);
+    }
+}
+
+fn draw_gate_drawer_header(
+    ui: &mut Ui,
+    layout: &StageLayout,
+    rect: Rect,
+    state_col: Color32,
+    model: &mut UiModel,
+    sink: &mut dyn ParamEditSink,
+) {
+    let engaged = !model.params.gate.bypass;
+    let pwr_rect = Rect::from_min_size(rect.min, Vec2::new(54.0, rect.height()));
+    let pwr_resp = ui.interact(
+        pwr_rect,
+        Id::new("gate_drawer_power"),
+        Sense::click().union(Sense::focusable_noninteractive()),
+    );
+    ui.painter().rect_filled(
+        pwr_rect,
+        Rounding::same(5.0),
+        if engaged {
+            PILL_ACTIVE_OLIVE.to_color32()
+        } else {
+            SLOT_RECESS.to_color32()
+        },
+    );
+    ui.painter().rect_stroke(
+        pwr_rect,
+        Rounding::same(5.0),
+        Stroke::new(
+            1.1_f32,
+            if engaged {
+                ACID_LIME.to_color32()
+            } else {
+                SLOT_BORDER.to_color32()
+            },
+        ),
+    );
+    ui.painter().text(
+        pwr_rect.center(),
+        Align2::CENTER_CENTER,
+        if engaged { "ON" } else { "BYP" },
+        font_ui(11.0),
+        if engaged {
+            SILKSCREEN_IVORY.to_color32()
+        } else {
+            SILKSCREEN_MUTED.to_color32()
+        },
+    );
+    if pwr_resp
+        .on_hover_text("Toggle Noise Gate bypass (ON / BYP)")
+        .clicked()
+    {
+        model.toggle_gate_bypass(sink);
+    }
+
+    let title_x = pwr_rect.right() + 10.0;
+    let title_galley = ui.painter().layout_no_wrap(
+        "NOISE GATE".to_owned(),
+        font_condensed(layout.ui_font_px(0.0114)),
+        SILKSCREEN_IVORY.to_color32(),
+    );
+    let title_right = title_x + title_galley.size().x;
+    ui.painter().galley(
+        Pos2::new(title_x, rect.center().y - title_galley.size().y * 0.5),
+        title_galley,
+        SILKSCREEN_IVORY.to_color32(),
+    );
+
+    // State badge pill next to title
+    let badge_text = gate_state_badge_label(model.gate_state, !engaged);
+    let badge_w = (78.0 * layout.scale).clamp(78.0, 86.0);
+    let badge_h = (rect.height() - 4.0).max(18.0);
+    let badge_rect = Rect::from_min_size(
+        Pos2::new(title_right + 10.0, rect.center().y - badge_h * 0.5),
+        Vec2::new(badge_w, badge_h),
+    );
+    ui.painter()
+        .rect_filled(badge_rect, Rounding::same(4.0), SLOT_RECESS.to_color32());
+    ui.painter().rect_stroke(
+        badge_rect,
+        Rounding::same(4.0),
+        Stroke::new(
+            1.0_f32,
+            if engaged {
+                state_col
+            } else {
+                SLOT_BORDER.to_color32()
+            },
+        ),
+    );
+    let led_pos = Pos2::new(badge_rect.left() + 9.0, badge_rect.center().y);
+    ui.painter().circle_filled(led_pos, 3.0, state_col);
+    ui.painter().text(
+        Pos2::new(badge_rect.center().x + 6.0, badge_rect.center().y),
+        Align2::CENTER_CENTER,
+        badge_text,
+        font_mono(11.0),
+        if engaged {
+            SILKSCREEN_IVORY.to_color32()
+        } else {
+            SILKSCREEN_MUTED.to_color32()
+        },
+    );
+
+    // Close (`×`) and Reset buttons on right
+    let close_w = (30.0 * layout.scale).clamp(26.0, 32.0);
+    let close_rect = Rect::from_min_size(
+        Pos2::new(rect.right() - close_w, rect.top()),
+        Vec2::new(close_w, rect.height()),
+    );
+    let close_resp = ui.interact(close_rect, Id::new("gate_drawer_close"), Sense::click());
+    ui.painter()
+        .rect_filled(close_rect, Rounding::same(4.0), SLOT_RECESS.to_color32());
+    ui.painter().rect_stroke(
+        close_rect,
+        Rounding::same(4.0),
+        Stroke::new(
+            1.0_f32,
+            if close_resp.hovered() {
+                SLOT_BORDER_HOVER.to_color32()
+            } else {
+                SLOT_BORDER.to_color32()
+            },
+        ),
+    );
+    ui.painter().text(
+        close_rect.center(),
+        Align2::CENTER_CENTER,
+        "\u{00D7}",
+        font_ui(15.0),
+        SILKSCREEN_IVORY.to_color32(),
+    );
+    if close_resp
+        .on_hover_text("Close Noise Gate drawer (Esc)")
+        .clicked()
+    {
+        model.gate_bay_open = false;
+    }
+
+    let reset_rect = Rect::from_min_size(
+        Pos2::new(close_rect.left() - 64.0, rect.top()),
+        Vec2::new(58.0, rect.height()),
+    );
+    let reset_resp = ui.interact(reset_rect, Id::new("gate_drawer_reset"), Sense::click());
+    ui.painter()
+        .rect_filled(reset_rect, Rounding::same(4.0), SLOT_RECESS.to_color32());
+    ui.painter().rect_stroke(
+        reset_rect,
+        Rounding::same(4.0),
+        Stroke::new(
+            1.0_f32,
+            if reset_resp.hovered() {
+                SLOT_BORDER_HOVER.to_color32()
+            } else {
+                SLOT_BORDER.to_color32()
+            },
+        ),
+    );
+    ui.painter().text(
+        reset_rect.center(),
+        Align2::CENTER_CENTER,
+        "RESET",
+        font_ui(11.0),
+        SILKSCREEN_MUTED.to_color32(),
+    );
+    if reset_resp
+        .on_hover_text("Reset Noise Gate parameters to defaults")
+        .clicked()
+    {
+        model.reset_all_gate_params(sink);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_gate_threshold_knob(
+    ui: &mut Ui,
+    layout: &StageLayout,
+    slot_rect: Rect,
+    accent: Color32,
+    state_col: Color32,
+    model: &mut UiModel,
+    sink: &mut dyn ParamEditSink,
+) {
+    let param = GateParamId::Threshold;
+    let id = param.id();
+    let scale = layout.scale;
+    let label_px = layout.ui_font_px(0.0088);
+    let val_px = layout.ui_font_px(0.0098);
+    let dial_d = (86.0 * scale)
+        .clamp(52.0, 92.0)
+        .min((slot_rect.height() - 46.0).max(40.0));
+    let r = dial_d * 0.5;
+    let center = Pos2::new(slot_rect.center().x, slot_rect.center().y);
+
+    let resp = ui.interact(
+        slot_rect,
+        Id::new(("gate_knob", id)),
+        Sense::click_and_drag().union(Sense::focusable_noninteractive()),
+    );
+
+    let shift_fine = ui.input(|i| i.modifiers.shift);
+    if resp.drag_started() {
+        sink.begin_extended_edit(id);
+    }
+    if resp.dragged() {
+        let dy_up = -resp.drag_delta().y;
+        if dy_up.abs() > 0.0 {
+            let cur_norm = model.gate_normalized_value(param);
+            let next_norm = apply_knob_drag_delta(cur_norm, dy_up, shift_fine);
+            model.set_gate_normalized(param, next_norm, sink);
+        }
+    }
+    if resp.drag_stopped() {
+        sink.end_extended_edit(id);
+    }
+    if resp.double_clicked() {
+        model.reset_gate_param(param, sink);
+    }
+    if resp.hovered() {
+        let scroll_y = ui.input(|i| i.smooth_scroll_delta.y);
+        if scroll_y.abs() > 0.0 {
+            let cur_norm = model.gate_normalized_value(param);
+            let next_norm = apply_scroll_delta(cur_norm, scroll_y, shift_fine);
+            sink.begin_extended_edit(id);
+            model.set_gate_normalized(param, next_norm, sink);
+            sink.end_extended_edit(id);
+        }
+    }
+    if resp.has_focus() {
+        handle_extended_keyboard_keys(ui, id, shift_fine, model, sink);
+    }
+
+    let thresh_norm = model.gate_normalized_value(param);
+    let key_norm = if model.params.gate.bypass {
+        0.0
+    } else {
+        gate_level_db_to_norm(model.gate_key_level_db)
+    };
+    let painter = ui.painter();
+
+    let start_rad = (-135.0 - 90.0_f32).to_radians();
+    let sweep_rad = 270.0_f32.to_radians();
+
+    // Outer concentric live post-SC-HPF key-level ring (-90..0 dB)
+    let key_ring_r = r + 7.5;
+    // Clears key-level ring (r+9.25), focus ring (r+11.2), and threshold marker tip (r+11.3).
+    let outer_visual_r = key_ring_r + 3.8;
+    let label_gap = 3.5_f32;
+    let label_galley = painter.layout_no_wrap(
+        "THRESHOLD".to_owned(),
+        font_ui(label_px),
+        SILKSCREEN_IVORY.to_color32(),
+    );
+    let label_half_h = label_galley.size().y * 0.5;
+    let label_y = (center.y - outer_visual_r - label_gap - label_half_h)
+        .max(slot_rect.top() + label_half_h + 1.0);
+    painter.galley(
+        Pos2::new(center.x - label_galley.size().x * 0.5, label_y - label_half_h),
+        label_galley,
+        SILKSCREEN_IVORY.to_color32(),
+    );
+    paint_arc(
+        painter,
+        center,
+        key_ring_r,
+        start_rad,
+        start_rad + sweep_rad,
+        32,
+        Stroke::new(3.5_f32, METER_WELL.to_color32()),
+    );
+    if key_norm > 0.005 {
+        let ring_col = if model.gate_key_level_db >= model.params.gate.threshold_db {
+            GATE_KEY_RING.to_color32()
+        } else {
+            state_col
+        };
+        paint_arc(
+            painter,
+            center,
+            key_ring_r,
+            start_rad,
+            start_rad + sweep_rad * key_norm,
+            32,
+            Stroke::new(3.5_f32, ring_col),
+        );
+    }
+
+    // Inner Threshold setting arc
+    let arc_r = r + 2.5;
+    paint_arc(
+        painter,
+        center,
+        arc_r,
+        start_rad,
+        start_rad + sweep_rad,
+        28,
+        Stroke::new(2.2_f32, BAR_BORDER.to_color32()),
+    );
+    if thresh_norm > 0.005 {
+        paint_arc(
+            painter,
+            center,
+            arc_r,
+            start_rad,
+            start_rad + sweep_rad * thresh_norm,
+            28,
+            Stroke::new(2.2_f32, accent),
+        );
+    }
+
+    // Threshold marker tick crossing the outer key-level ring
+    let thresh_angle = start_rad + sweep_rad * thresh_norm;
+    let m0 = Pos2::new(
+        center.x + thresh_angle.cos() * (key_ring_r - 3.8),
+        center.y + thresh_angle.sin() * (key_ring_r - 3.8),
+    );
+    let m1 = Pos2::new(
+        center.x + thresh_angle.cos() * (key_ring_r + 3.8),
+        center.y + thresh_angle.sin() * (key_ring_r + 3.8),
+    );
+    painter.line_segment(
+        [m0, m1],
+        Stroke::new(2.4_f32, GATE_THRESH_MARKER.to_color32()),
+    );
+
+    // Machined dark dial body
+    painter.circle_filled(center, r - 1.5, PILL_SURFACE.to_color32());
+    painter.circle_stroke(
+        center,
+        r - 1.5,
+        Stroke::new(
+            1.2_f32,
+            if resp.hovered() || resp.dragged() {
+                accent
+            } else {
+                SLOT_BORDER.to_color32()
+            },
+        ),
+    );
+    if resp.has_focus() {
+        painter.circle_stroke(
+            center,
+            key_ring_r + 3.0,
+            Stroke::new(1.4_f32, ACID_LIME_BRIGHT.to_color32()),
+        );
+    }
+
+    // Pointer indicator line
+    let p0 = Pos2::new(
+        center.x + thresh_angle.cos() * (r * 0.24),
+        center.y + thresh_angle.sin() * (r * 0.24),
+    );
+    let p1 = Pos2::new(
+        center.x + thresh_angle.cos() * (r * 0.80),
+        center.y + thresh_angle.sin() * (r * 0.80),
+    );
+    painter.line_segment(
+        [p0, p1],
+        Stroke::new(
+            2.8_f32,
+            if resp.hovered() || resp.dragged() {
+                accent
+            } else {
+                SILKSCREEN_IVORY.to_color32()
+            },
+        ),
+    );
+
+    let plain = model
+        .params
+        .get_extended_param(id)
+        .unwrap_or_else(|| param.descriptor().default);
+    let val_str = format_gate_param_value(id, plain);
+    let val_galley = painter.layout_no_wrap(
+        val_str,
+        font_mono(val_px),
+        SILKSCREEN_BRASS.to_color32(),
+    );
+    let val_half_h = val_galley.size().y * 0.5;
+    let val_y = (center.y + outer_visual_r + label_gap + val_half_h)
+        .min(slot_rect.bottom() - val_half_h - 1.0);
+    painter.galley(
+        Pos2::new(center.x - val_galley.size().x * 0.5, val_y - val_half_h),
+        val_galley,
+        SILKSCREEN_BRASS.to_color32(),
+    );
+
+    let _ = resp.on_hover_text(
+        "Threshold (-90..0 dB) with live post-SC-HPF key level ring — drag to adjust, Shift for fine, double-click to reset",
+    );
+}
+
+fn draw_gate_gr_meter(
+    ui: &mut Ui,
+    layout: &StageLayout,
+    rect: Rect,
+    state_col: Color32,
+    model: &UiModel,
+) {
+    let pad_x = (16.0 * layout.scale).clamp(10.0, 18.0);
+    let inner = rect.shrink2(Vec2::new(pad_x, (12.0 * layout.scale).clamp(8.0, 16.0)));
+    let painter = ui.painter();
+    let bypassed = model.params.gate.bypass;
+
+    let gr_db = if bypassed || !model.gate_gr_db.is_finite() {
+        0.0
+    } else {
+        model.gate_gr_db.clamp(-80.0, 0.0)
+    };
+    let gr_norm = gate_gr_db_to_norm(gr_db);
+    let key_db = if bypassed || !model.gate_key_level_db.is_finite() {
+        -120.0
+    } else {
+        model.gate_key_level_db.clamp(-120.0, 0.0)
+    };
+
+    // Header row: "GAIN REDUCTION" left, numeric dB readout right
+    let top_y = inner.top() + 10.0;
+    painter.text(
+        Pos2::new(inner.left(), top_y),
+        Align2::LEFT_CENTER,
+        "GAIN REDUCTION",
+        font_condensed(layout.ui_font_px(0.0094)),
+        SILKSCREEN_BRASS.to_color32(),
+    );
+    let gr_readout = if gr_db.abs() < 0.05 {
+        "0.0 dB".to_owned()
+    } else {
+        format!("{gr_db:.1} dB")
+    };
+    painter.text(
+        Pos2::new(inner.right(), top_y),
+        Align2::RIGHT_CENTER,
+        gr_readout,
+        font_mono(layout.ui_font_px(0.0112)),
+        if gr_norm > 0.02 {
+            GATE_GR_FILL_START.to_color32()
+        } else {
+            SILKSCREEN_IVORY.to_color32()
+        },
+    );
+
+    // Horizontal GR bar well (0 dB on right, -80 dB on left)
+    let bar_h = (26.0 * layout.scale).clamp(18.0, 28.0);
+    let bar_y = inner.center().y - bar_h * 0.5;
+    let bar_rect = Rect::from_min_size(
+        Pos2::new(inner.left(), bar_y),
+        Vec2::new(inner.width(), bar_h),
+    );
+    painter.rect_filled(bar_rect, Rounding::same(4.0), METER_WELL.to_color32());
+    painter.rect_stroke(
+        bar_rect,
+        Rounding::same(4.0),
+        Stroke::new(1.0_f32, BAR_BORDER.to_color32()),
+    );
+
+    // Subtle segmented GR bar fill growing leftward from 0 dB
+    let segments = 32usize;
+    let fill_inner = bar_rect.shrink(3.0);
+    let seg_gap = 2.0_f32;
+    let seg_w =
+        ((fill_inner.width() - seg_gap * (segments as f32 - 1.0)) / segments as f32).max(1.5);
+    let lit_count = if gr_norm > 0.005 {
+        (gr_norm * segments as f32).ceil() as usize
+    } else {
+        0
+    };
+    for i in 0..segments {
+        // Index 0 = rightmost (0 dB), index segments-1 = leftmost (-80 dB)
+        let sx = fill_inner.right() - seg_w - (i as f32) * (seg_w + seg_gap);
+        let seg_rect = Rect::from_min_size(
+            Pos2::new(sx, fill_inner.top()),
+            Vec2::new(seg_w, fill_inner.height()),
+        );
+        let col = if i < lit_count {
+            let t = (i as f32) / (segments.saturating_sub(1) as f32).max(1.0);
+            lerp_color32(
+                GATE_GR_FILL_START.to_color32(),
+                GATE_GR_FILL_DEEP.to_color32(),
+                t,
+            )
+        } else {
+            METER_UNLIT.to_color32()
+        };
+        painter.rect_filled(seg_rect, Rounding::same(1.5), col);
+    }
+
+    // Scale labels below the bar: -80, -60, -40, -20, 0 dB
+    let tick_y = bar_rect.bottom() + 9.0;
+    for (frac, label) in [
+        (0.0_f32, "-80"),
+        (0.25, "-60"),
+        (0.5, "-40"),
+        (0.75, "-20"),
+        (1.0, "0 dB"),
+    ] {
+        let tx = fill_inner.left() + fill_inner.width() * frac;
+        let align = if frac == 0.0 {
+            Align2::LEFT_CENTER
+        } else if frac == 1.0 {
+            Align2::RIGHT_CENTER
+        } else {
+            Align2::CENTER_CENTER
+        };
+        painter.text(
+            Pos2::new(tx, tick_y),
+            align,
+            label,
+            font_mono(11.0),
+            SILKSCREEN_MUTED.to_color32(),
+        );
+    }
+
+    // Bottom info line: KEY level readout + state dot
+    let bot_y = inner.bottom() - 8.0;
+    let key_str = if bypassed || key_db <= -119.5 {
+        "KEY  -inf dB".to_owned()
+    } else {
+        format!("KEY  {key_db:.1} dB")
+    };
+    painter.text(
+        Pos2::new(inner.left(), bot_y),
+        Align2::LEFT_CENTER,
+        key_str,
+        font_mono(11.0),
+        SILKSCREEN_BRASS.to_color32(),
+    );
+
+    let state_label = gate_state_badge_label(model.gate_state, bypassed);
+    let state_galley = painter.layout_no_wrap(
+        state_label.to_owned(),
+        font_mono(11.0),
+        if bypassed {
+            SILKSCREEN_MUTED.to_color32()
+        } else {
+            SILKSCREEN_IVORY.to_color32()
+        },
+    );
+    let state_right = inner.right();
+    let text_x = state_right - state_galley.size().x;
+    painter.galley(
+        Pos2::new(text_x, bot_y - state_galley.size().y * 0.5),
+        state_galley,
+        if bypassed {
+            SILKSCREEN_MUTED.to_color32()
+        } else {
+            SILKSCREEN_IVORY.to_color32()
+        },
+    );
+    painter.circle_filled(Pos2::new(text_x - 8.0, bot_y), 3.3, state_col);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_gate_secondary_knob(
+    ui: &mut Ui,
+    layout: &StageLayout,
+    slot_rect: Rect,
+    dial_diameter: f32,
+    spec: &GateKnobSpec,
+    accent: Color32,
+    model: &mut UiModel,
+    sink: &mut dyn ParamEditSink,
+) {
+    let param = spec.param;
+    let id = param.id();
+    let label_px = layout.ui_font_px(0.0076);
+    let val_px = layout.ui_font_px(0.0080);
+
+    let center = Pos2::new(slot_rect.center().x, slot_rect.center().y);
+    let r = dial_diameter * 0.5;
+
+    let resp = ui.interact(
+        slot_rect,
+        Id::new(("gate_knob", id)),
+        Sense::click_and_drag().union(Sense::focusable_noninteractive()),
+    );
+
+    let shift_fine = ui.input(|i| i.modifiers.shift);
+    if resp.drag_started() {
+        sink.begin_extended_edit(id);
+    }
+    if resp.dragged() {
+        let dy_up = -resp.drag_delta().y;
+        if dy_up.abs() > 0.0 {
+            let cur_norm = model.gate_normalized_value(param);
+            let next_norm = apply_knob_drag_delta(cur_norm, dy_up, shift_fine);
+            model.set_gate_normalized(param, next_norm, sink);
+        }
+    }
+    if resp.drag_stopped() {
+        sink.end_extended_edit(id);
+    }
+    if resp.double_clicked() {
+        model.reset_gate_param(param, sink);
+    }
+    if resp.hovered() {
+        let scroll_y = ui.input(|i| i.smooth_scroll_delta.y);
+        if scroll_y.abs() > 0.0 {
+            let cur_norm = model.gate_normalized_value(param);
+            let next_norm = apply_scroll_delta(cur_norm, scroll_y, shift_fine);
+            sink.begin_extended_edit(id);
+            model.set_gate_normalized(param, next_norm, sink);
+            sink.end_extended_edit(id);
+        }
+    }
+    if resp.has_focus() {
+        handle_extended_keyboard_keys(ui, id, shift_fine, model, sink);
+    }
+
+    let norm = model.gate_normalized_value(param);
+    let painter = ui.painter();
+
+    let start_rad = (-135.0 - 90.0_f32).to_radians();
+    let sweep_rad = 270.0_f32.to_radians();
+    let arc_r = r + 2.8;
+    // Clears arc outer edge (arc_r + 1.1) and focus ring outer edge (arc_r + 2.5 + 0.7).
+    let outer_visual_r = arc_r + 3.2;
+    let label_gap = 2.5_f32;
+    let label_galley = painter.layout_no_wrap(
+        spec.label.to_owned(),
+        font_ui(label_px),
+        SILKSCREEN_MUTED.to_color32(),
+    );
+    let label_half_h = label_galley.size().y * 0.5;
+    let label_y = (center.y - outer_visual_r - label_gap - label_half_h)
+        .max(slot_rect.top() + label_half_h + 1.0);
+    painter.galley(
+        Pos2::new(center.x - label_galley.size().x * 0.5, label_y - label_half_h),
+        label_galley,
+        SILKSCREEN_MUTED.to_color32(),
+    );
+    paint_arc(
+        painter,
+        center,
+        arc_r,
+        start_rad,
+        start_rad + sweep_rad,
+        24,
+        Stroke::new(2.2_f32, BAR_BORDER.to_color32()),
+    );
+    if norm > 0.005 {
+        paint_arc(
+            painter,
+            center,
+            arc_r,
+            start_rad,
+            start_rad + sweep_rad * norm,
+            24,
+            Stroke::new(2.2_f32, accent),
+        );
+    }
+
+    painter.circle_filled(center, r - 1.5, PILL_SURFACE.to_color32());
+    painter.circle_stroke(
+        center,
+        r - 1.5,
+        Stroke::new(
+            1.1_f32,
+            if resp.hovered() || resp.dragged() {
+                accent
+            } else {
+                SLOT_BORDER.to_color32()
+            },
+        ),
+    );
+    if resp.has_focus() {
+        painter.circle_stroke(
+            center,
+            arc_r + 2.5,
+            Stroke::new(1.4_f32, ACID_LIME_BRIGHT.to_color32()),
+        );
+    }
+
+    let ptr_angle = start_rad + sweep_rad * norm;
+    let p0 = Pos2::new(
+        center.x + ptr_angle.cos() * (r * 0.25),
+        center.y + ptr_angle.sin() * (r * 0.25),
+    );
+    let p1 = Pos2::new(
+        center.x + ptr_angle.cos() * (r * 0.78),
+        center.y + ptr_angle.sin() * (r * 0.78),
+    );
+    painter.line_segment(
+        [p0, p1],
+        Stroke::new(
+            2.1_f32,
+            if resp.hovered() || resp.dragged() {
+                accent
+            } else {
+                SILKSCREEN_IVORY.to_color32()
+            },
+        ),
+    );
+
+    let plain = model
+        .params
+        .get_extended_param(id)
+        .unwrap_or_else(|| param.descriptor().default);
+    let val_str = format_gate_param_value(id, plain);
+    let val_galley = painter.layout_no_wrap(
+        val_str,
+        font_mono(val_px),
+        SILKSCREEN_BRASS.to_color32(),
+    );
+    let val_half_h = val_galley.size().y * 0.5;
+    let val_y = (center.y + outer_visual_r + label_gap + val_half_h)
+        .min(slot_rect.bottom() - val_half_h - 1.0);
+    painter.galley(
+        Pos2::new(center.x - val_galley.size().x * 0.5, val_y - val_half_h),
+        val_galley,
+        SILKSCREEN_BRASS.to_color32(),
+    );
+
+    let _ = resp.on_hover_text(format!(
+        "{} — drag to adjust, Shift for fine, double-click to reset",
+        param.descriptor().name
+    ));
+}
+
+fn draw_gate_bottom_bar(
+    ui: &mut Ui,
+    layout: &StageLayout,
+    rect: Rect,
+    accent: Color32,
+    model: &mut UiModel,
+    sink: &mut dyn ParamEditSink,
+) {
+    ui.painter()
+        .rect_filled(rect, Rounding::same(6.0), SLOT_RECESS.to_color32());
+    ui.painter().rect_stroke(
+        rect,
+        Rounding::same(6.0),
+        Stroke::new(1.0_f32, BAR_BORDER.to_color32()),
+    );
+
+    let scale = layout.scale;
+    let btn_h = (rect.height() - 10.0).max(24.0);
+    let btn_y = rect.center().y - btn_h * 0.5;
+    let bypassed = model.params.gate.bypass;
+
+    // 1. Left: PRE / POST / DUAL segmented switch (ID 32)
+    let pos_x = rect.left() + 10.0;
+    let seg_w = (54.0 * scale).clamp(46.0, 58.0);
+    let pos_group_rect =
+        Rect::from_min_size(Pos2::new(pos_x, btn_y), Vec2::new(seg_w * 3.0, btn_h));
+    ui.painter().rect_filled(
+        pos_group_rect,
+        Rounding::same(4.0),
+        HEADER_CHARCOAL.to_color32(),
+    );
+    ui.painter().rect_stroke(
+        pos_group_rect,
+        Rounding::same(4.0),
+        Stroke::new(1.0_f32, SLOT_BORDER.to_color32()),
+    );
+    for (idx, pos) in GatePosition::ALL.into_iter().enumerate() {
+        let seg_rect = Rect::from_min_size(
+            Pos2::new(pos_x + (idx as f32) * seg_w, btn_y),
+            Vec2::new(seg_w, btn_h),
+        );
+        let selected = model.params.gate.position == pos;
+        let resp = ui.interact(
+            seg_rect,
+            Id::new(("gate_pos", pos.index())),
+            Sense::click().union(Sense::focusable_noninteractive()),
+        );
+        if selected {
+            ui.painter().rect_filled(
+                seg_rect.shrink(1.0),
+                Rounding::same(3.0),
+                if bypassed {
+                    PILL_SURFACE.to_color32()
+                } else {
+                    PILL_ACTIVE_OLIVE.to_color32()
+                },
+            );
+            ui.painter().rect_stroke(
+                seg_rect.shrink(1.0),
+                Rounding::same(3.0),
+                Stroke::new(1.0_f32, accent),
+            );
+        }
+        ui.painter().text(
+            seg_rect.center(),
+            Align2::CENTER_CENTER,
+            pos.label(),
+            font_ui(11.0),
+            if selected {
+                SILKSCREEN_IVORY.to_color32()
+            } else {
+                SILKSCREEN_MUTED.to_color32()
+            },
+        );
+        if resp
+            .on_hover_text(format!("Gate placement: {}", pos.label()))
+            .clicked()
+        {
+            model.set_gate_position(pos, sink);
+        }
+    }
+
+    // 2. Center: MANUAL / ADAPTIVE segmented switch (ID 33)
+    let mode_w = (76.0 * scale).clamp(66.0, 82.0);
+    let mode_total_w = mode_w * 2.0;
+    let mode_x = rect.center().x - mode_total_w * 0.5;
+    let mode_group_rect =
+        Rect::from_min_size(Pos2::new(mode_x, btn_y), Vec2::new(mode_total_w, btn_h));
+    ui.painter().rect_filled(
+        mode_group_rect,
+        Rounding::same(4.0),
+        HEADER_CHARCOAL.to_color32(),
+    );
+    ui.painter().rect_stroke(
+        mode_group_rect,
+        Rounding::same(4.0),
+        Stroke::new(1.0_f32, SLOT_BORDER.to_color32()),
+    );
+    for (idx, mode) in GateMode::ALL.into_iter().enumerate() {
+        let seg_rect = Rect::from_min_size(
+            Pos2::new(mode_x + (idx as f32) * mode_w, btn_y),
+            Vec2::new(mode_w, btn_h),
+        );
+        let selected = model.params.gate.mode == mode;
+        let resp = ui.interact(
+            seg_rect,
+            Id::new(("gate_mode", mode.index())),
+            Sense::click().union(Sense::focusable_noninteractive()),
+        );
+        if selected {
+            ui.painter().rect_filled(
+                seg_rect.shrink(1.0),
+                Rounding::same(3.0),
+                if bypassed {
+                    PILL_SURFACE.to_color32()
+                } else {
+                    PILL_ACTIVE_OLIVE.to_color32()
+                },
+            );
+            ui.painter().rect_stroke(
+                seg_rect.shrink(1.0),
+                Rounding::same(3.0),
+                Stroke::new(1.0_f32, accent),
+            );
+        }
+        ui.painter().text(
+            seg_rect.center(),
+            Align2::CENTER_CENTER,
+            mode.label(),
+            font_ui(11.0),
+            if selected {
+                SILKSCREEN_IVORY.to_color32()
+            } else {
+                SILKSCREEN_MUTED.to_color32()
+            },
+        );
+        if resp
+            .on_hover_text(format!("Gate release mode: {}", mode.label()))
+            .clicked()
+        {
+            model.set_gate_mode(mode, sink);
+        }
+    }
+
+    // 3. Right: LOOKAHEAD toggle (ID 34) with "1.5 ms" latency hint when ON
+    let la_on = model.params.gate.lookahead;
+    let la_w = (106.0 * scale).clamp(90.0, 114.0);
+    let la_rect = Rect::from_min_size(
+        Pos2::new(rect.right() - 10.0 - la_w, btn_y),
+        Vec2::new(la_w, btn_h),
+    );
+    let la_resp = ui.interact(
+        la_rect,
+        Id::new("gate_lookahead_btn"),
+        Sense::click().union(Sense::focusable_noninteractive()),
+    );
+    ui.painter().rect_filled(
+        la_rect,
+        Rounding::same(5.0),
+        if la_on {
+            GATE_LOOKAHEAD_FILL.to_color32()
+        } else {
+            HEADER_CHARCOAL.to_color32()
+        },
+    );
+    ui.painter().rect_stroke(
+        la_rect,
+        Rounding::same(5.0),
+        Stroke::new(
+            if la_on { 1.3_f32 } else { 1.0_f32 },
+            if la_on {
+                GATE_LOOKAHEAD_ACCENT.to_color32()
+            } else if la_resp.hovered() {
+                SLOT_BORDER_HOVER.to_color32()
+            } else {
+                SLOT_BORDER.to_color32()
+            },
+        ),
+    );
+    ui.painter().text(
+        la_rect.center(),
+        Align2::CENTER_CENTER,
+        "LOOKAHEAD",
+        font_ui(11.0),
+        if la_on {
+            GATE_LOOKAHEAD_ACCENT.to_color32()
+        } else {
+            SILKSCREEN_MUTED.to_color32()
+        },
+    );
+    if la_on {
+        let hint_w = (50.0 * scale).clamp(44.0, 54.0);
+        let hint_rect = Rect::from_min_size(
+            Pos2::new(la_rect.left() - hint_w - 6.0, btn_y),
+            Vec2::new(hint_w, btn_h),
+        );
+        ui.painter().text(
+            hint_rect.center(),
+            Align2::CENTER_CENTER,
+            "1.5 ms",
+            font_mono(11.0),
+            GATE_LOOKAHEAD_ACCENT.to_color32(),
+        );
+    }
+    if la_resp
+        .on_hover_text("Enable 1.5 ms lookahead buffer (reports PDC latency to host)")
+        .clicked()
+    {
+        model.toggle_gate_lookahead(sink);
+    }
+}
+
+fn lerp_color32(a: Color32, b: Color32, t: f32) -> Color32 {
+    let k = t.clamp(0.0, 1.0);
+    let ch = |x: u8, y: u8| ((x as f32) + ((y as f32) - (x as f32)) * k).round() as u8;
+    Color32::from_rgba_unmultiplied(ch(a.r(), b.r()), ch(a.g(), b.g()), ch(a.b(), b.b()), 255)
+}
+
 // ==================== 10. AIDA REVERB BAY (TICKET-030) ====================
 
 /// Valhalla-style 3-zone Comp 3 Reverb FX Bay overlay (`AidaReverbBay`, `TICKET-030`).
@@ -2597,6 +3981,7 @@ fn draw_reverb_chain_pill(
         let next_open = !model.reverb_bay_open;
         model.reverb_bay_open = next_open;
         if next_open {
+            model.gate_bay_open = false;
             if model.params.tuner.active {
                 model.set_tuner_active(false, sink);
             }

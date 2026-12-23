@@ -21,8 +21,8 @@ use crate::theme::{
 };
 use crate::widgets::{
     draw_gear_icon, draw_tuning_fork_icon, paint_textured_rect_uv, AidaBatSwitch, AidaFineTuneBar,
-    AidaHeaderFileSlot, AidaKnob, AidaPowerJewel, AidaReverbBay, AidaSignalChainStrip,
-    AidaStandaloneSettingsModal, AidaTunerOverlay,
+    AidaGateDrawer, AidaHeaderFileSlot, AidaKnob, AidaPowerJewel, AidaReverbBay,
+    AidaSignalChainStrip, AidaStandaloneSettingsModal, AidaTunerOverlay,
 };
 
 /// Named `egui::FontFamily` key for `Lexend` display lettering.
@@ -242,6 +242,8 @@ impl AidaUiApp {
             } else if pressed_esc {
                 if model.params.tuner.active {
                     model.set_tuner_active(false, sink);
+                } else if model.gate_bay_open {
+                    model.gate_bay_open = false;
                 } else if model.reverb_bay_open {
                     model.reverb_bay_open = false;
                 } else if let Some(audio) = &mut model.standalone_audio {
@@ -282,6 +284,7 @@ impl AidaUiApp {
 
         AidaStandaloneSettingsModal::new(&layout).show(ctx, model, sink);
         AidaReverbBay::new(&layout).show(ctx, model, sink);
+        AidaGateDrawer::new(&layout).show(ctx, model, sink);
         AidaTunerOverlay::new(&layout).show(ctx, model, sink);
     }
 }
@@ -513,6 +516,7 @@ fn draw_top_header_bar(
             let next_open = !audio.settings_open;
             audio.settings_open = next_open;
             if next_open {
+                model.gate_bay_open = false;
                 model.reverb_bay_open = false;
                 if model.params.tuner.active {
                     model.set_tuner_active(false, sink);

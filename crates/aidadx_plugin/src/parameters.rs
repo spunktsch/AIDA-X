@@ -35,6 +35,9 @@ use nih_plug::params::persist::{self, PersistentField};
 use nih_plug::prelude::*;
 use nih_plug::wrapper::state::ParamValue;
 
+pub use aidadx_core::pipeline::gate::{
+    GateMode, GateParams, GatePosition, GATE_PARAMETERS, GATE_PARAM_COUNT,
+};
 pub use aidadx_core::pipeline::params::{
     EqPosition, MidType, ParamSnapshot, STATE_DEFAULT_FILE, STATE_KEY_CABINET, STATE_KEY_MODEL,
 };
@@ -46,10 +49,11 @@ pub use aidadx_core::pipeline::tuner::{
     TUNER_PARAM_COUNT,
 };
 
-/// Total number of extended (Tuner + Reverb) host-visible parameters (`5 + 20 = 25`).
-pub const EXTENDED_PARAMETER_COUNT: usize = TUNER_PARAM_COUNT + REVERB_PARAM_COUNT;
+/// Total number of extended (Gate + Tuner + Reverb) host-visible parameters (`11 + 5 + 20 = 36`).
+pub const EXTENDED_PARAMETER_COUNT: usize =
+    GATE_PARAM_COUNT + TUNER_PARAM_COUNT + REVERB_PARAM_COUNT;
 
-/// Total number of host-visible parameters exposed through nih-plug (`21 legacy + 25 extended = 46`).
+/// Total number of host-visible parameters exposed through nih-plug (`21 legacy + 36 extended = 57`).
 pub const TOTAL_NIH_PLUG_PARAMETERS: usize = PARAMETER_SYMBOLS.len() + EXTENDED_PARAMETER_COUNT;
 
 /// `nih-plug` `Enum` mirror for [`EqPosition`] (`enum EqPos` / `kEQPOS`: `POST = 0`, `PRE = 1`).
@@ -109,6 +113,69 @@ impl From<MidType> for MidTypeParam {
         match v {
             MidType::Peak => Self::Peak,
             MidType::Bandpass => Self::Bandpass,
+        }
+    }
+}
+
+/// `nih-plug` `Enum` mirror for [`GatePosition`] (`GATE_POS`, ID `32`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Enum)]
+pub enum GatePosParam {
+    #[id = "pre"]
+    #[name = "PRE"]
+    Pre,
+    #[id = "post"]
+    #[name = "POST"]
+    Post,
+    #[id = "dual"]
+    #[name = "DUAL"]
+    Dual,
+}
+
+impl From<GatePosParam> for GatePosition {
+    fn from(v: GatePosParam) -> Self {
+        match v {
+            GatePosParam::Pre => Self::Pre,
+            GatePosParam::Post => Self::Post,
+            GatePosParam::Dual => Self::Dual,
+        }
+    }
+}
+
+impl From<GatePosition> for GatePosParam {
+    fn from(v: GatePosition) -> Self {
+        match v {
+            GatePosition::Pre => Self::Pre,
+            GatePosition::Post => Self::Post,
+            GatePosition::Dual => Self::Dual,
+        }
+    }
+}
+
+/// `nih-plug` `Enum` mirror for [`GateMode`] (`GATE_MODE`, ID `33`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Enum)]
+pub enum GateModeParam {
+    #[id = "manual"]
+    #[name = "MANUAL"]
+    Manual,
+    #[id = "adaptive"]
+    #[name = "ADAPTIVE"]
+    Adaptive,
+}
+
+impl From<GateModeParam> for GateMode {
+    fn from(v: GateModeParam) -> Self {
+        match v {
+            GateModeParam::Manual => Self::Manual,
+            GateModeParam::Adaptive => Self::Adaptive,
+        }
+    }
+}
+
+impl From<GateMode> for GateModeParam {
+    fn from(v: GateMode) -> Self {
+        match v {
+            GateMode::Manual => Self::Manual,
+            GateMode::Adaptive => Self::Adaptive,
         }
     }
 }
@@ -399,7 +466,7 @@ pub fn dpf_compatible_param_id(symbol: &str, target: u32) -> String {
 pub struct AidaParams {
     /// String IDs handed to nih-plug, in [`PARAMETER_SYMBOLS`] order (legacy `0..=20`).
     ids: [String; PARAMETER_SYMBOLS.len()],
-    /// String IDs handed to nih-plug for the 25 extended parameters (`35..=39`, `56..=75`).
+    /// String IDs handed to nih-plug for the 36 extended parameters (`24..=34`, `35..=39`, `56..=75`).
     extended_ids: [String; EXTENDED_PARAMETER_COUNT],
     scheme: ParamIdScheme,
 
@@ -445,6 +512,30 @@ pub struct AidaParams {
     pub param2: FloatParam,
     /// `kParameterDCBLOCKER`
     pub dc_blocker: BoolParam,
+
+    // --- Key-Input Noise Gate parameters (24..=34, TICKET-027) ---
+    /// `GATE_BYPASS` (24): bypass noise gate (default `true`, NOT host-bypass).
+    pub gate_bypass: BoolParam,
+    /// `GATE_THRESH` (25): open threshold in dBFS (`-90.0..=0.0 dB`, default `-50.0`).
+    pub gate_thresh: FloatParam,
+    /// `GATE_HYST` (26): hysteresis below threshold (`0.0..=12.0 dB`, default `4.0`).
+    pub gate_hyst: FloatParam,
+    /// `GATE_ATTACK` (27): attack time (`0.1..=50.0 ms`, default `0.5`).
+    pub gate_attack: FloatParam,
+    /// `GATE_HOLD` (28): hold time (`0.0..=500.0 ms`, default `15.0`).
+    pub gate_hold: FloatParam,
+    /// `GATE_RELEASE` (29): release time (`10.0..=1000.0 ms`, default `80.0`).
+    pub gate_release: FloatParam,
+    /// `GATE_RANGE` (30): floor / attenuation range (`-80.0..=0.0 dB`, default `-80.0`).
+    pub gate_range: FloatParam,
+    /// `GATE_SC_HPF` (31): sidechain high-pass cutoff (`20.0..=400.0 Hz`, log skew, default `80.0`).
+    pub gate_sc_hpf: FloatParam,
+    /// `GATE_POS` (32): VCA placement (`PRE` / `POST` / `DUAL`, default `DUAL`).
+    pub gate_pos: EnumParam<GatePosParam>,
+    /// `GATE_MODE` (33): release mode (`MANUAL` / `ADAPTIVE`, default `ADAPTIVE`).
+    pub gate_mode: EnumParam<GateModeParam>,
+    /// `GATE_LOOKAHEAD` (34): optional `1.5 ms` lookahead delay (default `false`).
+    pub gate_lookahead: BoolParam,
 
     // --- Chromatic Tuner parameters (35..=39, TICKET-028) ---
     /// `TUNER_ACTIVE` (35): enable tuner overlay & DI tap (default `false`).
@@ -627,10 +718,12 @@ impl AidaParams {
     /// Create the parameters with DPF-compatible host IDs for `scheme`.
     pub fn new(scheme: ParamIdScheme) -> Self {
         let extended_ids = std::array::from_fn(|i| {
-            let desc = if i < TUNER_PARAM_COUNT {
-                &TUNER_PARAMETERS[i]
+            let desc = if i < GATE_PARAM_COUNT {
+                &GATE_PARAMETERS[i]
+            } else if i < GATE_PARAM_COUNT + TUNER_PARAM_COUNT {
+                &TUNER_PARAMETERS[i - GATE_PARAM_COUNT]
             } else {
-                &REVERB_PARAMETERS[i - TUNER_PARAM_COUNT]
+                &REVERB_PARAMETERS[i - GATE_PARAM_COUNT - TUNER_PARAM_COUNT]
             };
             dpf_compatible_param_id(desc.symbol, desc.id)
         });
@@ -674,6 +767,19 @@ impl AidaParams {
             param1: linear("PARAM1", 0.0, 0.0, 1.0, ""),
             param2: linear("PARAM2", 0.0, 0.0, 1.0, ""),
             dc_blocker: on_off("DCBLOCKER", true),
+
+            // Key-Input Noise Gate (24..=34)
+            gate_bypass: on_off("Gate Bypass", true),
+            gate_thresh: linear("Threshold", -50.0, -90.0, 0.0, " dB"),
+            gate_hyst: linear("Hysteresis", 4.0, 0.0, 12.0, " dB"),
+            gate_attack: linear("Attack", 0.5, 0.1, 50.0, " ms"),
+            gate_hold: linear("Hold", 15.0, 0.0, 500.0, " ms"),
+            gate_release: linear("Release", 80.0, 10.0, 1000.0, " ms"),
+            gate_range: linear("Floor / Range", -80.0, -80.0, 0.0, " dB"),
+            gate_sc_hpf: skewed("Sidechain HPF", 80.0, 20.0, 400.0, -1.5, " Hz", 0),
+            gate_pos: EnumParam::new("Placement", GatePosParam::Dual),
+            gate_mode: EnumParam::new("Release Mode", GateModeParam::Adaptive),
+            gate_lookahead: on_off("Lookahead", false),
 
             // Chromatic Tuner (35..=39)
             tuner_active: on_off("Tuner Open", false),
@@ -747,9 +853,20 @@ impl AidaParams {
         ]
     }
 
-    /// Parameter pointers for the 25 extended parameters (`35..=39`, `56..=75`).
+    /// Parameter pointers for the 36 extended parameters (`24..=34`, `35..=39`, `56..=75`).
     fn extended_param_ptrs(&self) -> [ParamPtr; EXTENDED_PARAMETER_COUNT] {
         [
+            self.gate_bypass.as_ptr(),
+            self.gate_thresh.as_ptr(),
+            self.gate_hyst.as_ptr(),
+            self.gate_attack.as_ptr(),
+            self.gate_hold.as_ptr(),
+            self.gate_release.as_ptr(),
+            self.gate_range.as_ptr(),
+            self.gate_sc_hpf.as_ptr(),
+            self.gate_pos.as_ptr(),
+            self.gate_mode.as_ptr(),
+            self.gate_lookahead.as_ptr(),
             self.tuner_active.as_ptr(),
             self.tuner_mute.as_ptr(),
             self.tuner_ref_a4.as_ptr(),
@@ -799,24 +916,30 @@ pub fn migrate_symbol_keys<V>(params: &mut BTreeMap<String, V>, scheme: ParamIdS
     }
 }
 
-/// Populate canonical defaults for any omitted extended Tuner (`35..=39`) or
+/// Populate canonical defaults for any omitted extended Gate (`24..=34`), Tuner (`35..=39`), or
 /// Reverb (`56..=75`) parameters in a `PluginState` parameter map.
 ///
 /// `nih-plug::wrapper::state::deserialize_object` only updates parameters whose
 /// keys are present in `state.params`. Legacy C++/DPF blobs and legacy v1.2.x
 /// Rust JSON states contain only the 21 legacy parameter keys, so without this
-/// step loading a legacy preset onto a live instance with active Tuner or Reverb
+/// step loading a legacy preset onto a live instance with active Gate, Tuner, or Reverb
 /// would leak the previous dirty extended values.
 ///
 /// Present keys are untouched (`.entry(key).or_insert(...)`), so v1.3+ presets
 /// preserve all explicitly saved extended parameter values.
 pub fn populate_missing_extended_defaults(params: &mut BTreeMap<String, ParamValue>) {
-    for desc in TUNER_PARAMETERS.iter().chain(REVERB_PARAMETERS.iter()) {
+    for desc in GATE_PARAMETERS
+        .iter()
+        .chain(TUNER_PARAMETERS.iter())
+        .chain(REVERB_PARAMETERS.iter())
+    {
         let key = dpf_compatible_param_id(desc.symbol, desc.id);
         let default_value = if desc.is_bool {
             ParamValue::Bool(desc.default > 0.5)
         } else if desc.is_enum {
             match desc.id {
+                32 => ParamValue::String(String::from("dual")),
+                33 => ParamValue::String(String::from("adaptive")),
                 38 => ParamValue::String(String::from("needle")),
                 39 => ParamValue::String(String::from("sharp")),
                 57 => ParamValue::String(String::from("concert_hall")),
@@ -844,7 +967,9 @@ unsafe impl Params for AidaParams {
                     .zip(self.extended_param_ptrs())
                     .enumerate()
                     .map(|(i, (id, ptr))| {
-                        let group = if i < TUNER_PARAM_COUNT {
+                        let group = if i < GATE_PARAM_COUNT {
+                            String::from("Gate")
+                        } else if i < GATE_PARAM_COUNT + TUNER_PARAM_COUNT {
                             String::from("Tuner")
                         } else {
                             String::from("Reverb")
@@ -911,6 +1036,19 @@ impl AidaParams {
             param1: self.param1.value(),
             param2: self.param2.value(),
             dc_blocker: self.dc_blocker.value(),
+            gate: GateParams {
+                bypass: self.gate_bypass.value(),
+                threshold_db: self.gate_thresh.value(),
+                hysteresis_db: self.gate_hyst.value(),
+                attack_ms: self.gate_attack.value(),
+                hold_ms: self.gate_hold.value(),
+                release_ms: self.gate_release.value(),
+                range_db: self.gate_range.value(),
+                sc_hpf_hz: self.gate_sc_hpf.value(),
+                position: self.gate_pos.value().into(),
+                mode: self.gate_mode.value().into(),
+                lookahead: self.gate_lookahead.value(),
+            },
             tuner: TunerParams {
                 active: self.tuner_active.value(),
                 mute: self.tuner_mute.value(),
@@ -1014,7 +1152,10 @@ mod tests {
             PARAMETER_SYMBOLS
         );
 
-        let extended_descs = TUNER_PARAMETERS.iter().chain(REVERB_PARAMETERS.iter());
+        let extended_descs = GATE_PARAMETERS
+            .iter()
+            .chain(TUNER_PARAMETERS.iter())
+            .chain(REVERB_PARAMETERS.iter());
         for ((id, ptr, _group), desc) in map[PARAMETER_SYMBOLS.len()..].iter().zip(extended_descs) {
             assert_eq!(
                 id.split_once('#').map(|(s, _)| s),
@@ -1058,7 +1199,8 @@ mod tests {
 
     /// DPF host IDs: CLAP `info->id = index`; VST3 `info->param_id = rindex` with
     /// `rindex = index + kVst3InternalParameterCount` (2 for AIDA-X).
-    /// Extended Tuner (`35..=39`) and Reverb (`56..=75`) parameters keep canonical IDs on both.
+    /// Extended Gate (`24..=34`), Tuner (`35..=39`), and Reverb (`56..=75`) parameters keep
+    /// canonical IDs on both.
     #[test]
     fn host_ids_match_dpf_indices() {
         let mut seen = std::collections::HashSet::new();
@@ -1072,10 +1214,12 @@ mod tests {
                 assert_eq!(hash, index as u32 + offset, "{scheme:?} {id}");
                 assert!(seen.insert(hash), "duplicate host ID {hash}");
             }
-            for ((id, ..), desc) in map[PARAMETER_SYMBOLS.len()..]
-                .iter()
-                .zip(TUNER_PARAMETERS.iter().chain(REVERB_PARAMETERS.iter()))
-            {
+            for ((id, ..), desc) in map[PARAMETER_SYMBOLS.len()..].iter().zip(
+                GATE_PARAMETERS
+                    .iter()
+                    .chain(TUNER_PARAMETERS.iter())
+                    .chain(REVERB_PARAMETERS.iter()),
+            ) {
                 let hash = nih_plug_param_hash(id);
                 assert_eq!(hash, desc.id, "{scheme:?} {id}");
                 assert!(seen.insert(hash), "duplicate host ID {hash}");
@@ -1092,8 +1236,10 @@ mod tests {
             nih_plug_param_hash(&ParamIdScheme::Clap.string_ids()[20]),
             20
         );
-        // Only global bypass has ParamFlags::BYPASS; reverb_bypass MUST NOT.
+        // Only global bypass has ParamFlags::BYPASS; gate_bypass and reverb_bypass MUST NOT.
         let params = AidaParams::default();
+        assert!(!params.gate_bypass.flags().contains(ParamFlags::BYPASS));
+        assert!(params.gate_bypass.value());
         assert!(!params.reverb_bypass.flags().contains(ParamFlags::BYPASS));
     }
 
@@ -1254,7 +1400,7 @@ mod tests {
     }
 
     #[test]
-    fn non_finite_strings_rejected_across_all_46_params() {
+    fn non_finite_strings_rejected_across_all_57_params() {
         let adversarial = [
             "NaN",
             "nan",
@@ -1275,7 +1421,7 @@ mod tests {
         for scheme in [ParamIdScheme::Clap, ParamIdScheme::Vst3] {
             let params = AidaParams::new(scheme);
             let map = params.param_map();
-            assert_eq!(map.len(), 46);
+            assert_eq!(map.len(), 57);
             for (id, ptr, _group) in map {
                 for &bad in &adversarial {
                     let parsed = unsafe { ptr.string_to_normalized_value(bad) };
@@ -1286,5 +1432,49 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn gate_params_group_enum_mirrors_and_legacy_defaults() {
+        let params = AidaParams::default();
+        let map = params.param_map();
+        let gate_slice = &map[PARAMETER_SYMBOLS.len()..PARAMETER_SYMBOLS.len() + GATE_PARAM_COUNT];
+        for (_id, _ptr, group) in gate_slice {
+            assert_eq!(group, "Gate");
+        }
+        assert_eq!(GatePosition::from(GatePosParam::Pre), GatePosition::Pre);
+        assert_eq!(GatePosition::from(GatePosParam::Post), GatePosition::Post);
+        assert_eq!(GatePosition::from(GatePosParam::Dual), GatePosition::Dual);
+        assert_eq!(GatePosParam::from(GatePosition::Pre), GatePosParam::Pre);
+        assert_eq!(GatePosParam::from(GatePosition::Post), GatePosParam::Post);
+        assert_eq!(GatePosParam::from(GatePosition::Dual), GatePosParam::Dual);
+        assert_eq!(GateMode::from(GateModeParam::Manual), GateMode::Manual);
+        assert_eq!(GateMode::from(GateModeParam::Adaptive), GateMode::Adaptive);
+        assert_eq!(GateModeParam::from(GateMode::Manual), GateModeParam::Manual);
+        assert_eq!(
+            GateModeParam::from(GateMode::Adaptive),
+            GateModeParam::Adaptive
+        );
+        assert!(!params.gate_bypass.flags().contains(ParamFlags::BYPASS));
+
+        let mut state_params = BTreeMap::new();
+        populate_missing_extended_defaults(&mut state_params);
+        assert_eq!(state_params.len(), EXTENDED_PARAMETER_COUNT);
+        let bypass_key = dpf_compatible_param_id("GATE_BYPASS", 24);
+        let pos_key = dpf_compatible_param_id("GATE_POS", 32);
+        let mode_key = dpf_compatible_param_id("GATE_MODE", 33);
+        let lookahead_key = dpf_compatible_param_id("GATE_LOOKAHEAD", 34);
+        assert!(matches!(
+            state_params.get(&bypass_key),
+            Some(ParamValue::Bool(true))
+        ));
+        assert!(matches!(state_params.get(&pos_key), Some(ParamValue::String(s)) if s == "dual"));
+        assert!(
+            matches!(state_params.get(&mode_key), Some(ParamValue::String(s)) if s == "adaptive")
+        );
+        assert!(matches!(
+            state_params.get(&lookahead_key),
+            Some(ParamValue::Bool(false))
+        ));
     }
 }

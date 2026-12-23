@@ -3,25 +3,29 @@
 //! (`TICKET-007`).
 
 use aidadx_core::pipeline::{
-    EqPosition, MidType, ParameterIndex, ReverbColor, ReverbMode, TunerAccidentals,
-    TunerDisplayMode, REVERB_ATTACK_ID, REVERB_BYPASS_ID, REVERB_COLOR_ID, REVERB_DAMP_BF_ID,
-    REVERB_DAMP_BM_ID, REVERB_DAMP_HF_ID, REVERB_DAMP_HS_ID, REVERB_DECAY_ID, REVERB_DIFF_EARLY_ID,
-    REVERB_DIFF_LATE_ID, REVERB_FREEZE_ID, REVERB_HICUT_ID, REVERB_LOCUT_ID, REVERB_MIX_ID,
-    REVERB_MODE_ID, REVERB_MOD_DEPTH_ID, REVERB_MOD_RATE_ID, REVERB_PARAMETERS, REVERB_PREDELAY_ID,
-    REVERB_SIZE_ID, REVERB_TRAILS_ID, TUNER_ACCIDENTALS_ID, TUNER_ACTIVE_ID, TUNER_DISPLAY_ID,
-    TUNER_MUTE_ID, TUNER_PARAMETERS, TUNER_REF_A4_ID,
+    EqPosition, GateMode, GatePosition, MidType, ParameterIndex, ReverbColor, ReverbMode,
+    TunerAccidentals, TunerDisplayMode, GATE_ATTACK_ID, GATE_BYPASS_ID, GATE_HOLD_ID, GATE_HYST_ID,
+    GATE_LOOKAHEAD_ID, GATE_MODE_ID, GATE_PARAMETERS, GATE_POS_ID, GATE_RANGE_ID, GATE_RELEASE_ID,
+    GATE_SC_HPF_ID, GATE_THRESH_ID, REVERB_ATTACK_ID, REVERB_BYPASS_ID, REVERB_COLOR_ID,
+    REVERB_DAMP_BF_ID, REVERB_DAMP_BM_ID, REVERB_DAMP_HF_ID, REVERB_DAMP_HS_ID, REVERB_DECAY_ID,
+    REVERB_DIFF_EARLY_ID, REVERB_DIFF_LATE_ID, REVERB_FREEZE_ID, REVERB_HICUT_ID, REVERB_LOCUT_ID,
+    REVERB_MIX_ID, REVERB_MODE_ID, REVERB_MOD_DEPTH_ID, REVERB_MOD_RATE_ID, REVERB_PARAMETERS,
+    REVERB_PREDELAY_ID, REVERB_SIZE_ID, REVERB_TRAILS_ID, TUNER_ACCIDENTALS_ID, TUNER_ACTIVE_ID,
+    TUNER_DISPLAY_ID, TUNER_MUTE_ID, TUNER_PARAMETERS, TUNER_REF_A4_ID,
 };
 use aidadx_ui::model::{FileSlotKind, ParamEditSink, UiModel};
 use nih_plug::prelude::*;
 
 use crate::loader::{FileLoader, FileSource};
 use crate::parameters::{
-    AidaParams, EqPositionParam, ExtendedParamDescriptor, MidTypeParam, ReverbColorParam,
-    ReverbModeParam, TunerAccidentalsParam, TunerDisplayModeParam,
+    AidaParams, EqPositionParam, ExtendedParamDescriptor, GateModeParam, GatePosParam,
+    MidTypeParam, ReverbColorParam, ReverbModeParam, TunerAccidentalsParam, TunerDisplayModeParam,
 };
 
 fn extended_descriptor(id: u32) -> Option<&'static ExtendedParamDescriptor> {
-    if (TUNER_ACTIVE_ID..=TUNER_ACCIDENTALS_ID).contains(&id) {
+    if (GATE_BYPASS_ID..=GATE_LOOKAHEAD_ID).contains(&id) {
+        Some(&GATE_PARAMETERS[(id - GATE_BYPASS_ID) as usize])
+    } else if (TUNER_ACTIVE_ID..=TUNER_ACCIDENTALS_ID).contains(&id) {
         Some(&TUNER_PARAMETERS[(id - TUNER_ACTIVE_ID) as usize])
     } else if (REVERB_BYPASS_ID..=REVERB_TRAILS_ID).contains(&id) {
         Some(&REVERB_PARAMETERS[(id - REVERB_BYPASS_ID) as usize])
@@ -174,6 +178,17 @@ impl ParamEditSink for NihPlugEditSink<'_, '_> {
 
     fn begin_extended_edit(&mut self, id: u32) {
         match id {
+            GATE_BYPASS_ID => self.setter.begin_set_parameter(&self.params.gate_bypass),
+            GATE_THRESH_ID => self.setter.begin_set_parameter(&self.params.gate_thresh),
+            GATE_HYST_ID => self.setter.begin_set_parameter(&self.params.gate_hyst),
+            GATE_ATTACK_ID => self.setter.begin_set_parameter(&self.params.gate_attack),
+            GATE_HOLD_ID => self.setter.begin_set_parameter(&self.params.gate_hold),
+            GATE_RELEASE_ID => self.setter.begin_set_parameter(&self.params.gate_release),
+            GATE_RANGE_ID => self.setter.begin_set_parameter(&self.params.gate_range),
+            GATE_SC_HPF_ID => self.setter.begin_set_parameter(&self.params.gate_sc_hpf),
+            GATE_POS_ID => self.setter.begin_set_parameter(&self.params.gate_pos),
+            GATE_MODE_ID => self.setter.begin_set_parameter(&self.params.gate_mode),
+            GATE_LOOKAHEAD_ID => self.setter.begin_set_parameter(&self.params.gate_lookahead),
             TUNER_ACTIVE_ID => self.setter.begin_set_parameter(&self.params.tuner_active),
             TUNER_MUTE_ID => self.setter.begin_set_parameter(&self.params.tuner_mute),
             TUNER_REF_A4_ID => self.setter.begin_set_parameter(&self.params.tuner_ref_a4),
@@ -224,6 +239,25 @@ impl ParamEditSink for NihPlugEditSink<'_, '_> {
         };
         let v = plain_value.clamp(desc.min, desc.max);
         match id {
+            GATE_BYPASS_ID => self.setter.set_parameter(&self.params.gate_bypass, v > 0.5),
+            GATE_THRESH_ID => self.setter.set_parameter(&self.params.gate_thresh, v),
+            GATE_HYST_ID => self.setter.set_parameter(&self.params.gate_hyst, v),
+            GATE_ATTACK_ID => self.setter.set_parameter(&self.params.gate_attack, v),
+            GATE_HOLD_ID => self.setter.set_parameter(&self.params.gate_hold, v),
+            GATE_RELEASE_ID => self.setter.set_parameter(&self.params.gate_release, v),
+            GATE_RANGE_ID => self.setter.set_parameter(&self.params.gate_range, v),
+            GATE_SC_HPF_ID => self.setter.set_parameter(&self.params.gate_sc_hpf, v),
+            GATE_POS_ID => self.setter.set_parameter(
+                &self.params.gate_pos,
+                GatePosParam::from(GatePosition::from_value(v)),
+            ),
+            GATE_MODE_ID => self.setter.set_parameter(
+                &self.params.gate_mode,
+                GateModeParam::from(GateMode::from_value(v)),
+            ),
+            GATE_LOOKAHEAD_ID => self
+                .setter
+                .set_parameter(&self.params.gate_lookahead, v > 0.5),
             TUNER_ACTIVE_ID => self.setter.set_parameter(&self.params.tuner_active, v > 0.5),
             TUNER_MUTE_ID => self.setter.set_parameter(&self.params.tuner_mute, v > 0.5),
             TUNER_REF_A4_ID => self.setter.set_parameter(&self.params.tuner_ref_a4, v),
@@ -273,6 +307,17 @@ impl ParamEditSink for NihPlugEditSink<'_, '_> {
 
     fn end_extended_edit(&mut self, id: u32) {
         match id {
+            GATE_BYPASS_ID => self.setter.end_set_parameter(&self.params.gate_bypass),
+            GATE_THRESH_ID => self.setter.end_set_parameter(&self.params.gate_thresh),
+            GATE_HYST_ID => self.setter.end_set_parameter(&self.params.gate_hyst),
+            GATE_ATTACK_ID => self.setter.end_set_parameter(&self.params.gate_attack),
+            GATE_HOLD_ID => self.setter.end_set_parameter(&self.params.gate_hold),
+            GATE_RELEASE_ID => self.setter.end_set_parameter(&self.params.gate_release),
+            GATE_RANGE_ID => self.setter.end_set_parameter(&self.params.gate_range),
+            GATE_SC_HPF_ID => self.setter.end_set_parameter(&self.params.gate_sc_hpf),
+            GATE_POS_ID => self.setter.end_set_parameter(&self.params.gate_pos),
+            GATE_MODE_ID => self.setter.end_set_parameter(&self.params.gate_mode),
+            GATE_LOOKAHEAD_ID => self.setter.end_set_parameter(&self.params.gate_lookahead),
             TUNER_ACTIVE_ID => self.setter.end_set_parameter(&self.params.tuner_active),
             TUNER_MUTE_ID => self.setter.end_set_parameter(&self.params.tuner_mute),
             TUNER_REF_A4_ID => self.setter.end_set_parameter(&self.params.tuner_ref_a4),
@@ -357,6 +402,7 @@ mod tests {
         sync_ui_model_from_plugin(&mut ui, &params);
         assert_eq!(ui.format_trim_readout(ParameterIndex::INLPF), "66%");
         assert_eq!(ui.format_knob_readout(ParameterIndex::INLEVEL), "0.0 dB");
+        assert!(ui.params.gate.bypass);
         assert!(!ui.params.tuner.active);
         assert!(ui.params.reverb.bypass);
     }
@@ -410,7 +456,7 @@ mod tests {
     }
 
     #[test]
-    fn nih_plug_edit_sink_round_trips_all_25_extended_params_and_rejects_nan() {
+    fn nih_plug_edit_sink_round_trips_all_36_extended_params_and_rejects_nan() {
         let engine = crate::AidaEngine::new();
         let loader = crate::loader::spawn_loader(&engine);
         let params = AidaParams::new(ParamIdScheme::Clap);
@@ -418,7 +464,11 @@ mod tests {
         let setter = ParamSetter::new(&ctx);
         let mut sink = NihPlugEditSink::new(&setter, &params, &loader);
 
-        for desc in TUNER_PARAMETERS.iter().chain(REVERB_PARAMETERS.iter()) {
+        for desc in GATE_PARAMETERS
+            .iter()
+            .chain(TUNER_PARAMETERS.iter())
+            .chain(REVERB_PARAMETERS.iter())
+        {
             let target = if desc.is_bool {
                 if desc.default > 0.5 {
                     0.0
@@ -451,11 +501,15 @@ mod tests {
             assert_eq!(ctx.sets.lock().unwrap().len(), sets_before);
         }
 
-        assert_eq!(ctx.begins.lock().unwrap().len(), 25);
-        assert_eq!(ctx.sets.lock().unwrap().len(), 25);
-        assert_eq!(ctx.ends.lock().unwrap().len(), 25);
+        assert_eq!(ctx.begins.lock().unwrap().len(), 36);
+        assert_eq!(ctx.sets.lock().unwrap().len(), 36);
+        assert_eq!(ctx.ends.lock().unwrap().len(), 36);
 
         // Clamping check: out-of-range values clamp to [min, max].
+        sink.set_extended_parameter(GATE_THRESH_ID, -999.0);
+        let (ptr, norm) = *ctx.sets.lock().unwrap().last().unwrap();
+        assert!((unsafe { ptr.preview_plain(norm) } - (-90.0)).abs() < 1e-3);
+
         sink.set_extended_parameter(TUNER_REF_A4_ID, 999.0);
         let (ptr, norm) = *ctx.sets.lock().unwrap().last().unwrap();
         assert!((unsafe { ptr.preview_plain(norm) } - 465.0).abs() < 1e-3);
@@ -466,9 +520,11 @@ mod tests {
 
         // Unknown / gap IDs must be ignored cleanly.
         let sets_before = ctx.sets.lock().unwrap().len();
-        sink.set_extended_parameter(24, 0.5);
+        sink.set_extended_parameter(23, 0.5);
         sink.set_extended_parameter(40, 0.5);
+        sink.set_extended_parameter(55, 0.5);
         sink.set_extended_parameter(76, 0.5);
+        sink.set_extended_parameter(999, 0.5);
         assert_eq!(ctx.sets.lock().unwrap().len(), sets_before);
 
         // Verify sync_ui_model_from_plugin propagates extended params into UiModel.

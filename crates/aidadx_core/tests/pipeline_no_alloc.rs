@@ -15,8 +15,9 @@ use aidadx_core::model::DynamicModel;
 use aidadx_core::pipeline::loader::{load_cabinet, load_model, FileSource};
 use aidadx_core::pipeline::test_models::lstm_json;
 use aidadx_core::pipeline::{
-    AidaEngine, AudioGraph, BypassMode, EngineOutputs, EqPosition, FrequencySmoothing, MidType,
-    ModelInputSize, ParamSnapshot, ParameterIndex, ReverbColor, ReverbMode, REVERB_BYPASS_ID,
+    AidaEngine, AudioGraph, BypassMode, EngineOutputs, EqPosition, FrequencySmoothing, GateMode,
+    GatePosition, MidType, ModelInputSize, ParamSnapshot, ParameterIndex, ReverbColor, ReverbMode,
+    GATE_BYPASS_ID, GATE_LOOKAHEAD_ID, GATE_POS_ID, GATE_THRESH_ID, REVERB_BYPASS_ID,
     REVERB_MODE_ID, REVERB_SIZE_ID, TUNER_ACTIVE_ID, TUNER_MUTE_ID,
 };
 
@@ -250,13 +251,19 @@ fn audio_graph_rt_methods_never_allocate() {
         assert!(graph.set_parameter(ParameterIndex::PARAM1, 0.75));
         assert!(graph.set_parameter(ParameterIndex::PARAM2, 0.25));
         assert!(graph.set_parameter(ParameterIndex::MIDFREQ, 1800.0));
+        assert!(graph.set_extended_parameter(GATE_BYPASS_ID, 0.0));
+        assert!(graph.set_extended_parameter(GATE_THRESH_ID, -42.0));
+        assert!(graph.set_extended_parameter(GATE_POS_ID, 0.0));
+        assert!(graph.set_extended_parameter(GATE_LOOKAHEAD_ID, 1.0));
         assert!(graph.set_extended_parameter(TUNER_ACTIVE_ID, 1.0));
         assert!(graph.set_extended_parameter(TUNER_MUTE_ID, 1.0));
         assert!(graph.set_extended_parameter(REVERB_BYPASS_ID, 0.0));
         assert!(graph.set_extended_parameter(REVERB_MODE_ID, 7.0));
         assert!(graph.set_extended_parameter(REVERB_SIZE_ID, 85.0));
+        let _ = graph.extended_parameter(GATE_POS_ID);
         let _ = graph.extended_parameter(TUNER_ACTIVE_ID);
         let _ = graph.extended_parameter(REVERB_MODE_ID);
+        let _ = graph.latency_samples();
         let _ = graph.parameter(ParameterIndex::INLEVEL);
         let _ = graph.parameter(ParameterIndex::ModelInputSize);
         let _ = graph.parameter(ParameterIndex::MeterIn);
@@ -265,6 +272,7 @@ fn audio_graph_rt_methods_never_allocate() {
         for _ in 0..20 {
             graph.process_stereo(&mut left, &mut right);
             let _ = outputs.take_meters();
+            let _ = outputs.gate().snapshot();
             let _ = outputs.reverb_tail_level();
         }
         graph.process(&mut big);
@@ -335,5 +343,71 @@ fn engine_tuner_and_stereo_reverb_active_never_allocate() {
         (a, f),
         (0, 0),
         "active tuner + stereo/mono reverb allocated {a} / freed {f}"
+    );
+}
+
+#[test]
+fn engine_gate_active_lookahead_and_placement_transitions_never_allocate() {
+    const SR: f64 = 48_000.0;
+    const BLOCK: usize = 128;
+
+    let mut params = ParamSnapshot::default();
+    params.gate.bypass = false;
+    params.gate.threshold_db = -45.0;
+    params.gate.hysteresis_db = 4.0;
+    params.gate.lookahead = true;
+    params.gate.position = GatePosition::Dual;
+    params.gate.mode = GateMode::Adaptive;
+
+    let mut engine = AidaEngine::new();
+    engine.prepare(SR, BLOCK, &params);
+    let outputs = EngineOutputs::new();
+    engine
+        .model_slot()
+        .publish(load_model(&FileSource::Default).unwrap());
+    engine
+        .cabinet_slot()
+        .publish(load_cabinet(&FileSource::Default, SR).unwrap());
+
+    let mut left = signal(BLOCK, 301);
+    let mut right = signal(BLOCK, 302);
+    let mut mono = signal(BLOCK, 303);
+    let mut oversized_l = signal(BLOCK * 3 + 11, 304);
+    let mut oversized_r = signal(BLOCK * 3 + 11, 305);
+
+    // Warmup block installs model/cabinet before counting.
+    engine.process_stereo(&mut left, &mut right, &outputs);
+    assert_eq!(engine.latency_samples(), 72);
+
+    let (a, f, ()) = count(|| {
+        for step in 0..48u32 {
+            params.gate.position = GatePosition::from_index(step % 3);
+            params.gate.mode = GateMode::from_index(step % 2);
+            params.gate.lookahead = step % 4 != 3;
+            params.gate.bypass = step % 12 == 11;
+            params.gate.threshold_db = -60.0 + (step % 6) as f32 * 6.0;
+            params.gate.sc_hpf_hz = if step % 5 == 0 {
+                20.0
+            } else {
+                80.0 + (step % 4) as f32 * 60.0
+            };
+            engine.set_params(&params);
+            let _ = engine.latency_samples();
+
+            engine.process_stereo(&mut left, &mut right, &outputs);
+            engine.process(&mut mono, &outputs);
+            let _ = outputs.gate().snapshot();
+        }
+        engine.process_stereo(&mut oversized_l, &mut oversized_r, &outputs);
+        engine.process(&mut oversized_l, &outputs);
+        engine.process_stereo(&mut [], &mut [], &outputs);
+        engine.process(&mut [], &outputs);
+        engine.reset();
+    });
+
+    assert_eq!(
+        (a, f),
+        (0, 0),
+        "active gate + lookahead + PRE/POST/DUAL transitions allocated {a} / freed {f}"
     );
 }

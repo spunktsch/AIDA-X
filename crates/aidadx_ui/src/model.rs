@@ -8,13 +8,14 @@ use std::f32::consts::PI;
 use std::sync::Arc;
 
 use aidadx_core::pipeline::{
-    EngineOutputs, EqPosition, ExtendedParamDescriptor, MeterBallistics, MeterColor, MeterReading,
-    MidType, ModelInputSize, ParamDescriptor, ParamSnapshot, ParameterIndex, ReverbColor,
-    ReverbMode, ReverbParamId, TunerAccidentals, TunerDisplayMode, TunerParamId,
-    TunerTelemetrySnapshot, REVERB_BYPASS_ID, REVERB_COLOR_ID, REVERB_FREEZE_ID, REVERB_MODE_ID,
-    REVERB_PARAMETERS, REVERB_TRAILS_ID, STATE_DEFAULT_FILE, TUNER_ACCIDENTALS_ID, TUNER_ACTIVE_ID,
-    TUNER_DISPLAY_ID, TUNER_MUTE_ID, TUNER_PARAMETERS, TUNER_REF_A4_DEFAULT, TUNER_REF_A4_ID,
-    TUNER_REF_A4_MAX, TUNER_REF_A4_MIN,
+    EngineOutputs, EqPosition, ExtendedParamDescriptor, GateMode, GateParamId, GatePosition,
+    GateState, MeterBallistics, MeterColor, MeterReading, MidType, ModelInputSize, ParamDescriptor,
+    ParamSnapshot, ParameterIndex, ReverbColor, ReverbMode, ReverbParamId, TunerAccidentals,
+    TunerDisplayMode, TunerParamId, TunerTelemetrySnapshot, GATE_BYPASS_ID, GATE_LOOKAHEAD_ID,
+    GATE_MODE_ID, GATE_PARAMETERS, GATE_POS_ID, REVERB_BYPASS_ID, REVERB_COLOR_ID,
+    REVERB_FREEZE_ID, REVERB_MODE_ID, REVERB_PARAMETERS, REVERB_TRAILS_ID, STATE_DEFAULT_FILE,
+    TUNER_ACCIDENTALS_ID, TUNER_ACTIVE_ID, TUNER_DISPLAY_ID, TUNER_MUTE_ID, TUNER_PARAMETERS,
+    TUNER_REF_A4_DEFAULT, TUNER_REF_A4_ID, TUNER_REF_A4_MAX, TUNER_REF_A4_MIN,
 };
 
 /// Identifies which top-bar file-loader slot triggered a file dialog or preset step.
@@ -150,11 +151,11 @@ pub trait ParamEditSink {
     fn select_buffer_size(&mut self, _buffer_size: u32) {}
     /// Standalone only: re-enumerates host audio input/output devices.
     fn refresh_audio_devices(&mut self) {}
-    /// Begins an automation gesture for an extended parameter (`35..=39` Tuner, `56..=75` Reverb).
+    /// Begins an automation gesture for an extended parameter (`24..=34` Gate, `35..=39` Tuner, `56..=75` Reverb).
     fn begin_extended_edit(&mut self, _id: u32) {}
-    /// Sets an extended parameter (`35..=39` Tuner, `56..=75` Reverb) to `value` in plain units.
+    /// Sets an extended parameter (`24..=34` Gate, `35..=39` Tuner, `56..=75` Reverb) to `value` in plain units.
     fn set_extended_parameter(&mut self, _id: u32, _value: f32) {}
-    /// Ends an automation gesture for an extended parameter (`35..=39` Tuner, `56..=75` Reverb).
+    /// Ends an automation gesture for an extended parameter (`24..=34` Gate, `35..=39` Tuner, `56..=75` Reverb).
     fn end_extended_edit(&mut self, _id: u32) {}
 }
 
@@ -416,6 +417,44 @@ pub const REVERB_MOD_EQ_KNOBS: [ReverbKnobSpec; 4] = [
     },
 ];
 
+/// Static layout & parameter binding for one rotary knob inside `AidaGateDrawer` (`TICKET-027`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GateKnobSpec {
+    /// Core `aidadx_core::pipeline` Gate parameter ID.
+    pub param: GateParamId,
+    /// Uppercase label displayed above the knob.
+    pub label: &'static str,
+}
+
+/// Secondary row of 6 rotary controls inside `AidaGateDrawer` (`RELEASE`, `HOLD`, `FLOOR`,
+/// `ATTACK`, `HYSTERESIS`, `SC HPF`).
+pub const GATE_SECONDARY_KNOBS: [GateKnobSpec; 6] = [
+    GateKnobSpec {
+        param: GateParamId::Release,
+        label: "RELEASE",
+    },
+    GateKnobSpec {
+        param: GateParamId::Hold,
+        label: "HOLD",
+    },
+    GateKnobSpec {
+        param: GateParamId::Range,
+        label: "FLOOR",
+    },
+    GateKnobSpec {
+        param: GateParamId::Attack,
+        label: "ATTACK",
+    },
+    GateKnobSpec {
+        param: GateParamId::Hysteresis,
+        label: "HYSTERESIS",
+    },
+    GateKnobSpec {
+        param: GateParamId::ScHpf,
+        label: "SC HPF",
+    },
+];
+
 ///Preset entry displayed in the top-bar Neural Model or Cabinet IR selector slot.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FilePresetEntry {
@@ -469,6 +508,14 @@ pub struct UiModel {
     pub reverb_tail_level: f32,
     /// Whether the Comp 3 Valhalla-style 3-zone `AidaReverbBay` overlay is currently open (`TICKET-030`).
     pub reverb_bay_open: bool,
+    /// Whether the Comp 3 Key-Input Noise Gate drawer (`AidaGateDrawer`) is currently open (`TICKET-027`).
+    pub gate_bay_open: bool,
+    /// Latest lock-free Noise Gate gain reduction in dB (`-80.0..=0.0`, `TICKET-027`).
+    pub gate_gr_db: f32,
+    /// Latest lock-free post-SC-HPF sidechain key detector level in dBFS (`-120.0..=0.0`, `TICKET-027`).
+    pub gate_key_level_db: f32,
+    /// Latest lock-free Noise Gate FSM telemetry state (`Closed`, `HoldRelease`, `Open`, `TICKET-027`).
+    pub gate_state: GateState,
 }
 
 impl Default for UiModel {
@@ -513,6 +560,10 @@ impl UiModel {
             tuner_strobe_phase: 0.0,
             reverb_tail_level: 0.0,
             reverb_bay_open: false,
+            gate_bay_open: false,
+            gate_gr_db: 0.0,
+            gate_key_level_db: -120.0,
+            gate_state: GateState::Closed,
         }
     }
 
@@ -587,13 +638,31 @@ impl UiModel {
     }
 
     /// Consumes the latest 60 fps peak amplitudes from [`EngineOutputs::take_meters`]
-    /// through [`MeterBallistics::update`], and polls lock-free Tuner telemetry and Reverb tail level.
+    /// through [`MeterBallistics::update`], and polls lock-free Gate, Tuner, and Reverb telemetry.
     pub fn poll_engine_outputs(&mut self) {
         let (lin_in, lin_out) = self.outputs.take_meters();
         self.in_meter = self.in_ballistics.update(lin_in);
         self.out_meter = self.out_ballistics.update(lin_out);
         self.tuner_telemetry = self.outputs.tuner().snapshot();
         self.reverb_tail_level = self.outputs.reverb_tail_level();
+        if self.params.gate.bypass {
+            self.gate_gr_db = 0.0;
+            self.gate_key_level_db = -120.0;
+            self.gate_state = GateState::Closed;
+        } else {
+            let g = self.outputs.gate().snapshot();
+            self.gate_gr_db = if g.gain_reduction_db.is_finite() {
+                g.gain_reduction_db.clamp(-80.0, 0.0)
+            } else {
+                0.0
+            };
+            self.gate_key_level_db = if g.key_level_db.is_finite() {
+                g.key_level_db.clamp(-120.0, 0.0)
+            } else {
+                -120.0
+            };
+            self.gate_state = g.state;
+        }
     }
 
     /// Returns the active [`ModelInputSize`] reported by [`EngineOutputs`].
@@ -677,8 +746,8 @@ impl UiModel {
         self.commit_plain_edit(index, index.descriptor().default, sink);
     }
 
-    /// Resets all 21 core parameters and all 25 extended Tuner/Reverb parameters back to their
-    /// canonical defaults.
+    /// Resets all 21 core parameters and all 36 extended Gate/Tuner/Reverb parameters back to
+    /// their canonical defaults.
     pub fn reset_all_parameters(&mut self, sink: &mut dyn ParamEditSink) {
         self.params = ParamSnapshot::new();
         for &idx in &ParameterIndex::ALL {
@@ -688,6 +757,11 @@ impl UiModel {
                 sink.set_parameter(idx, def);
                 sink.end_edit(idx);
             }
+        }
+        for desc in &GATE_PARAMETERS {
+            sink.begin_extended_edit(desc.id);
+            sink.set_extended_parameter(desc.id, desc.default);
+            sink.end_extended_edit(desc.id);
         }
         for desc in &TUNER_PARAMETERS {
             sink.begin_extended_edit(desc.id);
@@ -701,10 +775,10 @@ impl UiModel {
         }
     }
 
-    // ==================== EXTENDED PARAMETERS (TUNER 35..=39, REVERB 56..=75) ====================
+    // ==================== EXTENDED PARAMETERS (GATE 24..=34, TUNER 35..=39, REVERB 56..=75) ====================
 
-    /// Reads the normalized `[0.0..1.0]` position of an extended parameter (`35..=39` or `56..=75`),
-    /// honoring logarithmic skew (`ExtendedParamDescriptor::is_log`).
+    /// Reads the normalized `[0.0..1.0]` position of an extended parameter (`24..=34`, `35..=39`,
+    /// or `56..=75`), honoring logarithmic skew (`ExtendedParamDescriptor::is_log`).
     pub fn extended_normalized_value(&self, id: u32) -> f32 {
         let Some(desc) = extended_param_descriptor(id) else {
             return 0.0;
@@ -799,12 +873,92 @@ impl UiModel {
     /// Sets `TUNER_ACTIVE` (ID `35`). Opening the tuner closes mutually exclusive overlays.
     pub fn set_tuner_active(&mut self, active: bool, sink: &mut dyn ParamEditSink) {
         if active {
+            self.gate_bay_open = false;
             self.reverb_bay_open = false;
             if let Some(audio) = &mut self.standalone_audio {
                 audio.settings_open = false;
             }
         }
         self.commit_extended_plain_edit(TUNER_ACTIVE_ID, if active { 1.0 } else { 0.0 }, sink);
+    }
+
+    /// Reads the normalized `[0.0..1.0]` position of a Noise Gate parameter (honoring log skew).
+    pub fn gate_normalized_value(&self, param: GateParamId) -> f32 {
+        self.extended_normalized_value(param.id())
+    }
+
+    /// Sets a Noise Gate parameter from a normalized `[0.0..1.0]` drag value (no begin/end wrapper).
+    pub fn set_gate_normalized(
+        &mut self,
+        param: GateParamId,
+        normalized: f32,
+        sink: &mut dyn ParamEditSink,
+    ) {
+        self.set_extended_normalized(param.id(), normalized, sink);
+    }
+
+    /// Commits a Noise Gate parameter edit in plain units (`begin` / `set` / `end`).
+    pub fn commit_gate_plain(
+        &mut self,
+        param: GateParamId,
+        plain: f32,
+        sink: &mut dyn ParamEditSink,
+    ) {
+        self.commit_extended_plain_edit(param.id(), plain, sink);
+    }
+
+    /// Resets a single Noise Gate parameter to its default value.
+    pub fn reset_gate_param(&mut self, param: GateParamId, sink: &mut dyn ParamEditSink) {
+        self.reset_extended_parameter(param.id(), sink);
+    }
+
+    /// Resets Noise Gate sound-shaping parameters (`25..=34`) to defaults while preserving current
+    /// `GATE_BYPASS` state.
+    pub fn reset_all_gate_params(&mut self, sink: &mut dyn ParamEditSink) {
+        for desc in &GATE_PARAMETERS {
+            if desc.id != GATE_BYPASS_ID {
+                self.commit_extended_plain_edit(desc.id, desc.default, sink);
+            }
+        }
+    }
+
+    /// Toggles `GATE_BYPASS` (ID `24`).
+    pub fn toggle_gate_bypass(&mut self, sink: &mut dyn ParamEditSink) {
+        self.toggle_extended_boolean(GATE_BYPASS_ID, sink);
+        if self.params.gate.bypass {
+            self.gate_gr_db = 0.0;
+            self.gate_key_level_db = -120.0;
+            self.gate_state = GateState::Closed;
+        }
+    }
+
+    /// Toggles `GATE_LOOKAHEAD` (ID `34`).
+    pub fn toggle_gate_lookahead(&mut self, sink: &mut dyn ParamEditSink) {
+        self.toggle_extended_boolean(GATE_LOOKAHEAD_ID, sink);
+    }
+
+    /// Sets `GATE_POS` (ID `32`: `PRE`, `POST`, `DUAL`).
+    pub fn set_gate_position(&mut self, pos: GatePosition, sink: &mut dyn ParamEditSink) {
+        self.commit_extended_plain_edit(GATE_POS_ID, pos.index() as f32, sink);
+    }
+
+    /// Sets `GATE_MODE` (ID `33`: `MANUAL`, `ADAPTIVE`).
+    pub fn set_gate_mode(&mut self, mode: GateMode, sink: &mut dyn ParamEditSink) {
+        self.commit_extended_plain_edit(GATE_MODE_ID, mode.index() as f32, sink);
+    }
+
+    /// Opens or closes `AidaGateDrawer`. Opening closes mutually exclusive overlays.
+    pub fn set_gate_bay_open(&mut self, open: bool, sink: &mut dyn ParamEditSink) {
+        self.gate_bay_open = open;
+        if open {
+            self.reverb_bay_open = false;
+            if self.params.tuner.active {
+                self.set_tuner_active(false, sink);
+            }
+            if let Some(audio) = &mut self.standalone_audio {
+                audio.settings_open = false;
+            }
+        }
     }
 
     /// Toggles `TUNER_MUTE` (ID `36`).
@@ -1039,8 +1193,12 @@ pub const TUNER_IN_TUNE_CENTS: f32 = 2.0;
 /// Step increment in Hz for the `A4` reference pitch stepper (`0.5 Hz`).
 pub const TUNER_REF_A4_STEP_HZ: f32 = 0.5;
 
-/// Looks up the static [`ExtendedParamDescriptor`] for a Tuner (`35..=39`) or Reverb (`56..=75`) ID.
+/// Looks up the static [`ExtendedParamDescriptor`] for a Gate (`24..=34`), Tuner (`35..=39`), or
+/// Reverb (`56..=75`) ID.
 pub fn extended_param_descriptor(id: u32) -> Option<&'static ExtendedParamDescriptor> {
+    if let Some(g) = GateParamId::from_id(id) {
+        return Some(g.descriptor());
+    }
     if let Some(t) = TunerParamId::from_id(id) {
         return Some(t.descriptor());
     }
@@ -1147,8 +1305,90 @@ pub fn format_reverb_param_value(param: ReverbParamId, val: f32) -> String {
     }
 }
 
-/// Formats any extended parameter (`35..=39` Tuner, `56..=75` Reverb) in canonical Comp 3 units.
+/// Formats a Key-Input Noise Gate parameter value (`24..=34`) in canonical Comp 3 units
+/// (`"-50.0 dB"`, `"4.0 dB"`, `"0.5 ms"`, `"15 ms"`, `"80 ms"`, `"-80.0 dB"`, `"80 Hz"`,
+/// `"PRE"`/`"POST"`/`"DUAL"`, `"MANUAL"`/`"ADAPTIVE"`, `"ON"`/`"OFF"`).
+pub fn format_gate_param_value(id: u32, value: f32) -> String {
+    let Some(param) = GateParamId::from_id(id) else {
+        let v = if value.is_finite() {
+            if value == 0.0 {
+                0.0
+            } else {
+                value
+            }
+        } else {
+            0.0
+        };
+        return format!("{v:.2}");
+    };
+    let desc = param.descriptor();
+    let v = if value.is_finite() {
+        value.clamp(desc.min, desc.max)
+    } else {
+        desc.default
+    };
+    let v = if v == 0.0 { 0.0 } else { v };
+    match param {
+        GateParamId::Bypass | GateParamId::Lookahead => {
+            if v > 0.5 { "ON" } else { "OFF" }.to_owned()
+        }
+        GateParamId::Position => GatePosition::from_value(v).label().to_owned(),
+        GateParamId::Mode => GateMode::from_value(v).label().to_owned(),
+        GateParamId::Threshold | GateParamId::Hysteresis | GateParamId::Range => {
+            if v.abs() < 0.05 {
+                "0.0 dB".to_owned()
+            } else {
+                format!("{v:.1} dB")
+            }
+        }
+        GateParamId::Attack => format!("{v:.1} ms"),
+        GateParamId::Hold | GateParamId::Release => {
+            if v < 10.0 {
+                format!("{v:.1} ms")
+            } else {
+                format!("{v:.0} ms")
+            }
+        }
+        GateParamId::ScHpf => format!("{v:.0} Hz"),
+    }
+}
+
+/// Maps a Noise Gate dBFS level (`-90.0..=0.0 dB`, e.g. `gate_key_level_db` or `threshold_db`)
+/// into `[0.0..=1.0]` for the Threshold knob's live key-level ring and marker tick.
+pub fn gate_level_db_to_norm(db: f32) -> f32 {
+    if !db.is_finite() {
+        return 0.0;
+    }
+    ((db.clamp(-90.0, 0.0) + 90.0) / 90.0).clamp(0.0, 1.0)
+}
+
+/// Maps Noise Gate gain reduction (`0.0` = open, `-80.0` = full floor attenuation) into a
+/// `[0.0..=1.0]` horizontal GR bar fill fraction.
+pub fn gate_gr_db_to_norm(gr_db: f32) -> f32 {
+    if !gr_db.is_finite() || gr_db >= 0.0 {
+        return 0.0;
+    }
+    (-gr_db.clamp(-80.0, 0.0) / 80.0).clamp(0.0, 1.0)
+}
+
+/// Returns the short uppercase status badge caption for the Noise Gate drawer and pill tooltip.
+pub const fn gate_state_badge_label(state: GateState, bypassed: bool) -> &'static str {
+    if bypassed {
+        return "BYPASSED";
+    }
+    match state {
+        GateState::Open => "OPEN",
+        GateState::HoldRelease => "HOLD",
+        GateState::Closed => "CLOSED",
+    }
+}
+
+/// Formats any extended parameter (`24..=34` Gate, `35..=39` Tuner, `56..=75` Reverb) in
+/// canonical Comp 3 units.
 pub fn format_extended_param_value(id: u32, val: f32) -> String {
+    if GateParamId::from_id(id).is_some() {
+        return format_gate_param_value(id, val);
+    }
     if let Some(reverb) = ReverbParamId::from_id(id) {
         return format_reverb_param_value(reverb, val);
     }

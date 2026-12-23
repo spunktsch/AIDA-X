@@ -246,6 +246,9 @@ impl AudioGraph {
         if !params.tuner.active {
             self.outputs.tuner().clear();
         }
+        if params.gate.bypass && self.engine.gate_is_idle() {
+            self.outputs.gate().reset();
+        }
     }
 
     /// Updates one input parameter (`0..=20`) by DPF index using [`ParamSnapshot::set`].
@@ -261,8 +264,9 @@ impl AudioGraph {
         }
     }
 
-    /// Updates one extended parameter (`35..=39` Tuner, `56..=75` Reverb) by canonical ID.
-    /// Returns `false` for legacy DPF IDs (`0..=23`), unknown IDs, or `NaN`. Real-time safe.
+    /// Updates one extended parameter (`24..=34` Gate, `35..=39` Tuner, `56..=75` Reverb)
+    /// by canonical ID. Returns `false` for legacy DPF IDs (`0..=23`), unknown IDs, or `NaN`.
+    /// Real-time safe.
     #[inline]
     pub fn set_extended_parameter(&mut self, id: u32, value: f32) -> bool {
         let mut p = *self.engine.params();
@@ -271,17 +275,28 @@ impl AudioGraph {
             if !p.tuner.active {
                 self.outputs.tuner().clear();
             }
+            if p.gate.bypass && self.engine.gate_is_idle() {
+                self.outputs.gate().reset();
+            }
             true
         } else {
             false
         }
     }
 
-    /// Reads one extended parameter (`35..=39` Tuner, `56..=75` Reverb) by canonical ID.
-    /// Returns `None` for legacy DPF IDs (`0..=23`) or unknown IDs. Real-time safe.
+    /// Reads one extended parameter (`24..=34` Gate, `35..=39` Tuner, `56..=75` Reverb)
+    /// by canonical ID. Returns `None` for legacy DPF IDs (`0..=23`) or unknown IDs.
+    /// Real-time safe.
     #[inline]
     pub fn extended_parameter(&self, id: u32) -> Option<f32> {
         self.engine.params().get_extended_param(id)
+    }
+
+    /// Returns the current algorithmic latency of the audio graph in samples (e.g. from
+    /// Noise Gate lookahead). Returns `0` when bypassed or lookahead is disabled.
+    #[inline]
+    pub fn latency_samples(&self) -> usize {
+        self.engine.latency_samples()
     }
 
     /// Drains queued raw DI samples from the tuner ring buffer off the audio thread, updates
@@ -317,6 +332,7 @@ impl AudioGraph {
         self.engine.prepare(sample_rate, max_block_size, &params);
         self.outputs.request_meter_reset();
         self.outputs.set_reverb_tail_level(0.0);
+        self.outputs.gate().reset();
         self.outputs.tuner().clear();
         if let Some(loader) = &self.loader {
             loader.reload_cabinet_for_sample_rate(sample_rate);
@@ -329,6 +345,7 @@ impl AudioGraph {
         self.engine.reset();
         self.outputs.request_meter_reset();
         self.outputs.set_reverb_tail_level(0.0);
+        self.outputs.gate().reset();
         self.outputs.tuner().clear();
     }
 

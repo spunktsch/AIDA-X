@@ -4,7 +4,7 @@
 //!
 //! Shared across desktop (`egui` + `wgpu`), Web/WASM, and iOS (`SwiftUI` via `aidadx_ios`).
 
-use aidadx_core::pipeline::{MeterColor, ReverbColor};
+use aidadx_core::pipeline::{GateState, MeterColor, ReverbColor};
 
 /// Simple `[R, G, B, A]` sRGB color token usable with or without `egui`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -139,6 +139,41 @@ pub const fn reverb_era_colors(color: ReverbColor) -> (RgbaColor, RgbaColor) {
         ReverbColor::Era1970s => (REVERB_ERA_1970S_ACCENT, REVERB_ERA_1970S_FILL),
         ReverbColor::Era1980s => (REVERB_ERA_1980S_ACCENT, REVERB_ERA_1980S_FILL),
         ReverbColor::Now => (REVERB_ERA_NOW_ACCENT, REVERB_ERA_NOW_FILL),
+    }
+}
+
+// ==================== NOISE GATE COMP 3 TOKENS (TICKET-027) ====================
+
+/// Noise Gate `Open` / `Attack` tri-color LED: canonical Acid-Lime (`#9EF902`).
+pub const GATE_LED_OPEN: RgbaColor = ACID_LIME;
+/// Noise Gate `Hold` / `Release` tri-color LED: warm Amber (`#F5A623`).
+pub const GATE_LED_HOLD: RgbaColor = TUNER_AMBER;
+/// Noise Gate `Closed` tri-color LED: Dim Slate (`#50565E`).
+pub const GATE_LED_CLOSED: RgbaColor = RgbaColor::rgb(0x50, 0x56, 0x5E);
+/// Noise Gate `Bypassed` tri-color LED: unlit charcoal (`#363530`).
+pub const GATE_LED_OFF: RgbaColor = RgbaColor::rgb(0x36, 0x35, 0x30);
+/// Noise Gate Gain Reduction meter start fill (moderate GR, amber `#F5A623`).
+pub const GATE_GR_FILL_START: RgbaColor = TUNER_AMBER;
+/// Noise Gate Gain Reduction meter deep fill (heavy GR, crimson `#E83B45`).
+pub const GATE_GR_FILL_DEEP: RgbaColor = TUNER_CRIMSON;
+/// Noise Gate live post-SC-HPF key-level outer ring (`#8BF700`).
+pub const GATE_KEY_RING: RgbaColor = ACID_LIME_DEEP;
+/// Noise Gate threshold marker tick on the key-level ring (`#CDFF05`).
+pub const GATE_THRESH_MARKER: RgbaColor = ACID_LIME_BRIGHT;
+/// Noise Gate Lookahead active latency-hint accent (`#7CE8FF`).
+pub const GATE_LOOKAHEAD_ACCENT: RgbaColor = REVERB_FREEZE_ACCENT;
+/// Noise Gate Lookahead active surface fill (`#142933`).
+pub const GATE_LOOKAHEAD_FILL: RgbaColor = REVERB_FREEZE_FILL;
+
+/// Maps a [`GateState`] and bypass flag to its Comp 3 tri-color LED token.
+pub const fn gate_state_color(state: GateState, bypassed: bool) -> RgbaColor {
+    if bypassed {
+        return GATE_LED_OFF;
+    }
+    match state {
+        GateState::Open => GATE_LED_OPEN,
+        GateState::HoldRelease => GATE_LED_HOLD,
+        GateState::Closed => GATE_LED_CLOSED,
     }
 }
 

@@ -5,9 +5,10 @@ use std::sync::Arc;
 
 use aidadx_core::pipeline::{
     EngineOutputs, ParameterIndex, ReverbColor, ReverbMode, ReverbParamId, TunerAccidentals,
-    TunerDisplayMode, TunerTelemetrySnapshot, REVERB_BYPASS_ID, REVERB_COLOR_ID, REVERB_DECAY_ID,
-    REVERB_FREEZE_ID, REVERB_MODE_ID, REVERB_PARAMETERS, REVERB_TRAILS_ID, TUNER_ACCIDENTALS_ID,
-    TUNER_ACTIVE_ID, TUNER_DISPLAY_ID, TUNER_MUTE_ID, TUNER_PARAMETERS, TUNER_REF_A4_ID,
+    TunerDisplayMode, TunerTelemetrySnapshot, GATE_PARAMETERS, REVERB_BYPASS_ID, REVERB_COLOR_ID,
+    REVERB_DECAY_ID, REVERB_FREEZE_ID, REVERB_MODE_ID, REVERB_PARAMETERS, REVERB_TRAILS_ID,
+    TUNER_ACCIDENTALS_ID, TUNER_ACTIVE_ID, TUNER_DISPLAY_ID, TUNER_MUTE_ID, TUNER_PARAMETERS,
+    TUNER_REF_A4_ID,
 };
 use aidadx_ui::model::{
     advance_tuner_strobe_phase, extended_normalized_to_plain, extended_plain_to_normalized,
@@ -302,15 +303,16 @@ fn ui_model_extended_edit_sink_dispatch_and_reset_all() {
     assert_eq!(model.params.reverb.mode, ReverbMode::ConcertHall);
     assert_eq!(model.params.reverb.color, ReverbColor::Era1980s);
 
-    // reset_all_parameters resets core + all 25 extended params
+    // reset_all_parameters resets core + all 36 extended params (Gate + Tuner + Reverb)
     let mut reset_sink = RecordingExtendedSink::default();
     model.reset_all_parameters(&mut reset_sink);
+    assert!(model.params.gate.bypass);
     assert!(!model.params.tuner.active);
     assert!(model.params.reverb.bypass);
     assert_eq!(reset_sink.core_edits.len(), 21);
     assert_eq!(
         reset_sink.ext_sets.len(),
-        TUNER_PARAMETERS.len() + REVERB_PARAMETERS.len()
+        GATE_PARAMETERS.len() + TUNER_PARAMETERS.len() + REVERB_PARAMETERS.len()
     );
 }
 

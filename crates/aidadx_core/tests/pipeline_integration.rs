@@ -13,10 +13,11 @@ use std::time::Duration;
 
 use aidadx_core::pipeline::loader::{load_cabinet, load_model, FileSource};
 use aidadx_core::pipeline::{
-    AidaEngine, AudioGraph, BypassMode, EngineOutputs, EqPosition, FrequencySmoothing,
-    MeterBallistics, MidType, ModelInputSize, ParamSnapshot, ParameterIndex, ReverbColor,
-    ReverbMode, INPUT_PARAMETER_COUNT, MINIMUM_METER_DB, PARAMETERS, REVERB_BYPASS_ID,
-    TUNER_ACTIVE_ID, TUNER_MUTE_ID, TUNER_REF_A4_ID,
+    AidaEngine, AudioGraph, BypassMode, EngineOutputs, EqPosition, FrequencySmoothing, GateMode,
+    GatePosition, GateState, MeterBallistics, MidType, ModelInputSize, ParamSnapshot,
+    ParameterIndex, ReverbColor, ReverbMode, GATE_BYPASS_ID, GATE_LOOKAHEAD_ID, GATE_POS_ID,
+    INPUT_PARAMETER_COUNT, MINIMUM_METER_DB, PARAMETERS, REVERB_BYPASS_ID, TUNER_ACTIVE_ID,
+    TUNER_MUTE_ID, TUNER_REF_A4_ID,
 };
 
 const WAIT: Duration = Duration::from_secs(30);
@@ -787,11 +788,13 @@ fn legacy_bypass_parity_is_bit_exact_mono_and_stereo() {
     const LEN: usize = 2048;
 
     let params = ParamSnapshot::default();
+    assert!(params.gate.bypass);
     assert!(!params.tuner.active);
     assert!(params.reverb.bypass);
 
     let mut eng_mono = AidaEngine::new();
     eng_mono.prepare(SR, BLOCK, &params);
+    assert_eq!(eng_mono.latency_samples(), 0);
     eng_mono
         .model_slot()
         .publish(load_model(&FileSource::Default).unwrap());
@@ -801,6 +804,7 @@ fn legacy_bypass_parity_is_bit_exact_mono_and_stereo() {
 
     let mut eng_stereo = AidaEngine::new();
     eng_stereo.prepare(SR, BLOCK, &params);
+    assert_eq!(eng_stereo.latency_samples(), 0);
     eng_stereo
         .model_slot()
         .publish(load_model(&FileSource::Default).unwrap());
@@ -838,6 +842,10 @@ fn legacy_bypass_parity_is_bit_exact_mono_and_stereo() {
             "stereo_l vs stereo_r bit mismatch at sample {i}"
         );
     }
+    assert_eq!(out_mono.gate().state(), GateState::Closed);
+    assert_eq!(out_mono.gate().gain_reduction_db(), 0.0);
+    assert_eq!(out_stereo.gate().state(), GateState::Closed);
+    assert_eq!(out_stereo.gate().gain_reduction_db(), 0.0);
     assert_eq!(out_mono.reverb_tail_level(), 0.0);
     assert_eq!(out_stereo.reverb_tail_level(), 0.0);
 }
@@ -1390,3 +1398,236 @@ fn reverb_first_live_unbypass_from_idle_is_click_free_while_pre_audio_snaps() {
     );
 }
 
+#[test]
+fn gate_key_input_isolation_post_and_dual() {
+    const SR: f64 = 48_000.0;
+    const BLOCK: usize = 256;
+    const LEN: usize = 4096;
+
+    // Raw DI at -70 dBFS amplified strongly by pre-gain + EQ + real amp model
+    // so the post-amp level is far above the -50 dBFS threshold. A gate that
+    // mistakenly tapped post-amp audio would stay OPEN; a raw-DI key-input
+    // gate MUST close and attenuate toward the -80 dB floor.
+    let quiet_amp = 10.0_f64.powf(-70.0 * 0.05) as f32 * std::f32::consts::SQRT_2;
+    let loud_amp = 10.0_f64.powf(-20.0 * 0.05) as f32 * std::f32::consts::SQRT_2;
+    let quiet_sig: Vec<f32> = (0..LEN)
+        .map(|i| quiet_amp * (2.0 * std::f64::consts::PI * 220.0 * i as f64 / SR).sin() as f32)
+        .collect();
+    let loud_sig: Vec<f32> = (0..LEN)
+        .map(|i| loud_amp * (2.0 * std::f64::consts::PI * 220.0 * i as f64 / SR).sin() as f32)
+        .collect();
+
+    let base_params = ParamSnapshot {
+        input_db: 12.0,
+        output_db: 12.0,
+        eq_bypass: false,
+        eq_pos: EqPosition::Post,
+        mid_db: 8.0,
+        treble_db: 8.0,
+        cabsim_bypass: true,
+        ..ParamSnapshot::default()
+    };
+
+    // Baseline: gate bypassed -> verify post-amp output on -70 dBFS DI is well above -50 dBFS.
+    let mut g_byp = AudioGraph::builder()
+        .sample_rate(SR)
+        .max_block_size(BLOCK)
+        .params(base_params)
+        .model(load_model(&FileSource::Default).unwrap())
+        .build();
+    let mut byp_out = quiet_sig.clone();
+    for start in (0..LEN).step_by(BLOCK) {
+        let end = (start + BLOCK).min(LEN);
+        g_byp.process(&mut byp_out[start..end]);
+    }
+    let byp_rms = rms(&byp_out[LEN / 2..]);
+    let byp_db = 20.0 * (byp_rms.max(1e-12) as f64).log10();
+    assert!(
+        byp_db > -50.0,
+        "expected boosted post-amp idle level > -50 dBFS with -70 dBFS DI, got {byp_db:.2} dBFS"
+    );
+
+    for pos in [GatePosition::Post, GatePosition::Dual] {
+        let mut params = base_params;
+        params.gate.bypass = false;
+        params.gate.threshold_db = -50.0;
+        params.gate.hysteresis_db = 4.0;
+        params.gate.range_db = -80.0;
+        params.gate.attack_ms = 0.5;
+        params.gate.hold_ms = 0.0;
+        params.gate.release_ms = 20.0;
+        params.gate.sc_hpf_hz = 20.0;
+        params.gate.mode = GateMode::Manual;
+        params.gate.position = pos;
+
+        let mut graph = AudioGraph::builder()
+            .sample_rate(SR)
+            .max_block_size(BLOCK)
+            .params(params)
+            .model(load_model(&FileSource::Default).unwrap())
+            .build();
+
+        // 1. Quiet -70 dBFS DI -> gate MUST stay Closed and silence output toward -80 dB floor.
+        let mut q_out = quiet_sig.clone();
+        for start in (0..LEN).step_by(BLOCK) {
+            let end = (start + BLOCK).min(LEN);
+            graph.process(&mut q_out[start..end]);
+        }
+        let gated_rms = rms(&q_out[LEN / 2..]);
+        let atten_db = 20.0 * ((gated_rms / byp_rms).max(1e-12) as f64).log10();
+        assert_eq!(
+            graph.outputs().gate().state(),
+            GateState::Closed,
+            "{pos:?}: gate failed to stay closed on -70 dBFS DI"
+        );
+        assert!(
+            graph.outputs().gate().gain_reduction_db() <= -79.0,
+            "{pos:?}: expected <= -79 dB GR, got {}",
+            graph.outputs().gate().gain_reduction_db()
+        );
+        assert!(
+            atten_db < -70.0,
+            "{pos:?}: expected > 70 dB attenuation of post-amp idle hiss, got {atten_db:.2} dB"
+        );
+
+        // 2. Active -20 dBFS DI -> gate MUST open cleanly to ~0 dB GR.
+        let mut l_out = loud_sig.clone();
+        for start in (0..LEN).step_by(BLOCK) {
+            let end = (start + BLOCK).min(LEN);
+            graph.process(&mut l_out[start..end]);
+        }
+        assert_eq!(
+            graph.outputs().gate().state(),
+            GateState::Open,
+            "{pos:?}: gate failed to open on -20 dBFS DI"
+        );
+        assert!(
+            graph.outputs().gate().gain_reduction_db().abs() < 0.1,
+            "{pos:?}: expected ~0 dB GR when open, got {}",
+            graph.outputs().gate().gain_reduction_db()
+        );
+        assert!(rms(&l_out[LEN / 2..]) > 0.05);
+    }
+}
+
+#[test]
+fn gate_post_and_dual_allow_reverb_tail_to_decay_naturally() {
+    const SR: f64 = 48_000.0;
+    const BLOCK: usize = 256;
+    const EXCITE: usize = 4096;
+    const TAIL: usize = 24_576; // ~512 ms
+    const TOTAL: usize = EXCITE + TAIL;
+
+    let mut dry_input = deterministic_guitar_like_signal(EXCITE, SR);
+    dry_input.resize(TOTAL, 0.0);
+
+    for pos in [GatePosition::Post, GatePosition::Dual] {
+        let make_graph = |reverb_on: bool| {
+            let mut params = ParamSnapshot::default();
+            params.gate.bypass = false;
+            params.gate.threshold_db = -45.0;
+            params.gate.hysteresis_db = 4.0;
+            params.gate.hold_ms = 0.0;
+            params.gate.release_ms = 20.0;
+            params.gate.range_db = -80.0;
+            params.gate.mode = GateMode::Manual;
+            params.gate.position = pos;
+            params.reverb.bypass = !reverb_on;
+            params.reverb.mix = 100.0;
+            params.reverb.decay_s = 2.0;
+            params.reverb.predelay_ms = 0.0;
+
+            AudioGraph::builder()
+                .sample_rate(SR)
+                .max_block_size(BLOCK)
+                .params(params)
+                .model(load_model(&FileSource::Default).unwrap())
+                .cabinet(load_cabinet(&FileSource::Default, SR).unwrap())
+                .build()
+        };
+
+        let mut g_no_rev = make_graph(false);
+        let mut g_rev = make_graph(true);
+
+        let mut no_rev_l = dry_input.clone();
+        let mut no_rev_r = vec![0.0_f32; TOTAL];
+        let mut rev_l = dry_input.clone();
+        let mut rev_r = vec![0.0_f32; TOTAL];
+
+        for start in (0..TOTAL).step_by(BLOCK) {
+            let end = (start + BLOCK).min(TOTAL);
+            g_no_rev.process_stereo(&mut no_rev_l[start..end], &mut no_rev_r[start..end]);
+            g_rev.process_stereo(&mut rev_l[start..end], &mut rev_r[start..end]);
+        }
+
+        // Gate must be fully closed by the end of the silence tail.
+        assert_eq!(g_rev.outputs().gate().state(), GateState::Closed);
+        assert!(g_rev.outputs().gate().gain_reduction_db() <= -79.0);
+
+        // Reverb sits AFTER the gate: tail must remain audible well after the gate closes.
+        let tail_start = EXCITE + (0.20 * SR) as usize;
+        let dry_gated_rms = rms(&no_rev_l[tail_start..]);
+        let rev_tail_rms = rms(&rev_l[tail_start..]);
+        assert!(
+            rev_tail_rms > 0.005,
+            "{pos:?}: expected audible post-gate reverb tail, got {rev_tail_rms}"
+        );
+        assert!(
+            rev_tail_rms > dry_gated_rms * 20.0,
+            "{pos:?}: reverb tail was chopped by gate (rev={rev_tail_rms}, dry_gated={dry_gated_rms})"
+        );
+        assert!(g_rev.outputs().reverb_tail_level() > 0.0);
+    }
+}
+
+#[test]
+fn audio_graph_latency_samples_tracks_gate_lookahead() {
+    const SR: f64 = 48_000.0;
+    const BLOCK: usize = 256;
+
+    let mut params = ParamSnapshot {
+        antialiasing: 0.0,
+        net_bypass: true,
+        cabsim_bypass: true,
+        eq_bypass: true,
+        dc_blocker: false,
+        ..ParamSnapshot::default()
+    };
+    params.gate.bypass = true;
+    params.gate.lookahead = true;
+    params.gate.threshold_db = -90.0;
+    params.gate.range_db = 0.0;
+    params.gate.position = GatePosition::Pre;
+
+    let mut graph = AudioGraph::builder()
+        .sample_rate(SR)
+        .max_block_size(BLOCK)
+        .params(params)
+        .build();
+    assert_eq!(graph.latency_samples(), 0);
+
+    // Unbypass before audio -> snaps immediately to 72 samples at 48 kHz.
+    assert!(graph.set_extended_parameter(GATE_BYPASS_ID, 0.0));
+    assert_eq!(graph.latency_samples(), 72);
+
+    let mut buf = vec![0.0_f32; BLOCK];
+    buf[16] = 0.75;
+    graph.process(&mut buf);
+    let peak_idx = buf
+        .iter()
+        .enumerate()
+        .max_by(|a, b| a.1.abs().partial_cmp(&b.1.abs()).unwrap())
+        .unwrap()
+        .0;
+    assert_eq!(peak_idx, 16 + 72);
+
+    assert!(graph.set_extended_parameter(GATE_POS_ID, 1.0));
+    assert_eq!(graph.extended_parameter(GATE_POS_ID), Some(1.0));
+    assert!(graph.set_extended_parameter(GATE_LOOKAHEAD_ID, 0.0));
+    assert_eq!(graph.latency_samples(), 0);
+
+    assert!(graph.set_extended_parameter(GATE_LOOKAHEAD_ID, 1.0));
+    assert_eq!(graph.latency_samples(), 72);
+    assert!(graph.set_extended_parameter(GATE_BYPASS_ID, 1.0));
+    assert_eq!(graph.latency_samples(), 0);
+}
