@@ -13,8 +13,10 @@ use std::sync::Once;
 use clap_sys::audio_buffer::clap_audio_buffer;
 use clap_sys::entry::clap_plugin_entry;
 use clap_sys::events::{
-    clap_event_header, clap_event_param_mod, clap_event_param_value, clap_input_events,
-    clap_output_events, CLAP_CORE_EVENT_SPACE_ID, CLAP_EVENT_PARAM_MOD, CLAP_EVENT_PARAM_VALUE,
+    clap_event_header, clap_event_param_mod, clap_event_param_value, clap_event_transport,
+    clap_input_events, clap_output_events, CLAP_CORE_EVENT_SPACE_ID, CLAP_EVENT_PARAM_MOD,
+    CLAP_EVENT_PARAM_VALUE, CLAP_EVENT_TRANSPORT, CLAP_TRANSPORT_HAS_TEMPO,
+    CLAP_TRANSPORT_IS_PLAYING,
 };
 use clap_sys::ext::audio_ports_config::{
     clap_plugin_audio_ports_config, CLAP_EXT_AUDIO_PORTS_CONFIG,
@@ -32,8 +34,8 @@ use clap_sys::stream::{clap_istream, clap_ostream};
 use clap_sys::version::CLAP_VERSION;
 
 use aidadx_plugin::parameters::{
-    GATE_PARAMETERS, PARAMETER_SYMBOLS, REVERB_PARAMETERS, TOTAL_NIH_PLUG_PARAMETERS,
-    TUNER_PARAMETERS,
+    DELAY_PARAMETERS, GATE_PARAMETERS, PARAMETER_SYMBOLS, REVERB_PARAMETERS,
+    TOTAL_NIH_PLUG_PARAMETERS, TUNER_PARAMETERS,
 };
 use aidadx_plugin::plugin_info::CLAP_ID;
 use aidadx_plugin::{AidaEngine, ParamSnapshot, PluginOutputs};
@@ -284,6 +286,56 @@ impl Instance {
         outputs
     }
 
+    /// Process `channels` x `frames` with an optional CLAP host transport struct.
+    fn process_with_transport(
+        &self,
+        input: &[Vec<f32>],
+        frames: usize,
+        events: &Events,
+        transport: Option<&clap_event_transport>,
+    ) -> Vec<Vec<f32>> {
+        let mut inputs: Vec<Vec<f32>> = input.iter().map(|c| c[..frames].to_vec()).collect();
+        let mut outputs: Vec<Vec<f32>> = vec![vec![f32::NAN; frames.max(1)]; input.len()];
+        let mut in_ptrs: Vec<*mut f32> = inputs.iter_mut().map(|c| c.as_mut_ptr()).collect();
+        let mut out_ptrs: Vec<*mut f32> = outputs.iter_mut().map(|c| c.as_mut_ptr()).collect();
+        let in_buf = clap_audio_buffer {
+            data32: in_ptrs.as_mut_ptr(),
+            data64: ptr::null_mut(),
+            channel_count: input.len() as u32,
+            latency: 0,
+            constant_mask: 0,
+        };
+        let mut out_buf = clap_audio_buffer {
+            data32: out_ptrs.as_mut_ptr(),
+            data64: ptr::null_mut(),
+            channel_count: input.len() as u32,
+            latency: 0,
+            constant_mask: 0,
+        };
+        let in_events = events.as_input();
+        let out_events = output_events();
+        let process = clap_process {
+            steady_time: -1,
+            frames_count: frames as u32,
+            transport: transport.map_or(ptr::null(), |t| t as *const clap_event_transport),
+            audio_inputs: &in_buf,
+            audio_outputs: &mut out_buf,
+            audio_inputs_count: 1,
+            audio_outputs_count: 1,
+            in_events: &in_events,
+            out_events: &out_events,
+        };
+        let status = unsafe { ((*self.plugin).process.unwrap())(self.plugin, &process) };
+        assert_ne!(
+            status, CLAP_PROCESS_ERROR,
+            "process_with_transport({frames})"
+        );
+        for c in &mut outputs {
+            c.truncate(frames);
+        }
+        outputs
+    }
+
     /// Process `input.len()` input channels into `out_channels` output channels (prefilled with
     /// `f32::NAN` so every output sample must be written by the plugin).
     fn process_asymmetric(
@@ -488,11 +540,23 @@ fn param_ids_are_dpf_indices() {
             < PARAMETER_SYMBOLS.len() + GATE_PARAMETERS.len() + TUNER_PARAMETERS.len()
         {
             TUNER_PARAMETERS[index as usize - PARAMETER_SYMBOLS.len() - GATE_PARAMETERS.len()].id
+        } else if (index as usize)
+            < PARAMETER_SYMBOLS.len()
+                + GATE_PARAMETERS.len()
+                + TUNER_PARAMETERS.len()
+                + DELAY_PARAMETERS.len()
+        {
+            DELAY_PARAMETERS[index as usize
+                - PARAMETER_SYMBOLS.len()
+                - GATE_PARAMETERS.len()
+                - TUNER_PARAMETERS.len()]
+            .id
         } else {
             REVERB_PARAMETERS[index as usize
                 - PARAMETER_SYMBOLS.len()
                 - GATE_PARAMETERS.len()
-                - TUNER_PARAMETERS.len()]
+                - TUNER_PARAMETERS.len()
+                - DELAY_PARAMETERS.len()]
             .id
         };
         assert_eq!(info.id, expected_id, "CLAP id of parameter {index}");
@@ -1081,6 +1145,7 @@ fn extended_parameters_round_trip_through_clap_events_and_state() {
     for desc in GATE_PARAMETERS
         .iter()
         .chain(TUNER_PARAMETERS.iter())
+        .chain(DELAY_PARAMETERS.iter())
         .chain(REVERB_PARAMETERS.iter())
     {
         let v = if desc.is_bool {
@@ -1291,6 +1356,7 @@ fn legacy_preset_load_resets_dirty_tuner_and_reverb_on_live_instance() {
         for desc in GATE_PARAMETERS
             .iter()
             .chain(TUNER_PARAMETERS.iter())
+            .chain(DELAY_PARAMETERS.iter())
             .chain(REVERB_PARAMETERS.iter())
         {
             let got = plugin.value(desc.id);
@@ -1448,6 +1514,108 @@ fn clap_pdc_reports_gate_lookahead_latency() {
     let ev = Events::param(&[(24, 1.0)]);
     let _ = plugin.process(&[silence], 64, &ev);
     assert_eq!(plugin.latency(), 0);
+}
+
+#[test]
+fn clap_transport_tempo_drives_delay_echo_timing() {
+    let mut plugin = Instance::new();
+    assert!(plugin.select_audio_ports_config(1)); // {2, 2} stereo
+    let sr = 48_000usize;
+    let block = 256usize;
+    plugin.activate(sr as f64, block as u32, block as u32);
+
+    let make_transport = |bpm: f64| -> clap_event_transport {
+        clap_event_transport {
+            header: clap_event_header {
+                size: std::mem::size_of::<clap_event_transport>() as u32,
+                time: 0,
+                space_id: CLAP_CORE_EVENT_SPACE_ID,
+                type_: CLAP_EVENT_TRANSPORT,
+                flags: 0,
+            },
+            flags: CLAP_TRANSPORT_HAS_TEMPO | CLAP_TRANSPORT_IS_PLAYING,
+            song_pos_beats: 0,
+            song_pos_seconds: 0,
+            tempo: bpm,
+            tempo_inc: 0.0,
+            loop_start_beats: 0,
+            loop_end_beats: 0,
+            loop_start_seconds: 0,
+            loop_end_seconds: 0,
+            bar_start: 0,
+            bar_number: 0,
+            tsig_num: 4,
+            tsig_denom: 4,
+        }
+    };
+
+    // Pure dry-amp bypass + Digital Delay 1/4 note, 100% wet, 0% feedback.
+    let setup = Events::param(&[
+        (ID_ANTIALIASING, 0.0),
+        (2, 1.0),  // NETBYPASS
+        (3, 1.0),  // EQBYPASS
+        (16, 1.0), // CABSIMBYPASS
+        (20, 0.0), // DCBLOCKER
+        (40, 0.0), // DELAY_BYPASS = active
+        (41, 0.0), // DELAY_MODE = Digital
+        (42, 1.0), // DELAY_SYNC = ON
+        (44, 5.0), // DELAY_SUBDIV = 1/4
+        (46, 0.0), // DELAY_FEEDBACK = 0%
+        (47, 100.0), // DELAY_MIX = 100%
+        (51, 0.0), // DELAY_MOD_DEPTH = 0%
+        (55, 0.0), // DELAY_TRAILS = OFF
+    ]);
+    let silence_st = vec![vec![0.0f32; block], vec![0.0f32; block]];
+    let _ = plugin.process(&silence_st, block, &setup);
+
+    let measure = |plugin: &Instance, transport: Option<&clap_event_transport>| -> usize {
+        unsafe { ((*plugin.plugin).reset.unwrap())(plugin.plugin) };
+        let empty = Events::param(&[]);
+        let total = 32_000usize;
+        let mut out_l = Vec::with_capacity(total);
+        let mut off = 0usize;
+        while off < total {
+            let n = (total - off).min(block);
+            let mut in_l = vec![0.0f32; n];
+            let mut in_r = vec![0.0f32; n];
+            if off == 0 {
+                in_l[0] = 0.8;
+                in_r[0] = 0.8;
+            }
+            let out = plugin.process_with_transport(&[in_l, in_r], n, &empty, transport);
+            out_l.extend_from_slice(&out[0]);
+            off += n;
+        }
+        out_l[1000..]
+            .iter()
+            .enumerate()
+            .max_by(|a, b| a.1.abs().partial_cmp(&b.1.abs()).unwrap())
+            .map(|(i, _)| i + 1000)
+            .unwrap_or(0)
+    };
+
+    // 1. Host tempo 120 BPM -> 1/4 note = 500 ms = 24,000 samples.
+    let t120 = make_transport(120.0);
+    let peak_120 = measure(&plugin, Some(&t120));
+    assert!(
+        (peak_120 as isize - 24_000).abs() <= 4,
+        "CLAP 120 BPM 1/4 expected ~24000, got {peak_120}"
+    );
+
+    // 2. Host tempo 240 BPM -> 1/4 note = 250 ms = 12,000 samples.
+    let t240 = make_transport(240.0);
+    let peak_240 = measure(&plugin, Some(&t240));
+    assert!(
+        (peak_240 as isize - 12_000).abs() <= 4,
+        "CLAP 240 BPM 1/4 expected ~12000, got {peak_240}"
+    );
+
+    // 3. No host transport -> falls back to manual default 120 BPM (24,000 samples).
+    let peak_fallback = measure(&plugin, None);
+    assert!(
+        (peak_fallback as isize - 24_000).abs() <= 4,
+        "CLAP null transport fallback expected ~24000, got {peak_fallback}"
+    );
 }
 
 

@@ -891,24 +891,25 @@ fn multi_action_frame_probe2_in_dev_succeeds_buf_size_fails_rolls_back_only_buf_
 }
 
 #[test]
-fn atomic_param_bridge_round_trips_all_36_extended_params_and_rejects_gaps() {
+fn atomic_param_bridge_round_trips_all_52_extended_params_and_rejects_gaps() {
     use aidadx_core::pipeline::{
-        ParamSnapshot, GATE_PARAMETERS, REVERB_PARAMETERS, TUNER_PARAMETERS,
+        ParamSnapshot, DELAY_PARAMETERS, GATE_PARAMETERS, REVERB_PARAMETERS, TUNER_PARAMETERS,
     };
     use aidadx_plugin::standalone::audio_io::{
         extended_id_to_slot, AtomicParamBridge, EXTENDED_PARAM_COUNT, EXTENDED_PARAM_IDS,
     };
 
     assert_eq!(EXTENDED_PARAM_IDS.len(), EXTENDED_PARAM_COUNT);
-    assert_eq!(EXTENDED_PARAM_COUNT, 36);
-    for gap_id in [0u32, 20, 23, 40, 55, 76, 999] {
+    assert_eq!(EXTENDED_PARAM_COUNT, 52);
+    for gap_id in [0u32, 20, 23, 76, 999] {
         assert_eq!(extended_id_to_slot(gap_id), None);
     }
 
     let bridge = AtomicParamBridge::default();
     assert!(!bridge.store_extended_parameter(23, 1.0));
-    assert!(!bridge.store_extended_parameter(40, 1.0));
+    assert!(!bridge.store_extended_parameter(76, 1.0));
     assert!(!bridge.store_extended_parameter(25, f32::NAN));
+    assert!(!bridge.store_extended_parameter(43, f32::NAN));
     assert!(!bridge.store_extended_parameter(56, f32::NAN));
     assert!(!bridge.store_extended_parameter(56, f32::INFINITY));
 
@@ -916,6 +917,7 @@ fn atomic_param_bridge_round_trips_all_36_extended_params_and_rejects_gaps() {
     for desc in GATE_PARAMETERS
         .iter()
         .chain(TUNER_PARAMETERS.iter())
+        .chain(DELAY_PARAMETERS.iter())
         .chain(REVERB_PARAMETERS.iter())
     {
         let v = if desc.is_bool {
@@ -972,14 +974,106 @@ fn standalone_controller_extended_edits_and_tuner_polling_work_end_to_end() {
         let _ = model.params.set_extended_param(REVERB_BYPASS_ID, 0.0);
         let _ = model.params.set_extended_param(REVERB_MIX_ID, 50.0);
         let _ = model.params.set_extended_param(REVERB_PREDELAY_ID, 0.0);
+        sink.set_internal_bpm(136.0);
     });
 
     // Pump stereo blocks through the controller's audio backend via offline/mock path
-    // and verify poll_telemetry() runs cleanly without panicking.
+    // and verify poll_telemetry() runs cleanly without panicking and syncs standalone BPM.
     controller.poll_telemetry();
+    controller.with_ui_frame(|model, _sink| {
+        assert!(!model.delay_host_tempo_active);
+        assert!((model.delay_effective_bpm - 136.0).abs() < 1e-9);
+    });
     let mut mono = vec![0.0f32; 256];
     mono[0] = 0.8;
     controller.process_offline_block(&mut mono);
     assert!(mono.iter().all(|s| s.is_finite()));
+}
+
+#[test]
+fn standalone_internal_bpm_clamps_and_drives_delay_echo_timing() {
+    use aidadx_core::pipeline::{
+        AudioGraph, DelayMode, DelaySubdiv, ParamSnapshot, ParameterIndex,
+    };
+    use aidadx_plugin::standalone::audio_io::{AtomicParamBridge, AudioBackend, AudioStreamRequest};
+    use std::sync::atomic::AtomicU32;
+    use std::sync::Arc;
+
+    let bridge = Arc::new(AtomicParamBridge::default());
+    assert!((bridge.internal_bpm() - 120.0).abs() < 1e-9);
+    bridge.set_internal_bpm(f64::NAN);
+    assert!((bridge.internal_bpm() - 120.0).abs() < 1e-9);
+    bridge.set_internal_bpm(10.0);
+    assert!((bridge.internal_bpm() - 40.0).abs() < 1e-9);
+    bridge.set_internal_bpm(999.0);
+    assert!((bridge.internal_bpm() - 300.0).abs() < 1e-9);
+
+    let mut snap = ParamSnapshot::new();
+    let _ = snap.set(ParameterIndex::INLPF, 0.0);
+    let _ = snap.set(ParameterIndex::NETBYPASS, 1.0);
+    let _ = snap.set(ParameterIndex::EQBYPASS, 1.0);
+    let _ = snap.set(ParameterIndex::CABSIMBYPASS, 1.0);
+    let _ = snap.set(ParameterIndex::DCBLOCKER, 0.0);
+    snap.delay.bypass = false;
+    snap.delay.mode = DelayMode::Digital;
+    snap.delay.sync = true;
+    snap.delay.subdiv = DelaySubdiv::Quarter;
+    snap.delay.feedback = 0.0;
+    snap.delay.mix = 100.0;
+    snap.delay.mod_depth = 0.0;
+    snap.delay.trails = false;
+    bridge.store_snapshot(&snap);
+
+    let sr = 48_000u32;
+    let mut graph = AudioGraph::builder()
+        .sample_rate(sr as f64)
+        .max_block_size(256)
+        .background_loader(false)
+        .build();
+    graph.set_params(&snap);
+    let mut backend = MockAudioBackend::new(vec!["Guitar"], vec!["Out"], sr);
+    let req = AudioStreamRequest {
+        input_device_name: None,
+        output_device_name: None,
+        input_channel: 0,
+        buffer_size_samples: 256,
+        input_enabled: true,
+    };
+    let cpu = Arc::new(AtomicU32::new(0));
+    if let Err(boxed) = backend.start_streams(&req, graph, Arc::clone(&bridge), cpu) {
+        panic!("mock stream should start: {}", boxed.1);
+    }
+
+    let measure = |backend: &mut MockAudioBackend, bridge: &AtomicParamBridge, bpm: f64| -> usize {
+        bridge.set_internal_bpm(bpm);
+        let total = 32_000usize;
+        let mut l = vec![0.0f32; total];
+        let mut r = vec![0.0f32; total];
+        l[0] = 0.8;
+        r[0] = 0.8;
+        let mut off = 0usize;
+        while off < total {
+            let end = (off + 256).min(total);
+            backend.pump_simulated_stereo_block(&mut l[off..end], &mut r[off..end]);
+            off = end;
+        }
+        l[1000..]
+            .iter()
+            .enumerate()
+            .max_by(|a, b| a.1.abs().partial_cmp(&b.1.abs()).unwrap())
+            .map(|(i, _)| i + 1000)
+            .unwrap_or(0)
+    };
+
+    let peak_120 = measure(&mut backend, &bridge, 120.0);
+    assert!(
+        (peak_120 as isize - 24_000).abs() <= 4,
+        "standalone 120 BPM 1/4 expected ~24000, got {peak_120}"
+    );
+    let peak_240 = measure(&mut backend, &bridge, 240.0);
+    assert!(
+        (peak_240 as isize - 12_000).abs() <= 4,
+        "standalone 240 BPM 1/4 expected ~12000, got {peak_240}"
+    );
 }
 

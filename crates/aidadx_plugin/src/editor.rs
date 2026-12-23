@@ -146,9 +146,10 @@ pub trait DirectEditorHost: Send + Sync + 'static {
     /// Signals the end of an interactive automation gesture on `index`.
     fn end_edit(&self, _index: ParameterIndex) {}
     /// Signals the start of an interactive automation gesture on extended parameter `id`
-    /// (`35..=39` Tuner, `56..=75` Reverb).
+    /// (`24..=34` Gate, `35..=39` Tuner, `40..=55` Delay, `56..=75` Reverb).
     fn begin_extended_edit(&self, _id: u32) {}
-    /// Updates extended parameter `id` (`35..=39` Tuner, `56..=75` Reverb) to `plain_value`.
+    /// Updates extended parameter `id` (`24..=34` Gate, `35..=39` Tuner, `40..=55` Delay,
+    /// `56..=75` Reverb) to `plain_value`.
     fn set_extended_parameter(&self, _id: u32, _plain_value: f32) {}
     /// Signals the end of an interactive automation gesture on extended parameter `id`.
     fn end_extended_edit(&self, _id: u32) {}
@@ -753,6 +754,7 @@ impl EditorSession {
                 } => {
                     let setter = ParamSetter::new(context.as_ref());
                     let mut sink = NihPlugEditSink::new(&setter, params, loader)
+                        .with_telemetry(&self.telemetry)
                         .with_file_dialog(&mut trigger);
                     let _ = gpu.ui_backend.render_to_view(
                         &view,
@@ -855,6 +857,9 @@ fn apply_telemetry_and_file_presets(
     }
     ui_model.cpu_load_norm =
         (telemetry.cpu_load_milli.load(Ordering::Relaxed) as f32 / 1000.0).clamp(0.0, 1.0);
+    let (effective_bpm, host_tempo_active) = telemetry.effective_bpm();
+    ui_model.delay_host_tempo_active = host_tempo_active;
+    ui_model.delay_effective_bpm = effective_bpm;
 
     if cur_model != last_model_state || ui_model.models.is_empty() {
         *last_model_state = cur_model.to_owned();

@@ -35,6 +35,9 @@ use nih_plug::params::persist::{self, PersistentField};
 use nih_plug::prelude::*;
 use nih_plug::wrapper::state::ParamValue;
 
+pub use aidadx_core::pipeline::delay::{
+    DelayMode, DelayParams, DelaySubdiv, DELAY_PARAMETERS, DELAY_PARAM_COUNT,
+};
 pub use aidadx_core::pipeline::gate::{
     GateMode, GateParams, GatePosition, GATE_PARAMETERS, GATE_PARAM_COUNT,
 };
@@ -49,11 +52,13 @@ pub use aidadx_core::pipeline::tuner::{
     TUNER_PARAM_COUNT,
 };
 
-/// Total number of extended (Gate + Tuner + Reverb) host-visible parameters (`11 + 5 + 20 = 36`).
+/// Total number of extended (Gate + Tuner + Delay + Reverb) host-visible parameters
+/// (`11 + 5 + 16 + 20 = 52`).
 pub const EXTENDED_PARAMETER_COUNT: usize =
-    GATE_PARAM_COUNT + TUNER_PARAM_COUNT + REVERB_PARAM_COUNT;
+    GATE_PARAM_COUNT + TUNER_PARAM_COUNT + DELAY_PARAM_COUNT + REVERB_PARAM_COUNT;
 
-/// Total number of host-visible parameters exposed through nih-plug (`21 legacy + 36 extended = 57`).
+/// Total number of host-visible parameters exposed through nih-plug
+/// (`21 legacy + 52 extended = 73`).
 pub const TOTAL_NIH_PLUG_PARAMETERS: usize = PARAMETER_SYMBOLS.len() + EXTENDED_PARAMETER_COUNT;
 
 /// `nih-plug` `Enum` mirror for [`EqPosition`] (`enum EqPos` / `kEQPOS`: `POST = 0`, `PRE = 1`).
@@ -234,6 +239,159 @@ impl From<TunerAccidentals> for TunerAccidentalsParam {
         match v {
             TunerAccidentals::Sharp => Self::Sharp,
             TunerAccidentals::Flat => Self::Flat,
+        }
+    }
+}
+
+/// `nih-plug` `Enum` mirror for [`DelayMode`] (`DELAY_MODE`, ID `41`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Enum)]
+pub enum DelayModeParam {
+    #[id = "digital"]
+    #[name = "DIGITAL"]
+    Digital,
+    #[id = "tape"]
+    #[name = "TAPE"]
+    Tape,
+    #[id = "bbd"]
+    #[name = "BBD"]
+    Bbd,
+    #[id = "ping_pong"]
+    #[name = "PING-PONG"]
+    PingPong,
+    #[id = "dual"]
+    #[name = "DUAL"]
+    Dual,
+}
+
+impl From<DelayModeParam> for DelayMode {
+    fn from(v: DelayModeParam) -> Self {
+        match v {
+            DelayModeParam::Digital => Self::Digital,
+            DelayModeParam::Tape => Self::Tape,
+            DelayModeParam::Bbd => Self::Bbd,
+            DelayModeParam::PingPong => Self::PingPong,
+            DelayModeParam::Dual => Self::Dual,
+        }
+    }
+}
+
+impl From<DelayMode> for DelayModeParam {
+    fn from(v: DelayMode) -> Self {
+        match v {
+            DelayMode::Digital => Self::Digital,
+            DelayMode::Tape => Self::Tape,
+            DelayMode::Bbd => Self::Bbd,
+            DelayMode::PingPong => Self::PingPong,
+            DelayMode::Dual => Self::Dual,
+        }
+    }
+}
+
+/// `nih-plug` `Enum` mirror for [`DelaySubdiv`] (`DELAY_SUBDIV`, ID `44`, `0..=17`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Enum)]
+pub enum DelaySubdivParam {
+    #[id = "1_1"]
+    #[name = "1/1"]
+    Whole,
+    #[id = "1_2d"]
+    #[name = "1/2 D"]
+    HalfDotted,
+    #[id = "1_2"]
+    #[name = "1/2"]
+    Half,
+    #[id = "1_2t"]
+    #[name = "1/2 T"]
+    HalfTriplet,
+    #[id = "1_4d"]
+    #[name = "1/4 D"]
+    QuarterDotted,
+    #[id = "1_4"]
+    #[name = "1/4"]
+    Quarter,
+    #[id = "1_4t"]
+    #[name = "1/4 T"]
+    QuarterTriplet,
+    #[id = "1_8d"]
+    #[name = "1/8 D"]
+    EighthDotted,
+    #[id = "1_8"]
+    #[name = "1/8"]
+    Eighth,
+    #[id = "1_8t"]
+    #[name = "1/8 T"]
+    EighthTriplet,
+    #[id = "1_16d"]
+    #[name = "1/16 D"]
+    SixteenthDotted,
+    #[id = "1_16"]
+    #[name = "1/16"]
+    Sixteenth,
+    #[id = "1_16t"]
+    #[name = "1/16 T"]
+    SixteenthTriplet,
+    #[id = "1_32d"]
+    #[name = "1/32 D"]
+    ThirtySecondDotted,
+    #[id = "1_32"]
+    #[name = "1/32"]
+    ThirtySecond,
+    #[id = "1_32t"]
+    #[name = "1/32 T"]
+    ThirtySecondTriplet,
+    #[id = "1_64"]
+    #[name = "1/64"]
+    SixtyFourth,
+    #[id = "1_64t"]
+    #[name = "1/64 T"]
+    SixtyFourthTriplet,
+}
+
+impl From<DelaySubdivParam> for DelaySubdiv {
+    fn from(v: DelaySubdivParam) -> Self {
+        match v {
+            DelaySubdivParam::Whole => Self::Whole,
+            DelaySubdivParam::HalfDotted => Self::HalfDotted,
+            DelaySubdivParam::Half => Self::Half,
+            DelaySubdivParam::HalfTriplet => Self::HalfTriplet,
+            DelaySubdivParam::QuarterDotted => Self::QuarterDotted,
+            DelaySubdivParam::Quarter => Self::Quarter,
+            DelaySubdivParam::QuarterTriplet => Self::QuarterTriplet,
+            DelaySubdivParam::EighthDotted => Self::EighthDotted,
+            DelaySubdivParam::Eighth => Self::Eighth,
+            DelaySubdivParam::EighthTriplet => Self::EighthTriplet,
+            DelaySubdivParam::SixteenthDotted => Self::SixteenthDotted,
+            DelaySubdivParam::Sixteenth => Self::Sixteenth,
+            DelaySubdivParam::SixteenthTriplet => Self::SixteenthTriplet,
+            DelaySubdivParam::ThirtySecondDotted => Self::ThirtySecondDotted,
+            DelaySubdivParam::ThirtySecond => Self::ThirtySecond,
+            DelaySubdivParam::ThirtySecondTriplet => Self::ThirtySecondTriplet,
+            DelaySubdivParam::SixtyFourth => Self::SixtyFourth,
+            DelaySubdivParam::SixtyFourthTriplet => Self::SixtyFourthTriplet,
+        }
+    }
+}
+
+impl From<DelaySubdiv> for DelaySubdivParam {
+    fn from(v: DelaySubdiv) -> Self {
+        match v {
+            DelaySubdiv::Whole => Self::Whole,
+            DelaySubdiv::HalfDotted => Self::HalfDotted,
+            DelaySubdiv::Half => Self::Half,
+            DelaySubdiv::HalfTriplet => Self::HalfTriplet,
+            DelaySubdiv::QuarterDotted => Self::QuarterDotted,
+            DelaySubdiv::Quarter => Self::Quarter,
+            DelaySubdiv::QuarterTriplet => Self::QuarterTriplet,
+            DelaySubdiv::EighthDotted => Self::EighthDotted,
+            DelaySubdiv::Eighth => Self::Eighth,
+            DelaySubdiv::EighthTriplet => Self::EighthTriplet,
+            DelaySubdiv::SixteenthDotted => Self::SixteenthDotted,
+            DelaySubdiv::Sixteenth => Self::Sixteenth,
+            DelaySubdiv::SixteenthTriplet => Self::SixteenthTriplet,
+            DelaySubdiv::ThirtySecondDotted => Self::ThirtySecondDotted,
+            DelaySubdiv::ThirtySecond => Self::ThirtySecond,
+            DelaySubdiv::ThirtySecondTriplet => Self::ThirtySecondTriplet,
+            DelaySubdiv::SixtyFourth => Self::SixtyFourth,
+            DelaySubdiv::SixtyFourthTriplet => Self::SixtyFourthTriplet,
         }
     }
 }
@@ -466,7 +624,8 @@ pub fn dpf_compatible_param_id(symbol: &str, target: u32) -> String {
 pub struct AidaParams {
     /// String IDs handed to nih-plug, in [`PARAMETER_SYMBOLS`] order (legacy `0..=20`).
     ids: [String; PARAMETER_SYMBOLS.len()],
-    /// String IDs handed to nih-plug for the 36 extended parameters (`24..=34`, `35..=39`, `56..=75`).
+    /// String IDs handed to nih-plug for the 52 extended parameters
+    /// (`24..=34`, `35..=39`, `40..=55`, `56..=75`).
     extended_ids: [String; EXTENDED_PARAMETER_COUNT],
     scheme: ParamIdScheme,
 
@@ -548,6 +707,40 @@ pub struct AidaParams {
     pub tuner_display: EnumParam<TunerDisplayModeParam>,
     /// `TUNER_ACCIDENTALS` (39): enharmonic note naming (`Sharp` / `Flat`).
     pub tuner_accidentals: EnumParam<TunerAccidentalsParam>,
+
+    // --- Stereo Delay parameters (40..=55, TICKET-029) ---
+    /// `DELAY_BYPASS` (40): bypass stereo delay (default `true`, NOT host-bypass).
+    pub delay_bypass: BoolParam,
+    /// `DELAY_MODE` (41): delay topology (`DIGITAL` / `TAPE` / `BBD` / `PING-PONG` / `DUAL`).
+    pub delay_mode: EnumParam<DelayModeParam>,
+    /// `DELAY_SYNC` (42): sync delay time to host/internal tempo (default `true`).
+    pub delay_sync: BoolParam,
+    /// `DELAY_TIME_MS` (43): free delay time (`1.0..=2500.0 ms`, log skew, default `375.0`).
+    pub delay_time_ms: FloatParam,
+    /// `DELAY_SUBDIV` (44): rhythmic sync subdivision (`0..=17`, default `1/8 D`).
+    pub delay_subdiv: EnumParam<DelaySubdivParam>,
+    /// `DELAY_RATIO` (45): right/left ratio in `DUAL` mode (`0.25..=2.0 x`, default `0.75`).
+    pub delay_ratio: FloatParam,
+    /// `DELAY_FEEDBACK` (46): feedback amount (`0.0..=110.0 %`, default `35.0`).
+    pub delay_feedback: FloatParam,
+    /// `DELAY_MIX` (47): guitar-pedal wet/dry mix (`0.0..=100.0 %`, default `28.0`).
+    pub delay_mix: FloatParam,
+    /// `DELAY_LOCUT` (48): feedback loop low-cut HPF (`20.0..=2000.0 Hz`, log skew, default `120.0`).
+    pub delay_locut: FloatParam,
+    /// `DELAY_HICUT` (49): feedback loop high-cut LPF (`800.0..=20000.0 Hz`, log skew, default `6500.0`).
+    pub delay_hicut: FloatParam,
+    /// `DELAY_MOD_RATE` (50): modulation rate (`0.1..=8.0 Hz`, log skew, default `0.8`).
+    pub delay_mod_rate: FloatParam,
+    /// `DELAY_MOD_DEPTH` (51): modulation depth (`0.0..=100.0 %`, default `20.0`).
+    pub delay_mod_depth: FloatParam,
+    /// `DELAY_DRIVE` (52): tape/BBD saturation drive (`0.0..=100.0 %`, default `25.0`).
+    pub delay_drive: FloatParam,
+    /// `DELAY_DUCK` (53): sidechain ducking amount (`0.0..=100.0 %`, default `0.0`).
+    pub delay_duck: FloatParam,
+    /// `DELAY_WIDTH` (54): stereo width (`0.0..=100.0 %`, default `100.0`).
+    pub delay_width: FloatParam,
+    /// `DELAY_TRAILS` (55): preserve delay tail on bypass (default `true`).
+    pub delay_trails: BoolParam,
 
     // --- Algorithmic Stereo Reverb parameters (56..=75, TICKET-030) ---
     /// `REVERB_BYPASS` (56): bypass stereo reverb (default `true`, NOT host-bypass).
@@ -722,8 +915,10 @@ impl AidaParams {
                 &GATE_PARAMETERS[i]
             } else if i < GATE_PARAM_COUNT + TUNER_PARAM_COUNT {
                 &TUNER_PARAMETERS[i - GATE_PARAM_COUNT]
+            } else if i < GATE_PARAM_COUNT + TUNER_PARAM_COUNT + DELAY_PARAM_COUNT {
+                &DELAY_PARAMETERS[i - GATE_PARAM_COUNT - TUNER_PARAM_COUNT]
             } else {
-                &REVERB_PARAMETERS[i - GATE_PARAM_COUNT - TUNER_PARAM_COUNT]
+                &REVERB_PARAMETERS[i - GATE_PARAM_COUNT - TUNER_PARAM_COUNT - DELAY_PARAM_COUNT]
             };
             dpf_compatible_param_id(desc.symbol, desc.id)
         });
@@ -789,6 +984,24 @@ impl AidaParams {
             tuner_display: EnumParam::new("Display Mode", TunerDisplayModeParam::Needle),
             tuner_accidentals: EnumParam::new("Note Naming", TunerAccidentalsParam::Sharp),
 
+            // Stereo Delay (40..=55) — DELAY_BYPASS MUST NOT call .make_bypass()!
+            delay_bypass: on_off("Delay Bypass", true),
+            delay_mode: EnumParam::new("Mode", DelayModeParam::Tape),
+            delay_sync: on_off("Tempo Sync", true),
+            delay_time_ms: skewed("Time", 375.0, 1.0, 2500.0, -2.0, " ms", 1),
+            delay_subdiv: EnumParam::new("Sync Division", DelaySubdivParam::EighthDotted),
+            delay_ratio: linear("R/L Ratio", 0.75, 0.25, 2.0, " x"),
+            delay_feedback: linear("Feedback", 35.0, 0.0, 110.0, " %"),
+            delay_mix: linear("Mix", 28.0, 0.0, 100.0, " %"),
+            delay_locut: skewed("Low Cut", 120.0, 20.0, 2000.0, -1.8, " Hz", 0),
+            delay_hicut: skewed("High Cut", 6500.0, 800.0, 20000.0, -1.5, " Hz", 0),
+            delay_mod_rate: skewed("Mod Rate", 0.8, 0.1, 8.0, -1.5, " Hz", 2),
+            delay_mod_depth: linear("Mod Depth", 20.0, 0.0, 100.0, " %"),
+            delay_drive: linear("Grit / Tape Drive", 25.0, 0.0, 100.0, " %"),
+            delay_duck: linear("Ducking", 0.0, 0.0, 100.0, " %"),
+            delay_width: linear("Stereo Width", 100.0, 0.0, 100.0, " %"),
+            delay_trails: on_off("Trails", true),
+
             // Algorithmic Stereo Reverb (56..=75)
             reverb_bypass: on_off("Reverb Bypass", true),
             reverb_mode: EnumParam::new("Mode", ReverbModeParam::ConcertHall),
@@ -853,7 +1066,8 @@ impl AidaParams {
         ]
     }
 
-    /// Parameter pointers for the 36 extended parameters (`24..=34`, `35..=39`, `56..=75`).
+    /// Parameter pointers for the 52 extended parameters
+    /// (`24..=34`, `35..=39`, `40..=55`, `56..=75`).
     fn extended_param_ptrs(&self) -> [ParamPtr; EXTENDED_PARAMETER_COUNT] {
         [
             self.gate_bypass.as_ptr(),
@@ -872,6 +1086,22 @@ impl AidaParams {
             self.tuner_ref_a4.as_ptr(),
             self.tuner_display.as_ptr(),
             self.tuner_accidentals.as_ptr(),
+            self.delay_bypass.as_ptr(),
+            self.delay_mode.as_ptr(),
+            self.delay_sync.as_ptr(),
+            self.delay_time_ms.as_ptr(),
+            self.delay_subdiv.as_ptr(),
+            self.delay_ratio.as_ptr(),
+            self.delay_feedback.as_ptr(),
+            self.delay_mix.as_ptr(),
+            self.delay_locut.as_ptr(),
+            self.delay_hicut.as_ptr(),
+            self.delay_mod_rate.as_ptr(),
+            self.delay_mod_depth.as_ptr(),
+            self.delay_drive.as_ptr(),
+            self.delay_duck.as_ptr(),
+            self.delay_width.as_ptr(),
+            self.delay_trails.as_ptr(),
             self.reverb_bypass.as_ptr(),
             self.reverb_mode.as_ptr(),
             self.reverb_color.as_ptr(),
@@ -916,13 +1146,13 @@ pub fn migrate_symbol_keys<V>(params: &mut BTreeMap<String, V>, scheme: ParamIdS
     }
 }
 
-/// Populate canonical defaults for any omitted extended Gate (`24..=34`), Tuner (`35..=39`), or
-/// Reverb (`56..=75`) parameters in a `PluginState` parameter map.
+/// Populate canonical defaults for any omitted extended Gate (`24..=34`), Tuner (`35..=39`),
+/// Delay (`40..=55`), or Reverb (`56..=75`) parameters in a `PluginState` parameter map.
 ///
 /// `nih-plug::wrapper::state::deserialize_object` only updates parameters whose
 /// keys are present in `state.params`. Legacy C++/DPF blobs and legacy v1.2.x
 /// Rust JSON states contain only the 21 legacy parameter keys, so without this
-/// step loading a legacy preset onto a live instance with active Gate, Tuner, or Reverb
+/// step loading a legacy preset onto a live instance with active Gate, Tuner, Delay, or Reverb
 /// would leak the previous dirty extended values.
 ///
 /// Present keys are untouched (`.entry(key).or_insert(...)`), so v1.3+ presets
@@ -931,6 +1161,7 @@ pub fn populate_missing_extended_defaults(params: &mut BTreeMap<String, ParamVal
     for desc in GATE_PARAMETERS
         .iter()
         .chain(TUNER_PARAMETERS.iter())
+        .chain(DELAY_PARAMETERS.iter())
         .chain(REVERB_PARAMETERS.iter())
     {
         let key = dpf_compatible_param_id(desc.symbol, desc.id);
@@ -942,6 +1173,8 @@ pub fn populate_missing_extended_defaults(params: &mut BTreeMap<String, ParamVal
                 33 => ParamValue::String(String::from("adaptive")),
                 38 => ParamValue::String(String::from("needle")),
                 39 => ParamValue::String(String::from("sharp")),
+                41 => ParamValue::String(String::from("tape")),
+                44 => ParamValue::String(String::from("1_8d")),
                 57 => ParamValue::String(String::from("concert_hall")),
                 58 => ParamValue::String(String::from("1980s")),
                 _ => ParamValue::I32(desc.default.round() as i32),
@@ -971,6 +1204,8 @@ unsafe impl Params for AidaParams {
                             String::from("Gate")
                         } else if i < GATE_PARAM_COUNT + TUNER_PARAM_COUNT {
                             String::from("Tuner")
+                        } else if i < GATE_PARAM_COUNT + TUNER_PARAM_COUNT + DELAY_PARAM_COUNT {
+                            String::from("Delay")
                         } else {
                             String::from("Reverb")
                         };
@@ -1055,6 +1290,24 @@ impl AidaParams {
                 ref_a4: self.tuner_ref_a4.value(),
                 display: self.tuner_display.value().into(),
                 accidentals: self.tuner_accidentals.value().into(),
+            },
+            delay: DelayParams {
+                bypass: self.delay_bypass.value(),
+                mode: self.delay_mode.value().into(),
+                sync: self.delay_sync.value(),
+                time_ms: self.delay_time_ms.value(),
+                subdiv: self.delay_subdiv.value().into(),
+                ratio: self.delay_ratio.value(),
+                feedback: self.delay_feedback.value(),
+                mix: self.delay_mix.value(),
+                locut_hz: self.delay_locut.value(),
+                hicut_hz: self.delay_hicut.value(),
+                mod_rate: self.delay_mod_rate.value(),
+                mod_depth: self.delay_mod_depth.value(),
+                drive: self.delay_drive.value(),
+                duck: self.delay_duck.value(),
+                width: self.delay_width.value(),
+                trails: self.delay_trails.value(),
             },
             reverb: ReverbParams {
                 bypass: self.reverb_bypass.value(),
@@ -1155,6 +1408,7 @@ mod tests {
         let extended_descs = GATE_PARAMETERS
             .iter()
             .chain(TUNER_PARAMETERS.iter())
+            .chain(DELAY_PARAMETERS.iter())
             .chain(REVERB_PARAMETERS.iter());
         for ((id, ptr, _group), desc) in map[PARAMETER_SYMBOLS.len()..].iter().zip(extended_descs) {
             assert_eq!(
@@ -1199,8 +1453,8 @@ mod tests {
 
     /// DPF host IDs: CLAP `info->id = index`; VST3 `info->param_id = rindex` with
     /// `rindex = index + kVst3InternalParameterCount` (2 for AIDA-X).
-    /// Extended Gate (`24..=34`), Tuner (`35..=39`), and Reverb (`56..=75`) parameters keep
-    /// canonical IDs on both.
+    /// Extended Gate (`24..=34`), Tuner (`35..=39`), Delay (`40..=55`), and Reverb (`56..=75`)
+    /// parameters keep canonical IDs on both.
     #[test]
     fn host_ids_match_dpf_indices() {
         let mut seen = std::collections::HashSet::new();
@@ -1218,6 +1472,7 @@ mod tests {
                 GATE_PARAMETERS
                     .iter()
                     .chain(TUNER_PARAMETERS.iter())
+                    .chain(DELAY_PARAMETERS.iter())
                     .chain(REVERB_PARAMETERS.iter()),
             ) {
                 let hash = nih_plug_param_hash(id);
@@ -1236,10 +1491,12 @@ mod tests {
             nih_plug_param_hash(&ParamIdScheme::Clap.string_ids()[20]),
             20
         );
-        // Only global bypass has ParamFlags::BYPASS; gate_bypass and reverb_bypass MUST NOT.
+        // Only global bypass has ParamFlags::BYPASS; gate_bypass, delay_bypass, and reverb_bypass MUST NOT.
         let params = AidaParams::default();
         assert!(!params.gate_bypass.flags().contains(ParamFlags::BYPASS));
         assert!(params.gate_bypass.value());
+        assert!(!params.delay_bypass.flags().contains(ParamFlags::BYPASS));
+        assert!(params.delay_bypass.value());
         assert!(!params.reverb_bypass.flags().contains(ParamFlags::BYPASS));
     }
 
@@ -1400,7 +1657,7 @@ mod tests {
     }
 
     #[test]
-    fn non_finite_strings_rejected_across_all_57_params() {
+    fn non_finite_strings_rejected_across_all_73_params() {
         let adversarial = [
             "NaN",
             "nan",
@@ -1421,7 +1678,7 @@ mod tests {
         for scheme in [ParamIdScheme::Clap, ParamIdScheme::Vst3] {
             let params = AidaParams::new(scheme);
             let map = params.param_map();
-            assert_eq!(map.len(), 57);
+            assert_eq!(map.len(), TOTAL_NIH_PLUG_PARAMETERS);
             for (id, ptr, _group) in map {
                 for &bad in &adversarial {
                     let parsed = unsafe { ptr.string_to_normalized_value(bad) };
@@ -1432,6 +1689,56 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn delay_params_group_enum_mirrors_and_legacy_defaults() {
+        let params = AidaParams::default();
+        let map = params.param_map();
+        let start = PARAMETER_SYMBOLS.len() + GATE_PARAM_COUNT + TUNER_PARAM_COUNT;
+        let delay_slice = &map[start..start + DELAY_PARAM_COUNT];
+        for (_id, _ptr, group) in delay_slice {
+            assert_eq!(group, "Delay");
+        }
+        assert!(!params.delay_bypass.flags().contains(ParamFlags::BYPASS));
+        assert!(params.delay_bypass.value());
+        assert!(params.delay_sync.value());
+        assert!(params.delay_trails.value());
+        assert_eq!(params.delay_mode.value(), DelayModeParam::Tape);
+        assert_eq!(params.delay_subdiv.value(), DelaySubdivParam::EighthDotted);
+
+        for mode in DelayMode::ALL {
+            let mirror = DelayModeParam::from(mode);
+            assert_eq!(DelayMode::from(mirror), mode);
+        }
+        for subdiv in DelaySubdiv::ALL {
+            let mirror = DelaySubdivParam::from(subdiv);
+            assert_eq!(DelaySubdiv::from(mirror), subdiv);
+        }
+
+        let mut state_params = BTreeMap::new();
+        populate_missing_extended_defaults(&mut state_params);
+        let bypass_key = dpf_compatible_param_id("DELAY_BYPASS", 40);
+        let mode_key = dpf_compatible_param_id("DELAY_MODE", 41);
+        let sync_key = dpf_compatible_param_id("DELAY_SYNC", 42);
+        let subdiv_key = dpf_compatible_param_id("DELAY_SUBDIV", 44);
+        let trails_key = dpf_compatible_param_id("DELAY_TRAILS", 55);
+        assert!(matches!(
+            state_params.get(&bypass_key),
+            Some(ParamValue::Bool(true))
+        ));
+        assert!(matches!(state_params.get(&mode_key), Some(ParamValue::String(s)) if s == "tape"));
+        assert!(matches!(
+            state_params.get(&sync_key),
+            Some(ParamValue::Bool(true))
+        ));
+        assert!(
+            matches!(state_params.get(&subdiv_key), Some(ParamValue::String(s)) if s == "1_8d")
+        );
+        assert!(matches!(
+            state_params.get(&trails_key),
+            Some(ParamValue::Bool(true))
+        ));
     }
 
     #[test]

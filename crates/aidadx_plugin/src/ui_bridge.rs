@@ -3,30 +3,38 @@
 //! (`TICKET-007`).
 
 use aidadx_core::pipeline::{
-    EqPosition, GateMode, GatePosition, MidType, ParameterIndex, ReverbColor, ReverbMode,
-    TunerAccidentals, TunerDisplayMode, GATE_ATTACK_ID, GATE_BYPASS_ID, GATE_HOLD_ID, GATE_HYST_ID,
-    GATE_LOOKAHEAD_ID, GATE_MODE_ID, GATE_PARAMETERS, GATE_POS_ID, GATE_RANGE_ID, GATE_RELEASE_ID,
-    GATE_SC_HPF_ID, GATE_THRESH_ID, REVERB_ATTACK_ID, REVERB_BYPASS_ID, REVERB_COLOR_ID,
-    REVERB_DAMP_BF_ID, REVERB_DAMP_BM_ID, REVERB_DAMP_HF_ID, REVERB_DAMP_HS_ID, REVERB_DECAY_ID,
-    REVERB_DIFF_EARLY_ID, REVERB_DIFF_LATE_ID, REVERB_FREEZE_ID, REVERB_HICUT_ID, REVERB_LOCUT_ID,
-    REVERB_MIX_ID, REVERB_MODE_ID, REVERB_MOD_DEPTH_ID, REVERB_MOD_RATE_ID, REVERB_PARAMETERS,
-    REVERB_PREDELAY_ID, REVERB_SIZE_ID, REVERB_TRAILS_ID, TUNER_ACCIDENTALS_ID, TUNER_ACTIVE_ID,
-    TUNER_DISPLAY_ID, TUNER_MUTE_ID, TUNER_PARAMETERS, TUNER_REF_A4_ID,
+    DelayMode, DelaySubdiv, EqPosition, GateMode, GatePosition, MidType, ParameterIndex,
+    ReverbColor, ReverbMode, TunerAccidentals, TunerDisplayMode, DELAY_BYPASS_ID, DELAY_DRIVE_ID,
+    DELAY_DUCK_ID, DELAY_FEEDBACK_ID, DELAY_HICUT_ID, DELAY_LOCUT_ID, DELAY_MIX_ID, DELAY_MODE_ID,
+    DELAY_MOD_DEPTH_ID, DELAY_MOD_RATE_ID, DELAY_PARAMETERS, DELAY_RATIO_ID, DELAY_SUBDIV_ID,
+    DELAY_SYNC_ID, DELAY_TIME_MS_ID, DELAY_TRAILS_ID, DELAY_WIDTH_ID, GATE_ATTACK_ID,
+    GATE_BYPASS_ID, GATE_HOLD_ID, GATE_HYST_ID, GATE_LOOKAHEAD_ID, GATE_MODE_ID, GATE_PARAMETERS,
+    GATE_POS_ID, GATE_RANGE_ID, GATE_RELEASE_ID, GATE_SC_HPF_ID, GATE_THRESH_ID, REVERB_ATTACK_ID,
+    REVERB_BYPASS_ID, REVERB_COLOR_ID, REVERB_DAMP_BF_ID, REVERB_DAMP_BM_ID, REVERB_DAMP_HF_ID,
+    REVERB_DAMP_HS_ID, REVERB_DECAY_ID, REVERB_DIFF_EARLY_ID, REVERB_DIFF_LATE_ID,
+    REVERB_FREEZE_ID, REVERB_HICUT_ID, REVERB_LOCUT_ID, REVERB_MIX_ID, REVERB_MODE_ID,
+    REVERB_MOD_DEPTH_ID, REVERB_MOD_RATE_ID, REVERB_PARAMETERS, REVERB_PREDELAY_ID, REVERB_SIZE_ID,
+    REVERB_TRAILS_ID, TUNER_ACCIDENTALS_ID, TUNER_ACTIVE_ID, TUNER_DISPLAY_ID, TUNER_MUTE_ID,
+    TUNER_PARAMETERS, TUNER_REF_A4_ID,
 };
 use aidadx_ui::model::{FileSlotKind, ParamEditSink, UiModel};
 use nih_plug::prelude::*;
 
 use crate::loader::{FileLoader, FileSource};
 use crate::parameters::{
-    AidaParams, EqPositionParam, ExtendedParamDescriptor, GateModeParam, GatePosParam,
-    MidTypeParam, ReverbColorParam, ReverbModeParam, TunerAccidentalsParam, TunerDisplayModeParam,
+    AidaParams, DelayModeParam, DelaySubdivParam, EqPositionParam, ExtendedParamDescriptor,
+    GateModeParam, GatePosParam, MidTypeParam, ReverbColorParam, ReverbModeParam,
+    TunerAccidentalsParam, TunerDisplayModeParam,
 };
+use crate::PluginHostTelemetry;
 
 fn extended_descriptor(id: u32) -> Option<&'static ExtendedParamDescriptor> {
     if (GATE_BYPASS_ID..=GATE_LOOKAHEAD_ID).contains(&id) {
         Some(&GATE_PARAMETERS[(id - GATE_BYPASS_ID) as usize])
     } else if (TUNER_ACTIVE_ID..=TUNER_ACCIDENTALS_ID).contains(&id) {
         Some(&TUNER_PARAMETERS[(id - TUNER_ACTIVE_ID) as usize])
+    } else if (DELAY_BYPASS_ID..=DELAY_TRAILS_ID).contains(&id) {
+        Some(&DELAY_PARAMETERS[(id - DELAY_BYPASS_ID) as usize])
     } else if (REVERB_BYPASS_ID..=REVERB_TRAILS_ID).contains(&id) {
         Some(&REVERB_PARAMETERS[(id - REVERB_BYPASS_ID) as usize])
     } else {
@@ -45,6 +53,7 @@ pub struct NihPlugEditSink<'a, 'cx> {
     setter: &'a ParamSetter<'cx>,
     params: &'a AidaParams,
     loader: &'a FileLoader,
+    telemetry: Option<&'a PluginHostTelemetry>,
     on_open_dialog: Option<FileDialogTrigger<'a>>,
 }
 
@@ -59,8 +68,16 @@ impl<'a, 'cx> NihPlugEditSink<'a, 'cx> {
             setter,
             params,
             loader,
+            telemetry: None,
             on_open_dialog: None,
         }
+    }
+
+    /// Attaches a [`PluginHostTelemetry`] handle so Tap Tempo / manual BPM updates reach the DSP
+    /// thread when host tempo is unavailable.
+    pub fn with_telemetry(mut self, telemetry: &'a PluginHostTelemetry) -> Self {
+        self.telemetry = Some(telemetry);
+        self
     }
 
     /// Attaches an optional host file-picker callback triggered by [`ParamEditSink::open_file_dialog`].
@@ -196,6 +213,24 @@ impl ParamEditSink for NihPlugEditSink<'_, '_> {
             TUNER_ACCIDENTALS_ID => self
                 .setter
                 .begin_set_parameter(&self.params.tuner_accidentals),
+            DELAY_BYPASS_ID => self.setter.begin_set_parameter(&self.params.delay_bypass),
+            DELAY_MODE_ID => self.setter.begin_set_parameter(&self.params.delay_mode),
+            DELAY_SYNC_ID => self.setter.begin_set_parameter(&self.params.delay_sync),
+            DELAY_TIME_MS_ID => self.setter.begin_set_parameter(&self.params.delay_time_ms),
+            DELAY_SUBDIV_ID => self.setter.begin_set_parameter(&self.params.delay_subdiv),
+            DELAY_RATIO_ID => self.setter.begin_set_parameter(&self.params.delay_ratio),
+            DELAY_FEEDBACK_ID => self.setter.begin_set_parameter(&self.params.delay_feedback),
+            DELAY_MIX_ID => self.setter.begin_set_parameter(&self.params.delay_mix),
+            DELAY_LOCUT_ID => self.setter.begin_set_parameter(&self.params.delay_locut),
+            DELAY_HICUT_ID => self.setter.begin_set_parameter(&self.params.delay_hicut),
+            DELAY_MOD_RATE_ID => self.setter.begin_set_parameter(&self.params.delay_mod_rate),
+            DELAY_MOD_DEPTH_ID => self
+                .setter
+                .begin_set_parameter(&self.params.delay_mod_depth),
+            DELAY_DRIVE_ID => self.setter.begin_set_parameter(&self.params.delay_drive),
+            DELAY_DUCK_ID => self.setter.begin_set_parameter(&self.params.delay_duck),
+            DELAY_WIDTH_ID => self.setter.begin_set_parameter(&self.params.delay_width),
+            DELAY_TRAILS_ID => self.setter.begin_set_parameter(&self.params.delay_trails),
             REVERB_BYPASS_ID => self.setter.begin_set_parameter(&self.params.reverb_bypass),
             REVERB_MODE_ID => self.setter.begin_set_parameter(&self.params.reverb_mode),
             REVERB_COLOR_ID => self.setter.begin_set_parameter(&self.params.reverb_color),
@@ -269,6 +304,32 @@ impl ParamEditSink for NihPlugEditSink<'_, '_> {
                 &self.params.tuner_accidentals,
                 TunerAccidentalsParam::from(TunerAccidentals::from_value(v)),
             ),
+            DELAY_BYPASS_ID => self
+                .setter
+                .set_parameter(&self.params.delay_bypass, v > 0.5),
+            DELAY_MODE_ID => self.setter.set_parameter(
+                &self.params.delay_mode,
+                DelayModeParam::from(DelayMode::from_index(v.round() as u32)),
+            ),
+            DELAY_SYNC_ID => self.setter.set_parameter(&self.params.delay_sync, v > 0.5),
+            DELAY_TIME_MS_ID => self.setter.set_parameter(&self.params.delay_time_ms, v),
+            DELAY_SUBDIV_ID => self.setter.set_parameter(
+                &self.params.delay_subdiv,
+                DelaySubdivParam::from(DelaySubdiv::from_index(v.round() as u32)),
+            ),
+            DELAY_RATIO_ID => self.setter.set_parameter(&self.params.delay_ratio, v),
+            DELAY_FEEDBACK_ID => self.setter.set_parameter(&self.params.delay_feedback, v),
+            DELAY_MIX_ID => self.setter.set_parameter(&self.params.delay_mix, v),
+            DELAY_LOCUT_ID => self.setter.set_parameter(&self.params.delay_locut, v),
+            DELAY_HICUT_ID => self.setter.set_parameter(&self.params.delay_hicut, v),
+            DELAY_MOD_RATE_ID => self.setter.set_parameter(&self.params.delay_mod_rate, v),
+            DELAY_MOD_DEPTH_ID => self.setter.set_parameter(&self.params.delay_mod_depth, v),
+            DELAY_DRIVE_ID => self.setter.set_parameter(&self.params.delay_drive, v),
+            DELAY_DUCK_ID => self.setter.set_parameter(&self.params.delay_duck, v),
+            DELAY_WIDTH_ID => self.setter.set_parameter(&self.params.delay_width, v),
+            DELAY_TRAILS_ID => self
+                .setter
+                .set_parameter(&self.params.delay_trails, v > 0.5),
             REVERB_BYPASS_ID => self
                 .setter
                 .set_parameter(&self.params.reverb_bypass, v > 0.5),
@@ -325,6 +386,22 @@ impl ParamEditSink for NihPlugEditSink<'_, '_> {
             TUNER_ACCIDENTALS_ID => self
                 .setter
                 .end_set_parameter(&self.params.tuner_accidentals),
+            DELAY_BYPASS_ID => self.setter.end_set_parameter(&self.params.delay_bypass),
+            DELAY_MODE_ID => self.setter.end_set_parameter(&self.params.delay_mode),
+            DELAY_SYNC_ID => self.setter.end_set_parameter(&self.params.delay_sync),
+            DELAY_TIME_MS_ID => self.setter.end_set_parameter(&self.params.delay_time_ms),
+            DELAY_SUBDIV_ID => self.setter.end_set_parameter(&self.params.delay_subdiv),
+            DELAY_RATIO_ID => self.setter.end_set_parameter(&self.params.delay_ratio),
+            DELAY_FEEDBACK_ID => self.setter.end_set_parameter(&self.params.delay_feedback),
+            DELAY_MIX_ID => self.setter.end_set_parameter(&self.params.delay_mix),
+            DELAY_LOCUT_ID => self.setter.end_set_parameter(&self.params.delay_locut),
+            DELAY_HICUT_ID => self.setter.end_set_parameter(&self.params.delay_hicut),
+            DELAY_MOD_RATE_ID => self.setter.end_set_parameter(&self.params.delay_mod_rate),
+            DELAY_MOD_DEPTH_ID => self.setter.end_set_parameter(&self.params.delay_mod_depth),
+            DELAY_DRIVE_ID => self.setter.end_set_parameter(&self.params.delay_drive),
+            DELAY_DUCK_ID => self.setter.end_set_parameter(&self.params.delay_duck),
+            DELAY_WIDTH_ID => self.setter.end_set_parameter(&self.params.delay_width),
+            DELAY_TRAILS_ID => self.setter.end_set_parameter(&self.params.delay_trails),
             REVERB_BYPASS_ID => self.setter.end_set_parameter(&self.params.reverb_bypass),
             REVERB_MODE_ID => self.setter.end_set_parameter(&self.params.reverb_mode),
             REVERB_COLOR_ID => self.setter.end_set_parameter(&self.params.reverb_color),
@@ -348,6 +425,12 @@ impl ParamEditSink for NihPlugEditSink<'_, '_> {
             REVERB_FREEZE_ID => self.setter.end_set_parameter(&self.params.reverb_freeze),
             REVERB_TRAILS_ID => self.setter.end_set_parameter(&self.params.reverb_trails),
             _ => {}
+        }
+    }
+
+    fn set_internal_bpm(&mut self, bpm: f64) {
+        if let Some(telemetry) = self.telemetry {
+            telemetry.set_manual_bpm(bpm);
         }
     }
 
@@ -404,6 +487,7 @@ mod tests {
         assert_eq!(ui.format_knob_readout(ParameterIndex::INLEVEL), "0.0 dB");
         assert!(ui.params.gate.bypass);
         assert!(!ui.params.tuner.active);
+        assert!(ui.params.delay.bypass);
         assert!(ui.params.reverb.bypass);
     }
 
@@ -456,17 +540,19 @@ mod tests {
     }
 
     #[test]
-    fn nih_plug_edit_sink_round_trips_all_36_extended_params_and_rejects_nan() {
+    fn nih_plug_edit_sink_round_trips_all_52_extended_params_and_rejects_nan() {
         let engine = crate::AidaEngine::new();
         let loader = crate::loader::spawn_loader(&engine);
         let params = AidaParams::new(ParamIdScheme::Clap);
+        let telemetry = PluginHostTelemetry::default();
         let ctx = MockGuiContext::new();
         let setter = ParamSetter::new(&ctx);
-        let mut sink = NihPlugEditSink::new(&setter, &params, &loader);
+        let mut sink = NihPlugEditSink::new(&setter, &params, &loader).with_telemetry(&telemetry);
 
         for desc in GATE_PARAMETERS
             .iter()
             .chain(TUNER_PARAMETERS.iter())
+            .chain(DELAY_PARAMETERS.iter())
             .chain(REVERB_PARAMETERS.iter())
         {
             let target = if desc.is_bool {
@@ -501,9 +587,9 @@ mod tests {
             assert_eq!(ctx.sets.lock().unwrap().len(), sets_before);
         }
 
-        assert_eq!(ctx.begins.lock().unwrap().len(), 36);
-        assert_eq!(ctx.sets.lock().unwrap().len(), 36);
-        assert_eq!(ctx.ends.lock().unwrap().len(), 36);
+        assert_eq!(ctx.begins.lock().unwrap().len(), 52);
+        assert_eq!(ctx.sets.lock().unwrap().len(), 52);
+        assert_eq!(ctx.ends.lock().unwrap().len(), 52);
 
         // Clamping check: out-of-range values clamp to [min, max].
         sink.set_extended_parameter(GATE_THRESH_ID, -999.0);
@@ -514,6 +600,10 @@ mod tests {
         let (ptr, norm) = *ctx.sets.lock().unwrap().last().unwrap();
         assert!((unsafe { ptr.preview_plain(norm) } - 465.0).abs() < 1e-3);
 
+        sink.set_extended_parameter(DELAY_FEEDBACK_ID, 250.0);
+        let (ptr, norm) = *ctx.sets.lock().unwrap().last().unwrap();
+        assert!((unsafe { ptr.preview_plain(norm) } - 110.0).abs() < 1e-3);
+
         sink.set_extended_parameter(REVERB_MIX_ID, -50.0);
         let (ptr, norm) = *ctx.sets.lock().unwrap().last().unwrap();
         assert!((unsafe { ptr.preview_plain(norm) } - 0.0).abs() < 1e-3);
@@ -521,11 +611,19 @@ mod tests {
         // Unknown / gap IDs must be ignored cleanly.
         let sets_before = ctx.sets.lock().unwrap().len();
         sink.set_extended_parameter(23, 0.5);
-        sink.set_extended_parameter(40, 0.5);
-        sink.set_extended_parameter(55, 0.5);
         sink.set_extended_parameter(76, 0.5);
         sink.set_extended_parameter(999, 0.5);
         assert_eq!(ctx.sets.lock().unwrap().len(), sets_before);
+
+        // Tap tempo / manual BPM updates forward to PluginHostTelemetry with clamping & NaN guard.
+        sink.set_internal_bpm(142.5);
+        assert!((telemetry.manual_bpm() - 142.5).abs() < 1e-9);
+        sink.set_internal_bpm(f64::NAN);
+        assert!((telemetry.manual_bpm() - 142.5).abs() < 1e-9);
+        sink.set_internal_bpm(999.0);
+        assert!((telemetry.manual_bpm() - 300.0).abs() < 1e-9);
+        sink.set_internal_bpm(10.0);
+        assert!((telemetry.manual_bpm() - 40.0).abs() < 1e-9);
 
         // Verify sync_ui_model_from_plugin propagates extended params into UiModel.
         let outputs = Arc::new(EngineOutputs::new());

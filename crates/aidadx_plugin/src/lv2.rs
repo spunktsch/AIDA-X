@@ -14,7 +14,7 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 
 use aidadx_core::pipeline::{
-    AidaEngine, ParamSnapshot, ParameterIndex, PARAMETERS, STATE_DEFAULT_FILE,
+    AidaEngine, ParamSnapshot, ParameterIndex, TransportContext, PARAMETERS, STATE_DEFAULT_FILE,
 };
 
 use crate::audio::PluginOutputs;
@@ -71,7 +71,11 @@ const URI_ATOM_SEQUENCE: &CStr = c"http://lv2plug.in/ns/ext/atom#Sequence";
 const URI_ATOM_URID: &CStr = c"http://lv2plug.in/ns/ext/atom#URID";
 const URI_ATOM_INT: &CStr = c"http://lv2plug.in/ns/ext/atom#Int";
 const URI_ATOM_FLOAT: &CStr = c"http://lv2plug.in/ns/ext/atom#Float";
+const URI_ATOM_DOUBLE: &CStr = c"http://lv2plug.in/ns/ext/atom#Double";
 const URI_ATOM_EVENT_TRANSFER: &CStr = c"http://lv2plug.in/ns/ext/atom#eventTransfer";
+const URI_TIME_POSITION: &CStr = c"http://lv2plug.in/ns/ext/time#Position";
+const URI_TIME_BEATS_PER_MINUTE: &CStr = c"http://lv2plug.in/ns/ext/time#beatsPerMinute";
+const URI_TIME_SPEED: &CStr = c"http://lv2plug.in/ns/ext/time#speed";
 const URI_PATCH_SET: &CStr = c"http://lv2plug.in/ns/ext/patch#Set";
 const URI_PATCH_GET: &CStr = c"http://lv2plug.in/ns/ext/patch#Get";
 const URI_PATCH_PROPERTY: &CStr = c"http://lv2plug.in/ns/ext/patch#property";
@@ -281,8 +285,12 @@ struct MappedUrids {
     atom_urid: Lv2Urid,
     atom_int: Lv2Urid,
     atom_float: Lv2Urid,
+    atom_double: Lv2Urid,
     #[cfg_attr(not(feature = "ui"), allow(dead_code))]
     atom_event_transfer: Lv2Urid,
+    time_position: Lv2Urid,
+    time_beats_per_minute: Lv2Urid,
+    time_speed: Lv2Urid,
     patch_set: Lv2Urid,
     patch_get: Lv2Urid,
     patch_property: Lv2Urid,
@@ -306,7 +314,11 @@ impl MappedUrids {
             atom_urid: m(URI_ATOM_URID),
             atom_int: m(URI_ATOM_INT),
             atom_float: m(URI_ATOM_FLOAT),
+            atom_double: m(URI_ATOM_DOUBLE),
             atom_event_transfer: m(URI_ATOM_EVENT_TRANSFER),
+            time_position: m(URI_TIME_POSITION),
+            time_beats_per_minute: m(URI_TIME_BEATS_PER_MINUTE),
+            time_speed: m(URI_TIME_SPEED),
             patch_set: m(URI_PATCH_SET),
             patch_get: m(URI_PATCH_GET),
             patch_property: m(URI_PATCH_PROPERTY),
@@ -337,6 +349,7 @@ pub struct AidaLv2Instance {
     sample_rate: f64,
     max_block_size: usize,
     params: ParamSnapshot,
+    transport: TransportContext,
     ports: [*mut c_void; TOTAL_LV2_PORTS],
     urids: Option<MappedUrids>,
     worker_schedule: Option<Lv2WorkerSchedule>,
@@ -372,6 +385,7 @@ impl AidaLv2Instance {
             sample_rate: sr,
             max_block_size: block,
             params,
+            transport: TransportContext::default(),
             ports: [ptr::null_mut(); TOTAL_LV2_PORTS],
             urids,
             worker_schedule,
@@ -494,10 +508,61 @@ impl AidaLv2Instance {
                         (obj_ptr as *const u8).add(mem::size_of::<Lv2AtomObjectBody>()),
                         body_size - mem::size_of::<Lv2AtomObjectBody>(),
                     );
+                } else if obj.otype == urids.time_position {
+                    self.handle_time_position_object(
+                        urids,
+                        (obj_ptr as *const u8).add(mem::size_of::<Lv2AtomObjectBody>()),
+                        body_size - mem::size_of::<Lv2AtomObjectBody>(),
+                    );
                 }
             }
 
-            offset += total_ev_bytes;
+            offset = match offset.checked_add(total_ev_bytes) {
+                Some(next) if next > offset => next,
+                _ => break,
+            };
+        }
+    }
+
+    /// Parses an LV2 `time:Position` atom object (`time:beatsPerMinute` and `time:speed`,
+    /// accepting either `atom:Float` 4B or `atom:Double` 8B payloads) with zero heap allocations.
+    unsafe fn handle_time_position_object(
+        &mut self,
+        urids: MappedUrids,
+        props_base: *const u8,
+        props_len: usize,
+    ) {
+        let mut pos = 0usize;
+        while pos + mem::size_of::<Lv2AtomPropertyBody>() <= props_len {
+            let prop = &*(props_base.add(pos).cast::<Lv2AtomPropertyBody>());
+            let val_size = prop.value.size as usize;
+            let val_ptr = props_base.add(pos + mem::size_of::<Lv2AtomPropertyBody>());
+            if pos + mem::size_of::<Lv2AtomPropertyBody>() + val_size > props_len {
+                break;
+            }
+
+            let numeric = if prop.value.atom_type == urids.atom_float && val_size >= 4 {
+                Some(ptr::read_unaligned(val_ptr.cast::<f32>()) as f64)
+            } else if prop.value.atom_type == urids.atom_double && val_size >= 8 {
+                Some(ptr::read_unaligned(val_ptr.cast::<f64>()))
+            } else {
+                None
+            };
+
+            if let Some(val) = numeric.filter(|v| v.is_finite()) {
+                if prop.key == urids.time_beats_per_minute && val > 0.0 {
+                    self.transport.tempo_bpm = Some(val);
+                } else if prop.key == urids.time_speed {
+                    self.transport.is_playing = val.abs() > 1e-6;
+                }
+            }
+
+            let step =
+                mem::size_of::<Lv2AtomPropertyBody>().saturating_add(atom_pad_size(val_size));
+            pos = match pos.checked_add(step) {
+                Some(next) if next > pos => next,
+                _ => break,
+            };
         }
     }
 
@@ -865,6 +930,7 @@ unsafe extern "C" fn lv2_run(instance: Lv2Handle, sample_count: u32) {
     let inst = &mut *(instance.cast::<AidaLv2Instance>());
     inst.sync_controls_from_ports();
     inst.process_events_in();
+    inst.engine.set_transport(inst.transport);
 
     let n = sample_count as usize;
     let in_ptr = inst.ports[PORT_AUDIO_IN_1].cast::<f32>() as *const f32;
@@ -1809,6 +1875,7 @@ pub fn generate_lv2_ttl_bundle(dll_ext: &str, target_os: &str, include_ui: bool)
         "@prefix rsz:   <http://lv2plug.in/ns/ext/resize-port#> ."
     );
     let _ = writeln!(dsp, "@prefix state: <http://lv2plug.in/ns/ext/state#> .");
+    let _ = writeln!(dsp, "@prefix time:  <http://lv2plug.in/ns/ext/time#> .");
     if include_ui {
         let _ = writeln!(
             dsp,
@@ -1881,7 +1948,10 @@ pub fn generate_lv2_ttl_bundle(dll_ext: &str, target_os: &str, include_ui: bool)
     let _ = writeln!(dsp, "        lv2:symbol \"lv2_events_in\" ;");
     let _ = writeln!(dsp, "        rsz:minimumSize 2048 ;");
     let _ = writeln!(dsp, "        atom:bufferType atom:Sequence ;");
-    let _ = writeln!(dsp, "        atom:supports atom:String , patch:Message ;");
+    let _ = writeln!(
+        dsp,
+        "        atom:supports atom:String , patch:Message , time:Position ;"
+    );
     let _ = writeln!(dsp, "        lv2:designation lv2:control ;");
     let _ = writeln!(dsp, "    ] , [");
     let _ = writeln!(dsp, "        a lv2:OutputPort , atom:AtomPort ;");
@@ -2046,5 +2116,244 @@ fn format_ttl_float(v: f32) -> String {
         format!("{trimmed}0")
     } else {
         trimmed.to_owned()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use aidadx_core::pipeline::{DelayMode, DelaySubdiv};
+
+    struct TestUridMap {
+        next: u32,
+        map: std::collections::HashMap<String, u32>,
+    }
+
+    impl TestUridMap {
+        fn new() -> Self {
+            Self {
+                next: 1,
+                map: std::collections::HashMap::new(),
+            }
+        }
+
+        fn intern(&mut self, uri: &str) -> u32 {
+            if let Some(&id) = self.map.get(uri) {
+                return id;
+            }
+            let id = self.next;
+            self.next += 1;
+            self.map.insert(uri.to_owned(), id);
+            id
+        }
+    }
+
+    unsafe extern "C" fn mock_urid_map(handle: *mut c_void, uri: *const c_char) -> Lv2Urid {
+        let map = &mut *(handle.cast::<TestUridMap>());
+        let s = CStr::from_ptr(uri).to_str().unwrap_or_default();
+        map.intern(s)
+    }
+
+    fn build_time_position_sequence_bytes(urids: &MappedUrids, bpm_atom: (u32, &[u8]), speed_atom: (u32, &[u8])) -> Vec<u8> {
+        let mut props = Vec::new();
+        for (key, (atype, val_bytes)) in [
+            (urids.time_beats_per_minute, bpm_atom),
+            (urids.time_speed, speed_atom),
+        ] {
+            let prop_hdr = Lv2AtomPropertyBody {
+                key,
+                context: 0,
+                value: Lv2Atom {
+                    size: val_bytes.len() as u32,
+                    atom_type: atype,
+                },
+            };
+            let hdr_bytes = <[u8]>::from_raw_parts_safe(&prop_hdr);
+            props.extend_from_slice(hdr_bytes);
+            props.extend_from_slice(val_bytes);
+            let pad = atom_pad_size(val_bytes.len()) - val_bytes.len();
+            props.resize(props.len() + pad, 0);
+        }
+
+        let obj_hdr = Lv2AtomObjectBody {
+            id: 0,
+            otype: urids.time_position,
+        };
+        let obj_body_len = mem::size_of::<Lv2AtomObjectBody>() + props.len();
+        let ev_hdr = Lv2AtomEvent {
+            time_frames: 0,
+            body: Lv2Atom {
+                size: obj_body_len as u32,
+                atom_type: urids.atom_object,
+            },
+        };
+        let ev_total = mem::size_of::<Lv2AtomEvent>() + atom_pad_size(obj_body_len);
+        let seq_hdr = Lv2AtomSequence {
+            atom: Lv2Atom {
+                size: (mem::size_of::<Lv2AtomSequenceBody>() + ev_total) as u32,
+                atom_type: urids.atom_sequence,
+            },
+            body: Lv2AtomSequenceBody { unit: 0, pad: 0 },
+        };
+
+        let mut buf = Vec::with_capacity(mem::size_of::<Lv2AtomSequence>() + ev_total);
+        buf.extend_from_slice(<[u8]>::from_raw_parts_safe(&seq_hdr));
+        buf.extend_from_slice(<[u8]>::from_raw_parts_safe(&ev_hdr));
+        buf.extend_from_slice(<[u8]>::from_raw_parts_safe(&obj_hdr));
+        buf.extend_from_slice(&props);
+        let ev_pad = atom_pad_size(obj_body_len) - obj_body_len;
+        buf.resize(buf.len() + ev_pad, 0);
+        buf
+    }
+
+    fn build_empty_sequence_bytes(urids: &MappedUrids) -> Vec<u8> {
+        let seq_hdr = Lv2AtomSequence {
+            atom: Lv2Atom {
+                size: mem::size_of::<Lv2AtomSequenceBody>() as u32,
+                atom_type: urids.atom_sequence,
+            },
+            body: Lv2AtomSequenceBody { unit: 0, pad: 0 },
+        };
+        <[u8]>::from_raw_parts_safe(&seq_hdr).to_vec()
+    }
+
+    // Helper avoiding unsafe repetition in test serialization.
+    trait SliceExt {
+        fn from_raw_parts_safe<T: Copy>(val: &T) -> &[u8];
+    }
+    impl SliceExt for [u8] {
+        fn from_raw_parts_safe<T: Copy>(val: &T) -> &[u8] {
+            unsafe { std::slice::from_raw_parts((val as *const T).cast::<u8>(), mem::size_of::<T>()) }
+        }
+    }
+
+    #[test]
+    fn lv2_time_position_parses_float_double_persists_and_shifts_delay_echo() {
+        let mut urid_map_store = TestUridMap::new();
+        let urid_map = Lv2UridMap {
+            handle: (&mut urid_map_store as *mut TestUridMap).cast::<c_void>(),
+            map: mock_urid_map,
+        };
+        let urids = unsafe { MappedUrids::from_map(&urid_map) };
+        assert_eq!(TOTAL_LV2_PORTS, 28);
+
+        let sr = 48_000.0;
+        let mut inst = Box::new(AidaLv2Instance::new(sr, 256, Some(urids), None));
+
+        // Configure pure dry-amp bypass with Digital Delay (1/4, 100% wet, 0% fb).
+        let mut controls = [0.0f32; 21];
+        for (i, desc) in PARAMETERS.iter().enumerate().take(21) {
+            controls[i] = desc.default;
+        }
+        controls[0] = 0.0; // ANTIALIASING Off
+        controls[2] = 1.0; // NETBYPASS
+        controls[3] = 1.0; // EQBYPASS
+        controls[16] = 1.0; // CABSIMBYPASS
+        controls[17] = 1.0; // lv2_enabled = ON (not bypassed)
+        controls[20] = 0.0; // DCBLOCKER Off
+        inst.params.delay.bypass = false;
+        inst.params.delay.mode = DelayMode::Digital;
+        inst.params.delay.sync = true;
+        inst.params.delay.subdiv = DelaySubdiv::Quarter;
+        inst.params.delay.feedback = 0.0;
+        inst.params.delay.mix = 100.0;
+        inst.params.delay.mod_depth = 0.0;
+        inst.params.delay.trails = false;
+
+        let mut model_in = 0.0f32;
+        let mut meter_in = 0.0f32;
+        let mut meter_out = 0.0f32;
+        for (i, val) in controls.iter_mut().enumerate() {
+            inst.ports[PORT_CONTROL_FIRST + i] = (val as *mut f32).cast();
+        }
+        inst.ports[PORT_OUTPUT_MODEL_IN_SIZE] = (&mut model_in as *mut f32).cast();
+        inst.ports[PORT_OUTPUT_METER_IN] = (&mut meter_in as *mut f32).cast();
+        inst.ports[PORT_OUTPUT_METER_OUT] = (&mut meter_out as *mut f32).cast();
+
+        let run_impulse = |inst: &mut Box<AidaLv2Instance>, seq_bytes: &mut [u8], empty_bytes: &mut [u8]| -> usize {
+            inst.engine.reset();
+            let total = 32_000usize;
+            let mut audio_in = vec![0.0f32; total];
+            let mut audio_out = vec![0.0f32; total];
+            audio_in[0] = 0.8;
+            let handle = inst.as_mut() as *mut AidaLv2Instance as Lv2Handle;
+            let mut offset = 0usize;
+            let mut first = true;
+            while offset < total {
+                let n = (total - offset).min(256);
+                inst.ports[PORT_AUDIO_IN_1] = unsafe { audio_in.as_mut_ptr().add(offset) }.cast();
+                inst.ports[PORT_AUDIO_OUT_1] = unsafe { audio_out.as_mut_ptr().add(offset) }.cast();
+                inst.ports[PORT_EVENTS_IN] = if first {
+                    first = false;
+                    seq_bytes.as_mut_ptr().cast()
+                } else {
+                    empty_bytes.as_mut_ptr().cast()
+                };
+                unsafe { lv2_run(handle, n as u32) };
+                offset += n;
+            }
+            audio_out[1000..]
+                .iter()
+                .enumerate()
+                .max_by(|a, b| a.1.abs().partial_cmp(&b.1.abs()).unwrap())
+                .map(|(i, _)| i + 1000)
+                .unwrap_or(0)
+        };
+
+        let mut empty_seq = build_empty_sequence_bytes(&urids);
+
+        // 1. Float payload: 120.0 BPM, speed 1.0 -> playing, 1/4 = 24,000 samples.
+        let bpm_f32 = 120.0f32.to_ne_bytes();
+        let speed_f32 = 1.0f32.to_ne_bytes();
+        let mut seq_120 = build_time_position_sequence_bytes(
+            &urids,
+            (urids.atom_float, &bpm_f32),
+            (urids.atom_float, &speed_f32),
+        );
+        let peak_120 = run_impulse(&mut inst, &mut seq_120, &mut empty_seq);
+        assert_eq!(inst.transport.tempo_bpm, Some(120.0));
+        assert!(inst.transport.is_playing);
+        assert!(
+            (peak_120 as isize - 24_000).abs() <= 4,
+            "LV2 float 120 BPM 1/4 expected ~24000, got {peak_120}"
+        );
+
+        // 2. Persistence across empty event blocks: run again with only empty sequence.
+        let mut empty_seq_2 = build_empty_sequence_bytes(&urids);
+        let peak_persist = run_impulse(&mut inst, &mut empty_seq_2, &mut empty_seq);
+        assert_eq!(inst.transport.tempo_bpm, Some(120.0));
+        assert!(inst.transport.is_playing);
+        assert!(
+            (peak_persist as isize - 24_000).abs() <= 4,
+            "LV2 persisted 120 BPM 1/4 expected ~24000, got {peak_persist}"
+        );
+
+        // 3. Double payload: 240.0 BPM, speed 0.0 -> stopped, 1/4 = 12,000 samples.
+        let bpm_f64 = 240.0f64.to_ne_bytes();
+        let speed_f64 = 0.0f64.to_ne_bytes();
+        let mut seq_240 = build_time_position_sequence_bytes(
+            &urids,
+            (urids.atom_double, &bpm_f64),
+            (urids.atom_double, &speed_f64),
+        );
+        let peak_240 = run_impulse(&mut inst, &mut seq_240, &mut empty_seq);
+        assert_eq!(inst.transport.tempo_bpm, Some(240.0));
+        assert!(!inst.transport.is_playing);
+        assert!(
+            (peak_240 as isize - 12_000).abs() <= 4,
+            "LV2 double 240 BPM 1/4 expected ~12000, got {peak_240}"
+        );
+
+        // 4. Reject non-finite/non-positive BPM without clobbering last valid BPM.
+        let bad_bpm = f64::NAN.to_ne_bytes();
+        let mut seq_bad = build_time_position_sequence_bytes(
+            &urids,
+            (urids.atom_double, &bad_bpm),
+            (urids.atom_float, &speed_f32),
+        );
+        inst.ports[PORT_EVENTS_IN] = seq_bad.as_mut_ptr().cast();
+        unsafe { inst.process_events_in() };
+        assert_eq!(inst.transport.tempo_bpm, Some(240.0));
+        assert!(inst.transport.is_playing);
     }
 }

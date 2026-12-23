@@ -434,6 +434,7 @@ mod tests {
             let snap = params.snapshot();
             assert!(snap.gate.bypass, "legacy preset must keep gate bypassed");
             assert!(!snap.tuner.active, "legacy preset must keep tuner inactive");
+            assert!(snap.delay.bypass, "legacy preset must keep delay bypassed");
             assert!(snap.reverb.bypass, "legacy preset must keep reverb bypassed");
         }
     }

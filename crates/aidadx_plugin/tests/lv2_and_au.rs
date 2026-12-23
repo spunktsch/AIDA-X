@@ -17,13 +17,13 @@ use std::sync::{Arc, Mutex};
 use aidadx_core::pipeline::{ParameterIndex, PARAMETERS, STATE_DEFAULT_FILE};
 use aidadx_plugin::au::{
     create_au_instance, generate_au_info_plist, parse_and_encode_au_version, AuChannelInfo,
-    AuClassInfoSnapshot, AuParameterEventImmediate, AuParameterEventRamp, AuParameterEventValues,
-    AuPreset, AuRenderCallbackStruct, AudioBuffer, AudioBufferList, AudioBufferList2,
-    AudioComponentDescription, AudioComponentPlugInInterface, AudioStreamBasicDescription,
-    AudioTimeStamp, AudioUnit, AudioUnitParameterEvent, AudioUnitParameterInfo, OSStatus,
-    AU_BYPASS_PARAMETER_ID, AU_COCOA_VIEW_CLASS_NAME, AU_COMPONENT_MANUFACTURER,
-    AU_COMPONENT_SUBTYPE, AU_COMPONENT_TYPE, AU_EXTENDED_PARAMETER_IDS, AU_FACTORY_FUNCTION,
-    AU_LEGACY_PARAMETER_COUNT, AU_PARAMETER_IDS, AU_TOTAL_PARAMETERS,
+    AuClassInfoSnapshot, AuHostCallbackInfo, AuParameterEventImmediate, AuParameterEventRamp,
+    AuParameterEventValues, AuPreset, AuRenderCallbackStruct, AudioBuffer, AudioBufferList,
+    AudioBufferList2, AudioComponentDescription, AudioComponentPlugInInterface,
+    AudioStreamBasicDescription, AudioTimeStamp, AudioUnit, AudioUnitParameterEvent,
+    AudioUnitParameterInfo, OSStatus, AU_BYPASS_PARAMETER_ID, AU_COCOA_VIEW_CLASS_NAME,
+    AU_COMPONENT_MANUFACTURER, AU_COMPONENT_SUBTYPE, AU_COMPONENT_TYPE, AU_EXTENDED_PARAMETER_IDS,
+    AU_FACTORY_FUNCTION, AU_LEGACY_PARAMETER_COUNT, AU_PARAMETER_IDS, AU_TOTAL_PARAMETERS,
     K_AUDIO_FORMAT_LINEAR_PCM, K_AUDIO_PARAM_ERROR, K_AUDIO_UNIT_ADD_PROPERTY_LISTENER_SELECT,
     K_AUDIO_UNIT_ADD_RENDER_NOTIFY_SELECT, K_AUDIO_UNIT_ERR_FORMAT_NOT_SUPPORTED,
     K_AUDIO_UNIT_ERR_INITIALIZED, K_AUDIO_UNIT_ERR_INVALID_PARAMETER,
@@ -33,12 +33,12 @@ use aidadx_plugin::au::{
     K_AUDIO_UNIT_PARAMETER_FLAG_IS_READABLE, K_AUDIO_UNIT_PARAMETER_FLAG_IS_WRITABLE,
     K_AUDIO_UNIT_PARAMETER_FLAG_METER_READ_ONLY, K_AUDIO_UNIT_PARAMETER_UNIT_BOOLEAN,
     K_AUDIO_UNIT_PROPERTY_BYPASS_EFFECT, K_AUDIO_UNIT_PROPERTY_CLASS_INFO,
-    K_AUDIO_UNIT_PROPERTY_ELEMENT_COUNT, K_AUDIO_UNIT_PROPERTY_IN_PLACE_PROCESSING,
-    K_AUDIO_UNIT_PROPERTY_LAST_RENDER_ERROR, K_AUDIO_UNIT_PROPERTY_MAXIMUM_FRAMES_PER_SLICE,
-    K_AUDIO_UNIT_PROPERTY_PARAMETER_INFO, K_AUDIO_UNIT_PROPERTY_PARAMETER_LIST,
-    K_AUDIO_UNIT_PROPERTY_PRESENT_PRESET, K_AUDIO_UNIT_PROPERTY_SAMPLE_RATE,
-    K_AUDIO_UNIT_PROPERTY_SET_RENDER_CALLBACK, K_AUDIO_UNIT_PROPERTY_STREAM_FORMAT,
-    K_AUDIO_UNIT_PROPERTY_SUPPORTED_NUM_CHANNELS,
+    K_AUDIO_UNIT_PROPERTY_ELEMENT_COUNT, K_AUDIO_UNIT_PROPERTY_HOST_CALLBACKS,
+    K_AUDIO_UNIT_PROPERTY_IN_PLACE_PROCESSING, K_AUDIO_UNIT_PROPERTY_LAST_RENDER_ERROR,
+    K_AUDIO_UNIT_PROPERTY_MAXIMUM_FRAMES_PER_SLICE, K_AUDIO_UNIT_PROPERTY_PARAMETER_INFO,
+    K_AUDIO_UNIT_PROPERTY_PARAMETER_LIST, K_AUDIO_UNIT_PROPERTY_PRESENT_PRESET,
+    K_AUDIO_UNIT_PROPERTY_SAMPLE_RATE, K_AUDIO_UNIT_PROPERTY_SET_RENDER_CALLBACK,
+    K_AUDIO_UNIT_PROPERTY_STREAM_FORMAT, K_AUDIO_UNIT_PROPERTY_SUPPORTED_NUM_CHANNELS,
     K_AUDIO_UNIT_REMOVE_PROPERTY_LISTENER_WITH_USER_DATA_SELECT,
     K_AUDIO_UNIT_REMOVE_RENDER_NOTIFY_SELECT, K_AUDIO_UNIT_RENDER_SELECT,
     K_AUDIO_UNIT_RESET_SELECT, K_AUDIO_UNIT_SCHEDULE_PARAMETERS_SELECT, K_AUDIO_UNIT_SCOPE_GLOBAL,
@@ -1355,10 +1355,11 @@ fn au_plugin_factory_passes_auval_lifecycle_formats_parameters_render_and_state(
         );
         assert_eq!(in_place, 1);
 
-        // 4. `ParameterList` & all 60 `ParameterInfo` records (`0..=20` writable, `17` "Bypass",
+        // 4. `ParameterList` & all 76 `ParameterInfo` records (`0..=20` writable, `17` "Bypass",
         //    `21..=23` `MeterReadOnly`, `24..=34` Gate writable, `35..=39` Tuner writable,
-        //    `56..=75` Reverb writable).
+        //    `40..=55` Delay writable, `56..=75` Reverb writable).
         let mut param_ids = [0u32; AU_TOTAL_PARAMETERS];
+        assert_eq!(AU_TOTAL_PARAMETERS, 76);
         let mut list_sz = mem::size_of_val(&param_ids) as u32;
         assert_eq!(
             get_prop(
@@ -1402,7 +1403,7 @@ fn au_plugin_factory_passes_auval_lifecycle_formats_parameters_render_and_state(
             }
         }
         let mut bad_val = 0.0f32;
-        for gap_id in [40u32, 55, 76, 99] {
+        for gap_id in [76u32, 99] {
             assert_eq!(
                 get_param(
                     self_ptr,
@@ -1893,7 +1894,7 @@ fn auv2_extended_params_round_trip_and_stereo_reverb_render() {
         let render_fn: AuRenderFn =
             mem::transmute(((*iface_ptr).lookup)(K_AUDIO_UNIT_RENDER_SELECT));
 
-        // Round-trip every one of the 36 extended parameter IDs (24..=34, 35..=39, 56..=75).
+        // Round-trip every one of the 52 extended parameter IDs (24..=34, 35..=39, 40..=55, 56..=75).
         for &id in &AU_EXTENDED_PARAMETER_IDS {
             let desc = extended_descriptor(id).expect("descriptor must exist");
             let target = if desc.is_bool {
@@ -2351,7 +2352,11 @@ fn au_apply_class_info_resets_dirty_reverb_tail_and_tuner_mute_for_legacy_preset
     );
 
     // Restore legacy/default ClassInfo snapshot WITHOUT calling core.reset().
-    let legacy = AuClassInfoSnapshot::default();
+    // Bypass NET/CAB so block 0 sample 0 deterministically verifies the tuner_mute_ramp reset
+    // instead of racing the background FileLoader loading the bundled default model/IR.
+    let mut legacy = AuClassInfoSnapshot::default();
+    let _ = legacy.params.set(ParameterIndex::NETBYPASS, 1.0);
+    let _ = legacy.params.set(ParameterIndex::CABSIMBYPASS, 1.0);
     core.apply_class_info(&legacy);
     assert_eq!(
         core.reverb_tail_level(),
@@ -2944,7 +2949,334 @@ fn auv2_enum_value_strings_cover_all_enum_parameters() {
         }
     }
 
-    for id in [23u32, 40, 55, 76, 999, u32::MAX] {
+    for id in [23u32, 76, 999, u32::MAX] {
         assert_eq!(au_enum_value_strings(id), None);
     }
+    assert_eq!(
+        au_enum_value_strings(41),
+        Some(&["DIGITAL", "TAPE", "BBD", "PING-PONG", "DUAL"][..])
+    );
+    let subdiv_labels = au_enum_value_strings(44).expect("DELAY_SUBDIV enum strings");
+    assert_eq!(subdiv_labels.len(), 18);
+    assert_eq!(subdiv_labels[7], "1/8 D");
+}
+
+#[test]
+fn au_host_callbacks_prefix_copy_clear_and_drives_delay_timing() {
+    use aidadx_core::pipeline::{
+        DELAY_BYPASS_ID, DELAY_FEEDBACK_ID, DELAY_MIX_ID, DELAY_MODE_ID, DELAY_MOD_DEPTH_ID,
+        DELAY_SUBDIV_ID, DELAY_SYNC_ID, DELAY_TRAILS_ID,
+    };
+
+    #[repr(C)]
+    struct MockHostState {
+        bpm: f64,
+        playing: u8,
+        calls_tempo: u32,
+        calls_transport: u32,
+    }
+
+    unsafe extern "C" fn mock_beat_and_tempo(
+        user_data: *mut c_void,
+        out_beat: *mut f64,
+        out_tempo: *mut f64,
+    ) -> OSStatus {
+        let state = &mut *(user_data.cast::<MockHostState>());
+        state.calls_tempo += 1;
+        if !out_beat.is_null() {
+            *out_beat = 4.0;
+        }
+        if !out_tempo.is_null() {
+            *out_tempo = state.bpm;
+        }
+        NO_ERR
+    }
+
+    unsafe extern "C" fn mock_transport_state(
+        user_data: *mut c_void,
+        out_is_playing: *mut u8,
+        _out_changed: *mut u8,
+        _out_sample_pos: *mut f64,
+        _out_is_cycling: *mut u8,
+        _out_cycle_start: *mut f64,
+        _out_cycle_end: *mut f64,
+    ) -> OSStatus {
+        let state = &mut *(user_data.cast::<MockHostState>());
+        state.calls_transport += 1;
+        if !out_is_playing.is_null() {
+            *out_is_playing = state.playing;
+        }
+        NO_ERR
+    }
+
+    let good_desc = AudioComponentDescription {
+        component_type: AU_COMPONENT_TYPE,
+        component_sub_type: AU_COMPONENT_SUBTYPE,
+        component_manufacturer: AU_COMPONENT_MANUFACTURER,
+        component_flags: 0,
+        component_flags_mask: 0,
+    };
+    let iface_ptr = unsafe { create_au_instance(&good_desc) };
+    assert!(!iface_ptr.is_null());
+    let self_ptr = iface_ptr.cast::<c_void>();
+
+    unsafe {
+        let fake_component = 0x1234_usize as AudioUnit;
+        assert_eq!(((*iface_ptr).open)(self_ptr, fake_component), NO_ERR);
+        let get_prop_info: AuGetPropInfoFn =
+            mem::transmute(((*iface_ptr).lookup)(K_AUDIO_UNIT_GET_PROPERTY_INFO_SELECT));
+        let get_prop: AuGetPropFn =
+            mem::transmute(((*iface_ptr).lookup)(K_AUDIO_UNIT_GET_PROPERTY_SELECT));
+        let set_prop: AuSetPropFn =
+            mem::transmute(((*iface_ptr).lookup)(K_AUDIO_UNIT_SET_PROPERTY_SELECT));
+        let set_param: AuSetParamFn =
+            mem::transmute(((*iface_ptr).lookup)(K_AUDIO_UNIT_SET_PARAMETER_SELECT));
+        let init_fn: AuInitFn = mem::transmute(((*iface_ptr).lookup)(K_AUDIO_UNIT_INITIALIZE_SELECT));
+        let reset_fn: AuResetFn = mem::transmute(((*iface_ptr).lookup)(K_AUDIO_UNIT_RESET_SELECT));
+        let render_fn: AuRenderFn =
+            mem::transmute(((*iface_ptr).lookup)(K_AUDIO_UNIT_RENDER_SELECT));
+
+        // 1. Property info reports exact struct size and writable=1.
+        let mut size = 0u32;
+        let mut writable = 0u8;
+        assert_eq!(
+            get_prop_info(
+                self_ptr,
+                K_AUDIO_UNIT_PROPERTY_HOST_CALLBACKS,
+                K_AUDIO_UNIT_SCOPE_GLOBAL,
+                0,
+                &mut size,
+                &mut writable
+            ),
+            NO_ERR
+        );
+        assert_eq!(size as usize, mem::size_of::<AuHostCallbackInfo>());
+        assert_eq!(writable, 1);
+
+        // 2. Prefix-copy rule: passing only the first 2 pointer fields (host_user_data +
+        //    beat_and_tempo_proc) must preserve them and zero-fill the trailing 3 fields.
+        let mut host_state = MockHostState {
+            bpm: 120.0,
+            playing: 1,
+            calls_tempo: 0,
+            calls_transport: 0,
+        };
+        let short_cb: [*mut c_void; 2] = [
+            (&mut host_state as *mut MockHostState).cast::<c_void>(),
+            mock_beat_and_tempo as *mut c_void,
+        ];
+        assert_eq!(
+            set_prop(
+                self_ptr,
+                K_AUDIO_UNIT_PROPERTY_HOST_CALLBACKS,
+                K_AUDIO_UNIT_SCOPE_GLOBAL,
+                0,
+                short_cb.as_ptr().cast(),
+                mem::size_of_val(&short_cb) as u32,
+            ),
+            NO_ERR
+        );
+        let mut readback = AuHostCallbackInfo::default();
+        let mut rb_sz = mem::size_of::<AuHostCallbackInfo>() as u32;
+        assert_eq!(
+            get_prop(
+                self_ptr,
+                K_AUDIO_UNIT_PROPERTY_HOST_CALLBACKS,
+                K_AUDIO_UNIT_SCOPE_GLOBAL,
+                0,
+                (&mut readback as *mut AuHostCallbackInfo).cast(),
+                &mut rb_sz
+            ),
+            NO_ERR
+        );
+        assert_eq!(
+            readback.host_user_data,
+            (&mut host_state as *mut MockHostState).cast::<c_void>()
+        );
+        assert!(readback.beat_and_tempo_proc.is_some());
+        assert!(readback.musical_time_location_proc.is_none());
+        assert!(readback.transport_state_proc.is_none());
+        assert!(readback.transport_state_proc2.is_none());
+
+        // 3. Full callback struct drives stereo Digital Delay 1/4 echo timing at 48 kHz.
+        let stereo_asbd = AudioStreamBasicDescription::canonical_float32(48_000.0, 2);
+        assert_eq!(
+            set_prop(
+                self_ptr,
+                K_AUDIO_UNIT_PROPERTY_STREAM_FORMAT,
+                K_AUDIO_UNIT_SCOPE_INPUT,
+                0,
+                (&stereo_asbd as *const AudioStreamBasicDescription).cast(),
+                mem::size_of::<AudioStreamBasicDescription>() as u32,
+            ),
+            NO_ERR
+        );
+        assert_eq!(
+            set_prop(
+                self_ptr,
+                K_AUDIO_UNIT_PROPERTY_STREAM_FORMAT,
+                K_AUDIO_UNIT_SCOPE_OUTPUT,
+                0,
+                (&stereo_asbd as *const AudioStreamBasicDescription).cast(),
+                mem::size_of::<AudioStreamBasicDescription>() as u32,
+            ),
+            NO_ERR
+        );
+        assert_eq!(init_fn(self_ptr), NO_ERR);
+
+        let full_cb = AuHostCallbackInfo {
+            host_user_data: (&mut host_state as *mut MockHostState).cast::<c_void>(),
+            beat_and_tempo_proc: Some(mock_beat_and_tempo),
+            musical_time_location_proc: None,
+            transport_state_proc: Some(mock_transport_state),
+            transport_state_proc2: None,
+        };
+        assert_eq!(
+            set_prop(
+                self_ptr,
+                K_AUDIO_UNIT_PROPERTY_HOST_CALLBACKS,
+                K_AUDIO_UNIT_SCOPE_GLOBAL,
+                0,
+                (&full_cb as *const AuHostCallbackInfo).cast(),
+                mem::size_of::<AuHostCallbackInfo>() as u32,
+            ),
+            NO_ERR
+        );
+
+        // Pure dry-amp bypass + Digital Delay 1/4 note, 100% wet, 0% feedback.
+        for (id, val) in [
+            (0u32, 0.0f32), // ANTIALIASING Off
+            (2, 1.0),       // NETBYPASS
+            (3, 1.0),       // EQBYPASS
+            (16, 1.0),      // CABSIMBYPASS
+            (20, 0.0),      // DCBLOCKER Off
+            (DELAY_BYPASS_ID, 0.0),
+            (DELAY_MODE_ID, 0.0), // Digital
+            (DELAY_SYNC_ID, 1.0),
+            (DELAY_SUBDIV_ID, 5.0), // 1/4
+            (DELAY_FEEDBACK_ID, 0.0),
+            (DELAY_MIX_ID, 100.0),
+            (DELAY_MOD_DEPTH_ID, 0.0),
+            (DELAY_TRAILS_ID, 0.0),
+        ] {
+            assert_eq!(
+                set_param(self_ptr, id, K_AUDIO_UNIT_SCOPE_GLOBAL, 0, val, 0),
+                NO_ERR
+            );
+        }
+
+        let measure_echo = |host_state: &mut MockHostState, bpm: f64| -> usize {
+            host_state.bpm = bpm;
+            assert_eq!(reset_fn(self_ptr, K_AUDIO_UNIT_SCOPE_GLOBAL, 0), NO_ERR);
+            let total = 32_000usize;
+            let mut l = vec![0.0f32; total];
+            let mut r = vec![0.0f32; total];
+            l[0] = 0.8;
+            r[0] = 0.8;
+            let ts = AudioTimeStamp::default();
+            let mut off = 0usize;
+            while off < total {
+                let n = (total - off).min(256);
+                let mut abl = AudioBufferList2 {
+                    number_buffers: 2,
+                    buffers: [
+                        AudioBuffer {
+                            number_channels: 1,
+                            data_byte_size: (n * 4) as u32,
+                            data: l.as_mut_ptr().add(off).cast(),
+                        },
+                        AudioBuffer {
+                            number_channels: 1,
+                            data_byte_size: (n * 4) as u32,
+                            data: r.as_mut_ptr().add(off).cast(),
+                        },
+                    ],
+                };
+                let mut flags = 0u32;
+                assert_eq!(
+                    render_fn(
+                        self_ptr,
+                        &mut flags,
+                        &ts,
+                        0,
+                        n as u32,
+                        (&mut abl as *mut AudioBufferList2).cast(),
+                    ),
+                    NO_ERR
+                );
+                off += n;
+            }
+            l[1000..]
+                .iter()
+                .enumerate()
+                .max_by(|a, b| a.1.abs().partial_cmp(&b.1.abs()).unwrap())
+                .map(|(i, _)| i + 1000)
+                .unwrap_or(0)
+        };
+
+        let peak_120 = measure_echo(&mut host_state, 120.0);
+        assert!(
+            (peak_120 as isize - 24_000).abs() <= 4,
+            "AU 120 BPM 1/4 expected ~24000, got {peak_120}"
+        );
+        let peak_240 = measure_echo(&mut host_state, 240.0);
+        assert!(
+            (peak_240 as isize - 12_000).abs() <= 4,
+            "AU 240 BPM 1/4 expected ~12000, got {peak_240}"
+        );
+        assert!(host_state.calls_tempo > 0);
+        assert!(host_state.calls_transport > 0);
+
+        // 4. Clear-on-null and clear-on-zero-size must succeed and zero all callback slots.
+        assert_eq!(
+            set_prop(
+                self_ptr,
+                K_AUDIO_UNIT_PROPERTY_HOST_CALLBACKS,
+                K_AUDIO_UNIT_SCOPE_GLOBAL,
+                0,
+                ptr::null(),
+                0,
+            ),
+            NO_ERR
+        );
+        let mut cleared = full_cb;
+        let mut cl_sz = mem::size_of::<AuHostCallbackInfo>() as u32;
+        assert_eq!(
+            get_prop(
+                self_ptr,
+                K_AUDIO_UNIT_PROPERTY_HOST_CALLBACKS,
+                K_AUDIO_UNIT_SCOPE_GLOBAL,
+                0,
+                (&mut cleared as *mut AuHostCallbackInfo).cast(),
+                &mut cl_sz
+            ),
+            NO_ERR
+        );
+        assert!(cleared.host_user_data.is_null());
+        assert!(cleared.beat_and_tempo_proc.is_none());
+        assert!(cleared.transport_state_proc.is_none());
+
+        let _ = ((*iface_ptr).close)(self_ptr);
+    }
+}
+
+#[test]
+fn lv2_ttl_declares_time_position_and_keeps_28_ports() {
+    assert_eq!(TOTAL_LV2_PORTS, 28);
+    let bundle = generate_lv2_ttl_bundle(".so", "linux", true);
+    assert!(
+        bundle
+            .dsp_ttl
+            .contains("@prefix time:  <http://lv2plug.in/ns/ext/time#> ."),
+        "dsp.ttl missing time prefix"
+    );
+    assert!(
+        bundle
+            .dsp_ttl
+            .contains("atom:supports atom:String , patch:Message , time:Position ;"),
+        "PORT_EVENTS_IN missing time:Position support"
+    );
+    // Count port index declarations: must stay strictly at 28 fixed ports.
+    let port_count = bundle.dsp_ttl.matches("lv2:index ").count();
+    assert_eq!(port_count, 28);
 }
