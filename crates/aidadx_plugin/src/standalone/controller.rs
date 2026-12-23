@@ -7,7 +7,8 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 
 use aidadx_core::pipeline::{
-    AudioGraph, EngineOutputs, FileLoader, FileSource, ParameterIndex, STATE_DEFAULT_FILE,
+    AudioGraph, EngineOutputs, FileLoader, FileSource, ParameterIndex, TransportContext,
+    STATE_DEFAULT_FILE,
 };
 use aidadx_ui::model::{
     FileSlotKind, MicrophonePermissionState, ParamEditSink, StandaloneAudioUiState, UiModel,
@@ -194,6 +195,8 @@ impl StandaloneController {
     pub fn poll_telemetry(&mut self) {
         let cpu = f32::from_bits(self.cpu_load_bits.load(Ordering::Relaxed));
         self.ui_model.cpu_load_norm = cpu.clamp(0.0, 1.0);
+        self.ui_model.delay_host_tempo_active = false;
+        self.ui_model.delay_effective_bpm = self.param_bridge.internal_bpm();
         let live_perm = self.permission_backend.query();
         let prev_perm = self.last_mic_permission;
         self.last_mic_permission = live_perm;
@@ -277,11 +280,17 @@ impl StandaloneController {
     /// If a hardware/mock stream currently owns `AudioGraph`, temporarily stops it, processes
     /// the block, and restarts cleanly.
     pub fn process_offline_block(&mut self, buffer: &mut [f32]) {
+        let transport = TransportContext {
+            tempo_bpm: Some(self.param_bridge.internal_bpm()),
+            is_playing: false,
+        };
         if let Some(graph) = self.offline_graph.as_mut() {
             graph.set_params(&self.ui_model.params);
+            graph.set_transport(transport);
             graph.process(buffer);
         } else if let Some(mut graph) = self.audio_backend.stop_and_reclaim_graph() {
             graph.set_params(&self.ui_model.params);
+            graph.set_transport(transport);
             graph.process(buffer);
             self.offline_graph = Some(graph);
             self.restart_audio_streams();
@@ -756,6 +765,20 @@ impl ParamEditSink for StandaloneSinkBorrow<'_> {
     }
 
     fn end_extended_edit(&mut self, _id: u32) {}
+
+    fn set_internal_bpm(&mut self, bpm: f64) {
+        if !bpm.is_finite() {
+            return;
+        }
+        let clamped = bpm.clamp(40.0, 300.0);
+        self.param_bridge.set_internal_bpm(clamped);
+        if let Some(graph) = self.offline_graph.as_mut() {
+            graph.set_transport(TransportContext {
+                tempo_bpm: Some(clamped),
+                is_playing: false,
+            });
+        }
+    }
 
     fn select_model(&mut self, source: &str) {
         self.pending_actions

@@ -151,10 +151,9 @@ impl AudioGraphBuilder {
         }
 
         let loader = if self.background_loader {
-            let initial_cab_rate = (has_preloaded_cabinet
-                && self.sample_rate.is_finite()
-                && self.sample_rate > 0.0)
-                .then_some(self.sample_rate);
+            let initial_cab_rate =
+                (has_preloaded_cabinet && self.sample_rate.is_finite() && self.sample_rate > 0.0)
+                    .then_some(self.sample_rate);
             let loader = FileLoader::spawn_with_initial_state(
                 engine.model_slot(),
                 engine.cabinet_slot(),
@@ -251,6 +250,12 @@ impl AudioGraph {
         }
     }
 
+    /// Updates host/internal transport tempo metadata (`TICKET-029`). Real-time safe.
+    #[inline]
+    pub fn set_transport(&mut self, transport: super::delay::TransportContext) {
+        self.engine.set_transport(transport);
+    }
+
     /// Updates one input parameter (`0..=20`) by DPF index using [`ParamSnapshot::set`].
     /// Returns `false` for output-only indices (`21..=23`) or `NaN`. Real-time safe.
     #[inline]
@@ -264,9 +269,9 @@ impl AudioGraph {
         }
     }
 
-    /// Updates one extended parameter (`24..=34` Gate, `35..=39` Tuner, `56..=75` Reverb)
-    /// by canonical ID. Returns `false` for legacy DPF IDs (`0..=23`), unknown IDs, or `NaN`.
-    /// Real-time safe.
+    /// Updates one extended parameter (`24..=34` Gate, `35..=39` Tuner, `40..=55` Delay,
+    /// `56..=75` Reverb) by canonical ID. Returns `false` for legacy DPF IDs (`0..=23`),
+    /// unknown IDs, or `NaN`. Real-time safe.
     #[inline]
     pub fn set_extended_parameter(&mut self, id: u32, value: f32) -> bool {
         let mut p = *self.engine.params();
@@ -284,9 +289,9 @@ impl AudioGraph {
         }
     }
 
-    /// Reads one extended parameter (`24..=34` Gate, `35..=39` Tuner, `56..=75` Reverb)
-    /// by canonical ID. Returns `None` for legacy DPF IDs (`0..=23`) or unknown IDs.
-    /// Real-time safe.
+    /// Reads one extended parameter (`24..=34` Gate, `35..=39` Tuner, `40..=55` Delay,
+    /// `56..=75` Reverb) by canonical ID. Returns `None` for legacy DPF IDs (`0..=23`) or
+    /// unknown IDs. Real-time safe.
     #[inline]
     pub fn extended_parameter(&self, id: u32) -> Option<f32> {
         self.engine.params().get_extended_param(id)
@@ -331,6 +336,7 @@ impl AudioGraph {
         let params = *self.engine.params();
         self.engine.prepare(sample_rate, max_block_size, &params);
         self.outputs.request_meter_reset();
+        self.outputs.set_delay_tail_level(0.0);
         self.outputs.set_reverb_tail_level(0.0);
         self.outputs.gate().reset();
         self.outputs.tuner().clear();
@@ -344,6 +350,7 @@ impl AudioGraph {
     pub fn reset(&mut self) {
         self.engine.reset();
         self.outputs.request_meter_reset();
+        self.outputs.set_delay_tail_level(0.0);
         self.outputs.set_reverb_tail_level(0.0);
         self.outputs.gate().reset();
         self.outputs.tuner().clear();
@@ -441,7 +448,11 @@ mod tests {
     fn builder_defaults_match_engine_new() {
         let mut graph = AudioGraph::default();
         let mut engine = AidaEngine::new();
-        engine.prepare(DEFAULT_SAMPLE_RATE, DEFAULT_MAX_BLOCK_SIZE, &ParamSnapshot::default());
+        engine.prepare(
+            DEFAULT_SAMPLE_RATE,
+            DEFAULT_MAX_BLOCK_SIZE,
+            &ParamSnapshot::default(),
+        );
         let eng_out = EngineOutputs::default();
 
         let input = noise(1500);
@@ -692,10 +703,7 @@ mod tests {
                     assert!(graph.load_cabinet(FileSource::Path(corrupt_wav.clone())));
                 }
 
-                assert!(graph
-                    .loader()
-                    .unwrap()
-                    .wait_idle(Duration::from_secs(5)));
+                assert!(graph.loader().unwrap().wait_idle(Duration::from_secs(5)));
                 assert!(graph.loader().unwrap().last_error().is_some());
 
                 let mut impulse = vec![0.0_f32; 256];

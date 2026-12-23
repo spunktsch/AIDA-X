@@ -3,10 +3,10 @@
 use std::sync::Arc;
 
 use aidadx_core::pipeline::{
-    EngineOutputs, GateMode, GateParamId, GatePosition, GateState, ParameterIndex, GATE_ATTACK_ID,
-    GATE_BYPASS_ID, GATE_HOLD_ID, GATE_HYST_ID, GATE_LOOKAHEAD_ID, GATE_MODE_ID, GATE_PARAMETERS,
-    GATE_POS_ID, GATE_RANGE_ID, GATE_RELEASE_ID, GATE_SC_HPF_ID, GATE_THRESH_ID, REVERB_PARAMETERS,
-    TUNER_PARAMETERS,
+    EngineOutputs, GateMode, GateParamId, GatePosition, GateState, ParameterIndex,
+    DELAY_PARAMETERS, GATE_ATTACK_ID, GATE_BYPASS_ID, GATE_HOLD_ID, GATE_HYST_ID,
+    GATE_LOOKAHEAD_ID, GATE_MODE_ID, GATE_PARAMETERS, GATE_POS_ID, GATE_RANGE_ID, GATE_RELEASE_ID,
+    GATE_SC_HPF_ID, GATE_THRESH_ID, REVERB_PARAMETERS, TUNER_PARAMETERS,
 };
 use aidadx_ui::model::{
     extended_normalized_to_plain, extended_param_descriptor, extended_plain_to_normalized,
@@ -245,7 +245,10 @@ fn reset_all_parameters_resets_all_11_gate_params_and_gate_reset_preserves_bypas
     }
     assert_eq!(
         reset_sink.ext_sets.len(),
-        GATE_PARAMETERS.len() + TUNER_PARAMETERS.len() + REVERB_PARAMETERS.len()
+        GATE_PARAMETERS.len()
+            + TUNER_PARAMETERS.len()
+            + DELAY_PARAMETERS.len()
+            + REVERB_PARAMETERS.len()
     );
 }
 
@@ -413,7 +416,8 @@ mod headless_gate_egui_tests {
                 items.push(("SLOT1", geom.pill_rects[1]));
                 items.push(("SLOT2", geom.pill_rects[2]));
                 items.push(("CAB IR", geom.pill_rects[3]));
-                items.push(("REVERB", geom.pill_rects[4]));
+                items.push(("DELAY", geom.pill_rects[4]));
+                items.push(("REVERB", geom.pill_rects[5]));
                 items.push(("OUT", geom.out_meter_rect));
 
                 for &(name, rect) in &items {
@@ -438,7 +442,7 @@ mod headless_gate_egui_tests {
                     } else {
                         geom.pill_rects[idx - 1].right()
                     };
-                    let right = if idx == 5 {
+                    let right = if idx == 6 {
                         geom.out_meter_rect.x
                     } else {
                         geom.pill_rects[idx].x
@@ -466,12 +470,12 @@ mod headless_gate_egui_tests {
         let layout = StageLayout::compute(size.0, size.1);
         let geom = compute_signal_chain_geometry(&layout, true);
         let gate_rect = geom.pill_rects[0].to_egui();
-        let reverb_rect = geom.pill_rects[4].to_egui();
+        let reverb_rect = geom.pill_rects[5].to_egui();
 
         // Warmup frame
         let out = run_frame_sized(&ctx, &mut app, &mut model, &mut sink, size, vec![]);
         let texts = collect_texts(&out);
-        for pill_label in ["GATE", "NEURAL AMP", "TONE EQ", "CAB IR", "REVERB"] {
+        for pill_label in ["GATE", "NEURAL AMP", "TONE EQ", "CAB IR", "DELAY", "REVERB"] {
             assert!(
                 texts.iter().any(|(t, _)| t == pill_label),
                 "missing signal chain pill '{pill_label}'"

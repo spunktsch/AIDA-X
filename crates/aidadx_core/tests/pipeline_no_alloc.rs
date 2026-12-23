@@ -15,10 +15,11 @@ use aidadx_core::model::DynamicModel;
 use aidadx_core::pipeline::loader::{load_cabinet, load_model, FileSource};
 use aidadx_core::pipeline::test_models::lstm_json;
 use aidadx_core::pipeline::{
-    AidaEngine, AudioGraph, BypassMode, EngineOutputs, EqPosition, FrequencySmoothing, GateMode,
-    GatePosition, MidType, ModelInputSize, ParamSnapshot, ParameterIndex, ReverbColor, ReverbMode,
-    GATE_BYPASS_ID, GATE_LOOKAHEAD_ID, GATE_POS_ID, GATE_THRESH_ID, REVERB_BYPASS_ID,
-    REVERB_MODE_ID, REVERB_SIZE_ID, TUNER_ACTIVE_ID, TUNER_MUTE_ID,
+    AidaEngine, AudioGraph, BypassMode, DelayMode, DelaySubdiv, EngineOutputs, EqPosition,
+    FrequencySmoothing, GateMode, GatePosition, MidType, ModelInputSize, ParamSnapshot,
+    ParameterIndex, ReverbColor, ReverbMode, TransportContext, DELAY_BYPASS_ID, DELAY_MODE_ID,
+    DELAY_TIME_MS_ID, GATE_BYPASS_ID, GATE_LOOKAHEAD_ID, GATE_POS_ID, GATE_THRESH_ID,
+    REVERB_BYPASS_ID, REVERB_MODE_ID, REVERB_SIZE_ID, TUNER_ACTIVE_ID, TUNER_MUTE_ID,
 };
 
 struct CountingAllocator;
@@ -257,11 +258,19 @@ fn audio_graph_rt_methods_never_allocate() {
         assert!(graph.set_extended_parameter(GATE_LOOKAHEAD_ID, 1.0));
         assert!(graph.set_extended_parameter(TUNER_ACTIVE_ID, 1.0));
         assert!(graph.set_extended_parameter(TUNER_MUTE_ID, 1.0));
+        graph.set_transport(TransportContext {
+            tempo_bpm: Some(128.0),
+            is_playing: true,
+        });
+        assert!(graph.set_extended_parameter(DELAY_BYPASS_ID, 0.0));
+        assert!(graph.set_extended_parameter(DELAY_MODE_ID, 3.0));
+        assert!(graph.set_extended_parameter(DELAY_TIME_MS_ID, 250.0));
         assert!(graph.set_extended_parameter(REVERB_BYPASS_ID, 0.0));
         assert!(graph.set_extended_parameter(REVERB_MODE_ID, 7.0));
         assert!(graph.set_extended_parameter(REVERB_SIZE_ID, 85.0));
         let _ = graph.extended_parameter(GATE_POS_ID);
         let _ = graph.extended_parameter(TUNER_ACTIVE_ID);
+        let _ = graph.extended_parameter(DELAY_MODE_ID);
         let _ = graph.extended_parameter(REVERB_MODE_ID);
         let _ = graph.latency_samples();
         let _ = graph.parameter(ParameterIndex::INLEVEL);
@@ -273,6 +282,7 @@ fn audio_graph_rt_methods_never_allocate() {
             graph.process_stereo(&mut left, &mut right);
             let _ = outputs.take_meters();
             let _ = outputs.gate().snapshot();
+            let _ = outputs.delay_tail_level();
             let _ = outputs.reverb_tail_level();
         }
         graph.process(&mut big);
@@ -280,7 +290,11 @@ fn audio_graph_rt_methods_never_allocate() {
         graph.process(&mut left);
     });
 
-    assert_eq!((a, f), (0, 0), "AudioGraph RT methods allocated {a} / freed {f}");
+    assert_eq!(
+        (a, f),
+        (0, 0),
+        "AudioGraph RT methods allocated {a} / freed {f}"
+    );
 }
 
 #[test]
@@ -409,5 +423,77 @@ fn engine_gate_active_lookahead_and_placement_transitions_never_allocate() {
         (a, f),
         (0, 0),
         "active gate + lookahead + PRE/POST/DUAL transitions allocated {a} / freed {f}"
+    );
+}
+
+#[test]
+fn engine_delay_active_modes_sync_and_trails_never_allocate() {
+    const SR: f64 = 48_000.0;
+    const BLOCK: usize = 128;
+
+    let mut params = ParamSnapshot::default();
+    params.delay.bypass = false;
+    params.delay.mode = DelayMode::Tape;
+    params.delay.sync = true;
+    params.delay.subdiv = DelaySubdiv::EighthDotted;
+    params.delay.mix = 45.0;
+    params.delay.feedback = 55.0;
+
+    let mut engine = AidaEngine::new();
+    engine.prepare(SR, BLOCK, &params);
+    let outputs = EngineOutputs::new();
+    engine
+        .model_slot()
+        .publish(load_model(&FileSource::Default).unwrap());
+    engine
+        .cabinet_slot()
+        .publish(load_cabinet(&FileSource::Default, SR).unwrap());
+
+    let mut left = signal(BLOCK, 501);
+    let mut right = signal(BLOCK, 502);
+    let mut mono = signal(BLOCK, 503);
+    let mut oversized_l = signal(BLOCK * 3 + 19, 504);
+    let mut oversized_r = signal(BLOCK * 3 + 19, 505);
+
+    // Warmup block installs model/cabinet before counting.
+    engine.process_stereo(&mut left, &mut right, &outputs);
+
+    let (a, f, ()) = count(|| {
+        for step in 0..60u32 {
+            params.delay.mode = DelayMode::from_index(step % 5);
+            params.delay.sync = step % 2 == 0;
+            params.delay.subdiv = DelaySubdiv::from_index(step % 18);
+            params.delay.time_ms = 25.0 + (step % 10) as f32 * 220.0;
+            params.delay.ratio = 0.25 + (step % 8) as f32 * 0.25;
+            params.delay.feedback = (step % 12) as f32 * 10.0;
+            params.delay.duck = ((step * 17) % 101) as f32;
+            params.delay.width = ((step * 23) % 101) as f32;
+            params.delay.trails = step % 3 != 0;
+            params.delay.bypass = step % 15 == 14;
+            engine.set_transport(TransportContext {
+                tempo_bpm: if step % 4 == 0 {
+                    None
+                } else {
+                    Some(80.0 + (step % 10) as f64 * 12.0)
+                },
+                is_playing: step % 2 == 0,
+            });
+            engine.set_params(&params);
+
+            engine.process_stereo(&mut left, &mut right, &outputs);
+            engine.process(&mut mono, &outputs);
+            let _ = outputs.delay_tail_level();
+        }
+        engine.process_stereo(&mut oversized_l, &mut oversized_r, &outputs);
+        engine.process(&mut oversized_l, &outputs);
+        engine.process_stereo(&mut [], &mut [], &outputs);
+        engine.process(&mut [], &outputs);
+        engine.reset();
+    });
+
+    assert_eq!(
+        (a, f),
+        (0, 0),
+        "active delay modes/sync/transport/trails allocated {a} / freed {f}"
     );
 }

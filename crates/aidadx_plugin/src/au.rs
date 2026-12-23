@@ -2,10 +2,10 @@
 //! generator (`TICKET-009`).
 //!
 //! Reproduces the C++/DPF Audio Unit v2 identity (`type = 'aufx'`, `subtype = 'aida'`,
-//! `manufacturer = 'Aida'`, `factoryFunction = "PluginAUFactory"`), exposes all 60 parameters
+//! `manufacturer = 'Aida'`, `factoryFunction = "PluginAUFactory"`), exposes all 76 parameters
 //! (legacy `0..=20` automatable inputs with parameter `17` mapped to `"Bypass"`, `21..=23`
-//! `MeterReadOnly` outputs, plus extended `24..=34` Gate, `35..=39` Tuner, and `56..=75` Reverb),
-//! supports `{1, 1}` mono and `{2, 2}` stereo non-interleaved 32-bit
+//! `MeterReadOnly` outputs, plus extended `24..=34` Gate, `35..=39` Tuner, `40..=55` Delay, and
+//! `56..=75` Reverb), supports `{1, 1}` mono and `{2, 2}` stereo non-interleaved 32-bit
 //! float streams, implements 100% DPF-compatible `ClassInfo` (`CFDictionary`) state save/restore
 //! for seamless Logic Pro / GarageBand session migration, and embeds the Comp 3 Metal `wgpu` +
 //! `egui` editor on macOS via `kAudioUnitProperty_CocoaUI` (`CocoaAUView_aufx_aida_Aida`).
@@ -20,10 +20,11 @@ use std::time::Instant;
 
 use aidadx_core::pipeline::{
     create_tuner_ring, AidaEngine, ExtendedParamDescriptor, ParamSnapshot, ParameterIndex,
-    TunerConsumer, TunerProcessor, TunerTap, TunerTelemetrySnapshot, DEFAULT_TUNER_RING_CAPACITY,
-    GATE_BYPASS_ID, GATE_LOOKAHEAD_ID, GATE_PARAMETERS, GATE_PARAM_COUNT, PARAMETERS,
-    REVERB_BYPASS_ID, REVERB_PARAMETERS, REVERB_PARAM_COUNT, REVERB_TRAILS_ID, STATE_DEFAULT_FILE,
-    TUNER_ACCIDENTALS_ID, TUNER_ACTIVE_ID, TUNER_PARAMETERS, TUNER_PARAM_COUNT,
+    TransportContext, TunerConsumer, TunerProcessor, TunerTap, TunerTelemetrySnapshot,
+    DEFAULT_TUNER_RING_CAPACITY, DELAY_BYPASS_ID, DELAY_PARAMETERS, DELAY_PARAM_COUNT,
+    DELAY_TRAILS_ID, GATE_BYPASS_ID, GATE_LOOKAHEAD_ID, GATE_PARAMETERS, GATE_PARAM_COUNT,
+    PARAMETERS, REVERB_BYPASS_ID, REVERB_PARAMETERS, REVERB_PARAM_COUNT, REVERB_TRAILS_ID,
+    STATE_DEFAULT_FILE, TUNER_ACCIDENTALS_ID, TUNER_ACTIVE_ID, TUNER_PARAMETERS, TUNER_PARAM_COUNT,
 };
 
 use crate::audio::PluginOutputs;
@@ -48,42 +49,47 @@ pub const AU_COCOA_VIEW_CLASS_NAME: &str = "CocoaAUView_aufx_aida_Aida";
 
 /// Legacy DPF parameter count (`0..=20` inputs + `21..=23` read-only meter outputs).
 pub const AU_LEGACY_PARAMETER_COUNT: usize = PARAMETERS.len();
-/// Extended parameter count (`24..=34` Gate + `35..=39` Tuner + `56..=75` Reverb).
+/// Extended parameter count (`24..=34` Gate + `35..=39` Tuner + `40..=55` Delay + `56..=75` Reverb).
 pub const AU_EXTENDED_PARAMETER_COUNT: usize =
-    GATE_PARAM_COUNT + TUNER_PARAM_COUNT + REVERB_PARAM_COUNT;
-/// Total parameter count exposed to Audio Unit hosts (`24` legacy + `36` extended = `60`).
+    GATE_PARAM_COUNT + TUNER_PARAM_COUNT + DELAY_PARAM_COUNT + REVERB_PARAM_COUNT;
+/// Total parameter count exposed to Audio Unit hosts (`24` legacy + `52` extended = `76`).
 pub const AU_TOTAL_PARAMETERS: usize = AU_LEGACY_PARAMETER_COUNT + AU_EXTENDED_PARAMETER_COUNT;
-/// Canonical IDs of the 36 extended AU parameters (`24..=34`, `35..=39`, `56..=75`).
+/// Canonical IDs of the 52 extended AU parameters (`24..=34`, `35..=39`, `40..=55`, `56..=75`).
 pub const AU_EXTENDED_PARAMETER_IDS: [u32; AU_EXTENDED_PARAMETER_COUNT] = [
-    24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 56, 57, 58, 59, 60, 61, 62, 63,
-    64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75,
+    24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47,
+    48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71,
+    72, 73, 74, 75,
 ];
-/// Canonical IDs of all 60 AU parameters (`0..=23`, `24..=34`, `35..=39`, `56..=75`) returned by
-/// `kAudioUnitProperty_ParameterList`.
+/// Canonical IDs of all 76 AU parameters (`0..=23`, `24..=34`, `35..=39`, `40..=55`, `56..=75`)
+/// returned by `kAudioUnitProperty_ParameterList`.
 pub const AU_PARAMETER_IDS: [u32; AU_TOTAL_PARAMETERS] = [
     0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25,
-    26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65,
-    66, 67, 68, 69, 70, 71, 72, 73, 74, 75,
+    26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49,
+    50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73,
+    74, 75,
 ];
 
 /// Returns `true` when `id` is a valid canonical AU parameter ID (`0..=23`, `24..=34`, `35..=39`,
-/// `56..=75`).
+/// `40..=55`, `56..=75`).
 #[inline]
 pub const fn is_valid_au_param_id(id: u32) -> bool {
     id < AU_LEGACY_PARAMETER_COUNT as u32
         || (id >= GATE_BYPASS_ID && id <= GATE_LOOKAHEAD_ID)
         || (id >= TUNER_ACTIVE_ID && id <= TUNER_ACCIDENTALS_ID)
+        || (id >= DELAY_BYPASS_ID && id <= DELAY_TRAILS_ID)
         || (id >= REVERB_BYPASS_ID && id <= REVERB_TRAILS_ID)
 }
 
 /// Returns the static [`ExtendedParamDescriptor`] for an extended AU parameter ID (`24..=34`,
-/// `35..=39`, or `56..=75`), or `None` for legacy/gap IDs.
+/// `35..=39`, `40..=55`, or `56..=75`), or `None` for legacy/gap IDs.
 #[inline]
 pub fn extended_descriptor(id: u32) -> Option<&'static ExtendedParamDescriptor> {
     if (GATE_BYPASS_ID..=GATE_LOOKAHEAD_ID).contains(&id) {
         Some(&GATE_PARAMETERS[(id - GATE_BYPASS_ID) as usize])
     } else if (TUNER_ACTIVE_ID..=TUNER_ACCIDENTALS_ID).contains(&id) {
         Some(&TUNER_PARAMETERS[(id - TUNER_ACTIVE_ID) as usize])
+    } else if (DELAY_BYPASS_ID..=DELAY_TRAILS_ID).contains(&id) {
+        Some(&DELAY_PARAMETERS[(id - DELAY_BYPASS_ID) as usize])
     } else if (REVERB_BYPASS_ID..=REVERB_TRAILS_ID).contains(&id) {
         Some(&REVERB_PARAMETERS[(id - REVERB_BYPASS_ID) as usize])
     } else {
@@ -105,6 +111,11 @@ pub fn au_enum_value_strings(elem: u32) -> Option<&'static [&'static str]> {
         33 => Some(&["MANUAL", "ADAPTIVE"]),
         38 => Some(&["Needle", "Strobe"]),
         39 => Some(&["Sharp", "Flat"]),
+        41 => Some(&["DIGITAL", "TAPE", "BBD", "PING-PONG", "DUAL"]),
+        44 => Some(&[
+            "1/1", "1/2 D", "1/2", "1/2 T", "1/4 D", "1/4", "1/4 T", "1/8 D", "1/8", "1/8 T",
+            "1/16 D", "1/16", "1/16 T", "1/32 D", "1/32", "1/32 T", "1/64", "1/64 T",
+        ]),
         57 => Some(&[
             "Concert Hall",
             "Plate",
@@ -182,6 +193,7 @@ pub const K_AUDIO_UNIT_PROPERTY_TAIL_TIME: u32 = 20;
 pub const K_AUDIO_UNIT_PROPERTY_BYPASS_EFFECT: u32 = 21;
 pub const K_AUDIO_UNIT_PROPERTY_LAST_RENDER_ERROR: u32 = 22;
 pub const K_AUDIO_UNIT_PROPERTY_SET_RENDER_CALLBACK: u32 = 23;
+pub const K_AUDIO_UNIT_PROPERTY_HOST_CALLBACKS: u32 = 27;
 pub const K_AUDIO_UNIT_PROPERTY_IN_PLACE_PROCESSING: u32 = 29;
 pub const K_AUDIO_UNIT_PROPERTY_COCOA_UI: u32 = 31;
 pub const K_AUDIO_UNIT_PROPERTY_PARAMETER_STRING_FROM_VALUE: u32 = 33;
@@ -402,6 +414,68 @@ impl Default for AuRenderCallbackStruct {
         Self {
             input_proc: None,
             input_proc_ref_con: ptr::null_mut(),
+        }
+    }
+}
+
+/// CoreAudio `HostCallback_GetBeatAndTempo` (`kAudioUnitProperty_HostCallbacks`).
+pub type AuBeatAndTempoProc = unsafe extern "C" fn(
+    user_data: *mut c_void,
+    out_beat: *mut f64,
+    out_tempo: *mut f64,
+) -> OSStatus;
+
+/// CoreAudio `HostCallback_GetMusicalTimeLocation`.
+pub type AuMusicalTimeLocationProc = unsafe extern "C" fn(
+    user_data: *mut c_void,
+    out_delta_sample_offset_to_next_beat: *mut u32,
+    out_time_sig_numerator: *mut f32,
+    out_time_sig_denominator: *mut u32,
+    out_current_measure_down_beat: *mut f64,
+) -> OSStatus;
+
+/// CoreAudio `HostCallback_GetTransportState`.
+pub type AuTransportStateProc = unsafe extern "C" fn(
+    user_data: *mut c_void,
+    out_is_playing: *mut u8,
+    out_transport_state_changed: *mut u8,
+    out_current_sample_in_time_line: *mut f64,
+    out_is_cycling: *mut u8,
+    out_cycle_start_beat: *mut f64,
+    out_cycle_end_beat: *mut f64,
+) -> OSStatus;
+
+/// CoreAudio `HostCallback_GetTransportState2`.
+pub type AuTransportStateProc2 = unsafe extern "C" fn(
+    user_data: *mut c_void,
+    out_is_playing: *mut u8,
+    out_is_recording: *mut u8,
+    out_transport_state_changed: *mut u8,
+    out_current_sample_in_time_line: *mut f64,
+    out_is_cycling: *mut u8,
+    out_cycle_start_beat: *mut f64,
+    out_cycle_end_beat: *mut f64,
+) -> OSStatus;
+
+/// CoreAudio `HostCallbackInfo` (`kAudioUnitProperty_HostCallbacks = 27`).
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct AuHostCallbackInfo {
+    pub host_user_data: *mut c_void,
+    pub beat_and_tempo_proc: Option<AuBeatAndTempoProc>,
+    pub musical_time_location_proc: Option<AuMusicalTimeLocationProc>,
+    pub transport_state_proc: Option<AuTransportStateProc>,
+    pub transport_state_proc2: Option<AuTransportStateProc2>,
+}
+
+impl Default for AuHostCallbackInfo {
+    fn default() -> Self {
+        Self {
+            host_user_data: ptr::null_mut(),
+            beat_and_tempo_proc: None,
+            musical_time_location_proc: None,
+            transport_state_proc: None,
+            transport_state_proc2: None,
         }
     }
 }
@@ -793,6 +867,7 @@ pub struct AuPluginCore {
     initialized: bool,
     last_render_error: OSStatus,
     input_render_callback: AuRenderCallbackStruct,
+    host_callbacks: AuHostCallbackInfo,
     input_connection: Option<AudioUnitConnection>,
     property_listeners: Vec<PropertyListener>,
     render_listeners: Vec<RenderListener>,
@@ -847,6 +922,7 @@ impl AuPluginCore {
             initialized: false,
             last_render_error: NO_ERR,
             input_render_callback: AuRenderCallbackStruct::default(),
+            host_callbacks: AuHostCallbackInfo::default(),
             input_connection: None,
             property_listeners: Vec::new(),
             render_listeners: Vec::new(),
@@ -863,6 +939,11 @@ impl AuPluginCore {
     /// off-RT [`TunerTelemetrySnapshot`].
     pub fn poll_tuner(&self) -> TunerTelemetrySnapshot {
         self.bridge.poll_tuner(self.in_sample_rate)
+    }
+
+    /// Returns the most recently published stereo delay tail level (`0.0` when idle/bypassed).
+    pub fn delay_tail_level(&self) -> f32 {
+        self.outputs.delay_tail_level()
     }
 
     /// Returns the most recently published stereo reverb tail level (`0.0` when idle/bypassed).
@@ -947,6 +1028,7 @@ impl AuPluginCore {
         self.engine.set_params(&self.params_rt);
         self.engine.reset();
         self.outputs.reset_meters.store(true, Ordering::Relaxed);
+        self.outputs.set_delay_tail_level(0.0);
         self.outputs.set_reverb_tail_level(0.0);
         self.outputs.gate().reset();
         self.outputs.tuner().clear();
@@ -1085,6 +1167,7 @@ impl AuPluginCore {
         }
         self.engine.reset();
         self.outputs.reset_meters.store(true, Ordering::Relaxed);
+        self.outputs.set_delay_tail_level(0.0);
         self.outputs.set_reverb_tail_level(0.0);
         self.outputs.gate().reset();
         self.outputs.tuner().clear();
@@ -1344,6 +1427,15 @@ impl AuPluginCore {
                     return Err(K_AUDIO_UNIT_ERR_INVALID_ELEMENT);
                 }
                 Ok((mem::size_of::<AuRenderCallbackStruct>() as u32, true))
+            }
+            K_AUDIO_UNIT_PROPERTY_HOST_CALLBACKS => {
+                if scope != K_AUDIO_UNIT_SCOPE_GLOBAL {
+                    return Err(K_AUDIO_UNIT_ERR_INVALID_SCOPE);
+                }
+                if elem != 0 {
+                    return Err(K_AUDIO_UNIT_ERR_INVALID_ELEMENT);
+                }
+                Ok((mem::size_of::<AuHostCallbackInfo>() as u32, true))
             }
             K_AUDIO_UNIT_PROPERTY_IN_PLACE_PROCESSING => {
                 if scope != K_AUDIO_UNIT_SCOPE_GLOBAL {
@@ -1677,6 +1769,20 @@ impl AuPluginCore {
                             "Sharp".to_owned()
                         }
                     }
+                    41 | 44 => {
+                        let labels = au_enum_value_strings(req.in_param_id).unwrap_or(&[]);
+                        if labels.is_empty() {
+                            format!("{val:.3}")
+                        } else {
+                            let default_idx = if req.in_param_id == 41 { 1 } else { 7 };
+                            let idx = if val.is_finite() {
+                                val.round().clamp(0.0, (labels.len() - 1) as f32) as usize
+                            } else {
+                                default_idx.min(labels.len() - 1)
+                            };
+                            labels[idx].to_owned()
+                        }
+                    }
                     57 => {
                         const LABELS: [&str; 8] = [
                             "Concert Hall",
@@ -1777,6 +1883,10 @@ impl AuPluginCore {
                 );
                 NO_ERR
             }
+            K_AUDIO_UNIT_PROPERTY_HOST_CALLBACKS => {
+                ptr::write_unaligned(out_data.cast::<AuHostCallbackInfo>(), self.host_callbacks);
+                NO_ERR
+            }
             K_AUDIO_UNIT_PROPERTY_IN_PLACE_PROCESSING => {
                 ptr::write_unaligned(out_data.cast::<u32>(), 1);
                 NO_ERR
@@ -1871,6 +1981,34 @@ impl AuPluginCore {
         in_data: *const c_void,
         in_data_size: u32,
     ) -> OSStatus {
+        if prop == K_AUDIO_UNIT_PROPERTY_HOST_CALLBACKS {
+            if scope != K_AUDIO_UNIT_SCOPE_GLOBAL {
+                return K_AUDIO_UNIT_ERR_INVALID_SCOPE;
+            }
+            if elem != 0 {
+                return K_AUDIO_UNIT_ERR_INVALID_ELEMENT;
+            }
+            if in_data.is_null() || in_data_size == 0 {
+                self.host_callbacks = AuHostCallbackInfo::default();
+                self.notify_property_listeners(prop, scope, elem);
+                return NO_ERR;
+            }
+            let ptr_size = mem::size_of::<*mut c_void>();
+            if (in_data_size as usize) % ptr_size != 0 {
+                return K_AUDIO_PARAM_ERROR;
+            }
+            let struct_size = mem::size_of::<AuHostCallbackInfo>();
+            let copy_len = (in_data_size as usize).min(struct_size);
+            let mut next = AuHostCallbackInfo::default();
+            let dst = (&mut next as *mut AuHostCallbackInfo).cast::<u8>();
+            ptr::copy_nonoverlapping(in_data.cast::<u8>(), dst, copy_len);
+            if struct_size > copy_len {
+                ptr::write_bytes(dst.add(copy_len), 0, struct_size - copy_len);
+            }
+            self.host_callbacks = next;
+            self.notify_property_listeners(prop, scope, elem);
+            return NO_ERR;
+        }
         if in_data.is_null() {
             return K_AUDIO_PARAM_ERROR;
         }
@@ -2369,14 +2507,16 @@ impl AuPluginCore {
             } else {
                 self.scratch_mono[..frames].fill(0.0);
             }
-        } else {
-            let src0_ptr = io_buffers[0].data.cast::<f32>();
+        } else if let Some(buf0) = io_buffers.first() {
+            let src0_ptr = buf0.data.cast::<f32>();
             if !src0_ptr.is_null() && !ptr::eq(src0_ptr, self.scratch_out[0].as_ptr()) {
                 let src0 = slice::from_raw_parts(src0_ptr, frames);
                 self.scratch_mono[..frames].copy_from_slice(src0);
             } else {
                 self.scratch_mono[..frames].fill(0.0);
             }
+        } else {
+            self.scratch_mono[..frames].fill(0.0);
         }
 
         self.sync_params_from_bridge();
@@ -2385,6 +2525,64 @@ impl AuPluginCore {
             self.tuner_tap.push_slice(&self.scratch_mono[..frames]);
         }
         self.engine.set_params(&params);
+        let mut tempo_bpm: Option<f64> = None;
+        let mut is_playing = false;
+        if let Some(proc_fn) = self.host_callbacks.beat_and_tempo_proc {
+            let mut beat: f64 = 0.0;
+            let mut tempo: f64 = 0.0;
+            if proc_fn(self.host_callbacks.host_user_data, &mut beat, &mut tempo) == NO_ERR
+                && tempo.is_finite()
+                && tempo > 0.0
+            {
+                tempo_bpm = Some(tempo);
+            }
+        }
+        if let Some(proc_fn) = self.host_callbacks.transport_state_proc {
+            let mut playing: u8 = 0;
+            let mut changed: u8 = 0;
+            let mut sample_pos: f64 = 0.0;
+            let mut cycling: u8 = 0;
+            let mut cycle_start: f64 = 0.0;
+            let mut cycle_end: f64 = 0.0;
+            if proc_fn(
+                self.host_callbacks.host_user_data,
+                &mut playing,
+                &mut changed,
+                &mut sample_pos,
+                &mut cycling,
+                &mut cycle_start,
+                &mut cycle_end,
+            ) == NO_ERR
+            {
+                is_playing = playing != 0;
+            }
+        } else if let Some(proc_fn2) = self.host_callbacks.transport_state_proc2 {
+            let mut playing: u8 = 0;
+            let mut recording: u8 = 0;
+            let mut changed: u8 = 0;
+            let mut sample_pos: f64 = 0.0;
+            let mut cycling: u8 = 0;
+            let mut cycle_start: f64 = 0.0;
+            let mut cycle_end: f64 = 0.0;
+            if proc_fn2(
+                self.host_callbacks.host_user_data,
+                &mut playing,
+                &mut recording,
+                &mut changed,
+                &mut sample_pos,
+                &mut cycling,
+                &mut cycle_start,
+                &mut cycle_end,
+            ) == NO_ERR
+            {
+                is_playing = playing != 0;
+            }
+        }
+        self.telemetry.set_host_tempo_bpm(tempo_bpm);
+        self.engine.set_transport(TransportContext {
+            tempo_bpm: Some(tempo_bpm.unwrap_or_else(|| self.telemetry.manual_bpm())),
+            is_playing,
+        });
         if num_channels >= 2 {
             self.scratch_right[..frames].copy_from_slice(&self.scratch_mono[..frames]);
             self.engine.process_stereo(
@@ -2862,8 +3060,8 @@ mod macos_cf {
     use std::ptr;
 
     use aidadx_core::pipeline::{
-        ParamSnapshot, ParameterIndex, GATE_PARAMETERS, PARAMETERS, REVERB_PARAMETERS,
-        TUNER_PARAMETERS,
+        ParamSnapshot, ParameterIndex, DELAY_PARAMETERS, GATE_PARAMETERS, PARAMETERS,
+        REVERB_PARAMETERS, TUNER_PARAMETERS,
     };
 
     use super::{
@@ -3203,7 +3401,7 @@ mod macos_cf {
                 CFRelease(states_arr.cast_const());
             }
 
-            // `"params"` array: 21 legacy + 36 extended single-entry `{ SYMBOL: Float32 }` dicts
+            // `"params"` array: 21 legacy + 52 extended single-entry `{ SYMBOL: Float32 }` dicts
             let params_arr = CFArrayCreateMutable(
                 ptr::null(),
                 (21 + AU_EXTENDED_PARAMETER_COUNT) as isize,
@@ -3247,6 +3445,7 @@ mod macos_cf {
                 for desc in GATE_PARAMETERS
                     .iter()
                     .chain(TUNER_PARAMETERS.iter())
+                    .chain(DELAY_PARAMETERS.iter())
                     .chain(REVERB_PARAMETERS.iter())
                 {
                     let val: f32 = snap.params.get_extended_param(desc.id).unwrap_or(desc.default);
@@ -3376,8 +3575,8 @@ mod macos_cf {
             {
                 // Reset all parameters to canonical defaults before applying the saved array so
                 // legacy v1.2.x AU presets (containing only the 21 legacy DPF symbols) cleanly
-                // reset omitted Gate/Tuner/Reverb parameters to bypassed/inactive defaults while
-                // preserving auval's minimal-ClassInfo (no "data"/"params") behavior.
+                // reset omitted Gate/Tuner/Delay/Reverb parameters to bypassed/inactive defaults
+                // while preserving auval's minimal-ClassInfo (no "data"/"params") behavior.
                 out_snap.params = ParamSnapshot::new();
                 let n = CFArrayGetCount(params_ptr);
                 for idx in 0..n {
@@ -3421,6 +3620,7 @@ mod macos_cf {
                         for desc in GATE_PARAMETERS
                             .iter()
                             .chain(TUNER_PARAMETERS.iter())
+                            .chain(DELAY_PARAMETERS.iter())
                             .chain(REVERB_PARAMETERS.iter())
                         {
                             if desc.symbol == sym {

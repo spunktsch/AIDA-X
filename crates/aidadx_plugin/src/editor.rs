@@ -146,9 +146,10 @@ pub trait DirectEditorHost: Send + Sync + 'static {
     /// Signals the end of an interactive automation gesture on `index`.
     fn end_edit(&self, _index: ParameterIndex) {}
     /// Signals the start of an interactive automation gesture on extended parameter `id`
-    /// (`35..=39` Tuner, `56..=75` Reverb).
+    /// (`24..=34` Gate, `35..=39` Tuner, `40..=55` Delay, `56..=75` Reverb).
     fn begin_extended_edit(&self, _id: u32) {}
-    /// Updates extended parameter `id` (`35..=39` Tuner, `56..=75` Reverb) to `plain_value`.
+    /// Updates extended parameter `id` (`24..=34` Gate, `35..=39` Tuner, `40..=55` Delay,
+    /// `56..=75` Reverb) to `plain_value`.
     fn set_extended_parameter(&self, _id: u32, _plain_value: f32) {}
     /// Signals the end of an interactive automation gesture on extended parameter `id`.
     fn end_extended_edit(&self, _id: u32) {}
@@ -442,6 +443,7 @@ enum EditorBackend {
 
 struct DirectEditSink<'a> {
     host: &'a dyn DirectEditorHost,
+    telemetry: &'a PluginHostTelemetry,
     on_open_dialog: &'a mut dyn FnMut(FileSlotKind),
 }
 
@@ -487,8 +489,55 @@ impl ParamEditSink for DirectEditSink<'_> {
         self.host.select_cabinet(source);
     }
 
+    fn set_internal_bpm(&mut self, bpm: f64) {
+        self.telemetry.set_manual_bpm(bpm);
+    }
+
     fn open_file_dialog(&mut self, slot: FileSlotKind) {
         (self.on_open_dialog)(slot);
+    }
+}
+
+#[cfg(test)]
+mod direct_edit_sink_tests {
+    use super::*;
+
+    struct NoopDirectHost;
+
+    impl DirectEditorHost for NoopDirectHost {
+        fn sync_state(
+            &self,
+            _out_params: &mut ParamSnapshot,
+            _out_model: &mut String,
+            _out_cabinet: &mut String,
+        ) {
+        }
+        fn begin_edit(&self, _index: ParameterIndex) {}
+        fn set_parameter(&self, _index: ParameterIndex, _plain_value: f32) {}
+        fn end_edit(&self, _index: ParameterIndex) {}
+        fn select_model(&self, _source: &str) {}
+        fn select_cabinet(&self, _source: &str) {}
+    }
+
+    #[test]
+    fn direct_edit_sink_set_internal_bpm_updates_clamps_and_rejects_nan() {
+        let host = NoopDirectHost;
+        let telemetry = PluginHostTelemetry::default();
+        let mut on_dialog = |_slot: FileSlotKind| {};
+        let mut sink = DirectEditSink {
+            host: &host,
+            telemetry: &telemetry,
+            on_open_dialog: &mut on_dialog,
+        };
+
+        sink.set_internal_bpm(142.5);
+        assert_eq!(telemetry.manual_bpm(), 142.5);
+        sink.set_internal_bpm(f64::NAN);
+        assert_eq!(telemetry.manual_bpm(), 142.5);
+        sink.set_internal_bpm(999.0);
+        assert_eq!(telemetry.manual_bpm(), 300.0);
+        sink.set_internal_bpm(10.0);
+        assert_eq!(telemetry.manual_bpm(), 40.0);
     }
 }
 
@@ -753,6 +802,7 @@ impl EditorSession {
                 } => {
                     let setter = ParamSetter::new(context.as_ref());
                     let mut sink = NihPlugEditSink::new(&setter, params, loader)
+                        .with_telemetry(&self.telemetry)
                         .with_file_dialog(&mut trigger);
                     let _ = gpu.ui_backend.render_to_view(
                         &view,
@@ -765,6 +815,7 @@ impl EditorSession {
                 EditorBackend::Direct { host } => {
                     let mut sink = DirectEditSink {
                         host: host.as_ref(),
+                        telemetry: &self.telemetry,
                         on_open_dialog: &mut trigger,
                     };
                     let _ = gpu.ui_backend.render_to_view(
@@ -855,6 +906,9 @@ fn apply_telemetry_and_file_presets(
     }
     ui_model.cpu_load_norm =
         (telemetry.cpu_load_milli.load(Ordering::Relaxed) as f32 / 1000.0).clamp(0.0, 1.0);
+    let (effective_bpm, host_tempo_active) = telemetry.effective_bpm();
+    ui_model.delay_host_tempo_active = host_tempo_active;
+    ui_model.delay_effective_bpm = effective_bpm;
 
     if cur_model != last_model_state || ui_model.models.is_empty() {
         *last_model_state = cur_model.to_owned();

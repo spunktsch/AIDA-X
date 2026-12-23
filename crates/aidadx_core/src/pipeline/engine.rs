@@ -9,9 +9,9 @@
 //!        ├─► [Gate Key Detector (raw DI)] ──► (control gain g[n])
 //!        ├─► [Gate Lookahead + PRE/DUAL VCA] ─ [anti-aliasing LPF] ─ [pre-gain] ─ [EQ if PRE]
 //!        │     ─ [neural model] ─ [DC blocker] ─ [cabinet IR] ─ [EQ if POST]
-//!        │     ─ [Gate POST/DUAL VCA] ─ [master] ─► split (L, R) ─► [VintageReverb]
-//!        │                                                                      │
-//!        └──────────────────────────── dry copy (L, R) ─────────────────────────┴─► bypass ─► [TunerMuteRamp] ─► out
+//!        │     ─ [Gate POST/DUAL VCA] ─ [master] ─► split (L, R) ─► [StereoDelay] ─► [VintageReverb]
+//!        │                                                                                 │
+//!        └──────────────────────────── dry copy (L, R) ────────────────────────────────────┴─► bypass ─► [TunerMuteRamp] ─► out
 //! ```
 //!
 //! The neural model ([`DynamicModel`]) and the cabinet convolver ([`TwoStageConvolver`])
@@ -31,9 +31,10 @@ use crate::convolver::TwoStageConvolver;
 use crate::handoff::Handoff;
 use crate::model::DynamicModel;
 
+use super::delay::{StereoDelay, TransportContext};
 use super::gate::NoiseGate;
-pub use super::meter::MINIMUM_METER_DB;
 use super::meter::meter_frame_count;
+pub use super::meter::MINIMUM_METER_DB;
 use super::outputs::EngineOutputs;
 use super::params::{EqPosition, MidType, ParamSnapshot};
 use super::reverb::VintageReverb;
@@ -134,6 +135,8 @@ pub struct AidaEngine {
     gate_post_gains: Vec<f32>,
     /// Key-Input Noise Gate (`TICKET-027`).
     gate: NoiseGate,
+    /// 5-mode Stereo Delay post-master (`TICKET-029`).
+    delay: StereoDelay,
     /// Algorithmic stereo reverb post-master (`TICKET-030`).
     reverb: VintageReverb,
 
@@ -204,6 +207,7 @@ impl AidaEngine {
             reverb_r: Vec::new(),
             gate_post_gains: Vec::new(),
             gate: NoiseGate::new(48_000.0),
+            delay: StereoDelay::new(48_000.0),
             reverb: VintageReverb::new(48_000.0),
             tuner_tap,
             tuner_consumer,
@@ -288,6 +292,13 @@ impl AidaEngine {
         self.gate.is_idle()
     }
 
+    /// Updates host/internal transport tempo metadata for the Stereo Delay (`TICKET-029`).
+    /// Real-time safe (zero allocations).
+    #[inline]
+    pub fn set_transport(&mut self, transport: TransportContext) {
+        self.delay.set_transport(transport);
+    }
+
     /// `bufferSizeChanged()` + `sampleRateChanged()`: (re)allocate scratch buffers and
     /// recompute every coefficient. Not real-time safe.
     pub fn prepare(&mut self, sample_rate: f64, max_block_size: usize, params: &ParamSnapshot) {
@@ -337,8 +348,12 @@ impl AidaEngine {
             COMMON_Q,
             p.treble_db as f64,
         );
-        self.depth
-            .set_biquad(BiquadType::Peak, DEPTH_FREQ / sr, COMMON_Q, p.depth_db as f64);
+        self.depth.set_biquad(
+            BiquadType::Peak,
+            DEPTH_FREQ / sr,
+            COMMON_Q,
+            p.depth_db as f64,
+        );
         self.presence.set_biquad(
             BiquadType::HighShelf,
             PRESENCE_FREQ / sr,
@@ -388,6 +403,8 @@ impl AidaEngine {
 
         self.gate.prepare(sr, cap);
         self.gate.set_params(&p.gate);
+        self.delay.prepare(sr, cap);
+        self.delay.set_params(&p.delay);
         self.reverb.prepare(sr, cap);
         self.reverb.set_params(&p.reverb);
         self.tuner_processor.prepare(sr);
@@ -496,6 +513,7 @@ impl AidaEngine {
             );
         }
         self.gate.reset();
+        self.delay.reset();
         self.reverb.reset();
         self.tuner_consumer.discard_all();
         self.tuner_processor.reset();
@@ -604,6 +622,9 @@ impl AidaEngine {
         }
         if p.gate != old.gate {
             self.gate.set_params(&p.gate);
+        }
+        if p.delay != old.delay {
+            self.delay.set_params(&p.delay);
         }
         if p.reverb != old.reverb {
             self.reverb.set_params(&p.reverb);
@@ -801,11 +822,12 @@ impl AidaEngine {
             let params_moving = (self.param1.current_value() - self.param1.target_value()).abs()
                 > 1e-4
                 || (self.param2.current_value() - self.param2.target_value()).abs() > 1e-4;
-            self.dc_blocker_fc_smoother.set_target_value(if params_moving {
-                DC_BLOCKER_MOVING_FREQ
-            } else {
-                DC_BLOCKER_FREQ
-            });
+            self.dc_blocker_fc_smoother
+                .set_target_value(if params_moving {
+                    DC_BLOCKER_MOVING_FREQ
+                } else {
+                    DC_BLOCKER_FREQ
+                });
 
             let mut dc_fc = self.dc_blocker_fc_smoother.current_value() as f32;
             for _ in 0..n {
@@ -855,6 +877,8 @@ impl AidaEngine {
         if self.bypass_mode == BypassMode::Mute && (self.bypass_gain.peek() as f32) < 0.001 {
             self.bypass_gain.clear_to_target_value();
             self.gate.reset();
+            self.delay.reset();
+            self.delay.mark_audio_processed();
             self.reverb.reset();
             self.reverb.mark_audio_processed();
             out.fill(0.0);
@@ -862,6 +886,7 @@ impl AidaEngine {
                 self.tuner_mute.process_mono(out);
             }
             outputs.gate().reset();
+            outputs.set_delay_tail_level(0.0);
             outputs.set_reverb_tail_level(0.0);
             self.publish_meters(meter_in, meter_out, outputs);
             return;
@@ -869,15 +894,32 @@ impl AidaEngine {
 
         self.process_mono_chain(out, outputs);
 
-        // Post-master stereo reverb -> mono downmix (skipped when idle for bit-exact parity).
-        if !self.reverb.is_idle() {
+        // Post-master stereo FX (Delay -> Reverb) -> single mono downmix
+        // (skipped when both are idle for bit-exact legacy parity).
+        let delay_active = !self.delay.is_idle();
+        let reverb_active = !self.reverb.is_idle();
+        if delay_active || reverb_active {
             self.reverb_r[..n].copy_from_slice(out);
-            self.reverb.process_stereo(out, &mut self.reverb_r[..n]);
+            if delay_active {
+                self.delay.process_stereo(out, &mut self.reverb_r[..n]);
+                outputs.set_delay_tail_level(self.delay.tail_level());
+            } else {
+                self.delay.mark_audio_processed();
+                outputs.set_delay_tail_level(0.0);
+            }
+            if reverb_active {
+                self.reverb.process_stereo(out, &mut self.reverb_r[..n]);
+                outputs.set_reverb_tail_level(self.reverb.tail_level());
+            } else {
+                self.reverb.mark_audio_processed();
+                outputs.set_reverb_tail_level(0.0);
+            }
             for (l, &r) in out.iter_mut().zip(&self.reverb_r[..n]) {
                 *l = 0.5 * (*l + r);
             }
-            outputs.set_reverb_tail_level(self.reverb.tail_level());
         } else {
+            self.delay.mark_audio_processed();
+            outputs.set_delay_tail_level(0.0);
             self.reverb.mark_audio_processed();
             outputs.set_reverb_tail_level(0.0);
         }
@@ -922,8 +964,8 @@ impl AidaEngine {
             return;
         }
 
-        // Bit-exact v1.2.x bypass fast path when reverb is idle and tuner mute is settled at 1.0.
-        if self.reverb.is_idle() && self.tuner_mute.is_unity_settled() {
+        // Bit-exact v1.2.x bypass fast path when delay & reverb are idle and tuner mute is settled at 1.0.
+        if self.delay.is_idle() && self.reverb.is_idle() && self.tuner_mute.is_unity_settled() {
             self.process_block(left, outputs);
             right.copy_from_slice(left);
             return;
@@ -940,6 +982,8 @@ impl AidaEngine {
         if self.bypass_mode == BypassMode::Mute && (self.bypass_gain.peek() as f32) < 0.001 {
             self.bypass_gain.clear_to_target_value();
             self.gate.reset();
+            self.delay.reset();
+            self.delay.mark_audio_processed();
             self.reverb.reset();
             self.reverb.mark_audio_processed();
             left.fill(0.0);
@@ -948,6 +992,7 @@ impl AidaEngine {
                 self.tuner_mute.process_stereo(left, right);
             }
             outputs.gate().reset();
+            outputs.set_delay_tail_level(0.0);
             outputs.set_reverb_tail_level(0.0);
             self.publish_meters(meter_in, meter_out, outputs);
             return;
@@ -957,7 +1002,15 @@ impl AidaEngine {
         self.process_mono_chain(left, outputs);
         right.copy_from_slice(left);
 
-        // Post-master true stereo reverb.
+        // Post-master true stereo delay -> reverb.
+        if !self.delay.is_idle() {
+            self.delay.process_stereo(left, right);
+            outputs.set_delay_tail_level(self.delay.tail_level());
+        } else {
+            self.delay.mark_audio_processed();
+            outputs.set_delay_tail_level(0.0);
+        }
+
         if !self.reverb.is_idle() {
             self.reverb.process_stereo(left, right);
             outputs.set_reverb_tail_level(self.reverb.tail_level());
@@ -1534,7 +1587,10 @@ mod tests {
         for chunk in expected.chunks_mut(BLOCK) {
             reference.process(chunk, 0.0, 0.0).unwrap();
         }
-        assert_eq!(buf, expected, "engine must run the model exactly like applyModel");
+        assert_eq!(
+            buf, expected,
+            "engine must run the model exactly like applyModel"
+        );
         assert!(rms(&buf) > 0.01 && buf != input, "model changes the signal");
 
         let p = ParamSnapshot {
@@ -1627,7 +1683,10 @@ mod tests {
 
         let mut expected = vec![0.0f32; 256];
         default_model().process(&mut expected, 0.0, 0.0).unwrap();
-        assert_eq!(silence, expected, "reset + 2048-sample pre-roll like activate()");
+        assert_eq!(
+            silence, expected,
+            "reset + 2048-sample pre-roll like activate()"
+        );
     }
 
     #[test]
@@ -1768,7 +1827,12 @@ mod tests {
         let mut dc = Biquad::new();
         dc.set_biquad(BiquadType::HighPass, DC_BLOCKER_FREQ / SR, COMMON_Q, 0.0);
         let mut depth = Biquad::new();
-        depth.set_biquad(BiquadType::Peak, DEPTH_FREQ / SR, COMMON_Q, p.depth_db as f64);
+        depth.set_biquad(
+            BiquadType::Peak,
+            DEPTH_FREQ / SR,
+            COMMON_Q,
+            p.depth_db as f64,
+        );
         let mut bass = Biquad::new();
         bass.set_biquad(
             BiquadType::LowShelf,
@@ -1850,7 +1914,10 @@ mod tests {
         ramp.set_target(12.0);
         for (i, &got) in trace.iter().enumerate() {
             let exp = ramp.next() as f32;
-            assert!((got - exp).abs() < 1e-6, "in_level sample {i}: {got} vs {exp}");
+            assert!(
+                (got - exp).abs() < 1e-6,
+                "in_level sample {i}: {got} vs {exp}"
+            );
         }
         assert!(trace.windows(2).all(|w| w[1] >= w[0]));
 
@@ -2026,7 +2093,11 @@ mod tests {
         let mut fade = vec![0.8f32; SR as usize];
         e.process(&mut fade, &out);
         assert!(fade[0] > 0.7 && fade[0] < 0.8);
-        assert_eq!(*fade.last().unwrap(), 0.0, "early-out must zero-fill muted tail");
+        assert_eq!(
+            *fade.last().unwrap(),
+            0.0,
+            "early-out must zero-fill muted tail"
+        );
 
         // While muted in early-out, meter_in still tracks raw input peaks!
         out.request_meter_reset();
@@ -2171,9 +2242,7 @@ mod tests {
         );
         g_max.process(&mut vec![0.0_f32; 236_000]); // remaining 59.0 s -> 60.0 s total
         assert!(g_max.engine().mid_freq_smoother.is_settled());
-        assert!(
-            (g_max.engine().mid.params().cutoff_normalized - 1500.0 / sr_low).abs() < 1e-12
-        );
+        assert!((g_max.engine().mid.params().cutoff_normalized - 1500.0 / sr_low).abs() < 1e-12);
 
         // 2. Challenge 2 reproducer: stale `in_lpf` cutoff desync across `f32::EPSILON`.
         let p_aa = ParamSnapshot {

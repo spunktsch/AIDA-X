@@ -15,8 +15,8 @@ use std::time::Duration;
 use aidadx_core::pipeline::{ParameterIndex, PARAMETERS};
 use aidadx_plugin::editor::AidaPluginEditor;
 use aidadx_plugin::parameters::{
-    AidaParams, ParamIdScheme, GATE_PARAMETERS, PARAMETER_SYMBOLS, REVERB_PARAMETERS,
-    TOTAL_NIH_PLUG_PARAMETERS, TUNER_PARAMETERS,
+    AidaParams, ParamIdScheme, DELAY_PARAMETERS, GATE_PARAMETERS, PARAMETER_SYMBOLS,
+    REVERB_PARAMETERS, TOTAL_NIH_PLUG_PARAMETERS, TUNER_PARAMETERS,
 };
 use aidadx_plugin::plugin_info::CLAP_ID;
 use aidadx_plugin::{AidaXClap, AidaXVst3, PluginOutputs};
@@ -94,6 +94,7 @@ fn all_24_dpf_parameters_match_names_units_ranges_and_outputs() {
         let extended = GATE_PARAMETERS
             .iter()
             .chain(TUNER_PARAMETERS.iter())
+            .chain(DELAY_PARAMETERS.iter())
             .chain(REVERB_PARAMETERS.iter());
         for ((id, ptr_param, _group), desc) in map[PARAMETER_SYMBOLS.len()..].iter().zip(extended) {
             assert!(

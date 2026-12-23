@@ -6,8 +6,9 @@ use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use aidadx_core::pipeline::{
-    create_tuner_ring, AudioGraph, EngineOutputs, ParamSnapshot, ParameterIndex, TunerConsumer,
-    TunerProcessor, TunerTap, DEFAULT_TUNER_RING_CAPACITY, GATE_BYPASS_ID, GATE_LOOKAHEAD_ID,
+    create_tuner_ring, AudioGraph, EngineOutputs, ParamSnapshot, ParameterIndex, TransportContext,
+    TunerConsumer, TunerProcessor, TunerTap, DEFAULT_TUNER_RING_CAPACITY, DELAY_BYPASS_ID,
+    DELAY_PARAMETERS, DELAY_PARAM_COUNT, DELAY_TRAILS_ID, GATE_BYPASS_ID, GATE_LOOKAHEAD_ID,
     GATE_PARAMETERS, GATE_PARAM_COUNT, PARAMETERS, REVERB_BYPASS_ID, REVERB_PARAMETERS,
     REVERB_PARAM_COUNT, REVERB_TRAILS_ID, TUNER_ACCIDENTALS_ID, TUNER_ACTIVE_ID, TUNER_PARAMETERS,
     TUNER_PARAM_COUNT,
@@ -93,34 +94,46 @@ impl SpscSampleRing {
     }
 }
 
-/// Number of extended parameters (`11` Gate + `5` Tuner + `20` Reverb = `36`).
-pub const EXTENDED_PARAM_COUNT: usize = GATE_PARAM_COUNT + TUNER_PARAM_COUNT + REVERB_PARAM_COUNT;
+/// Number of extended parameters (`11` Gate + `5` Tuner + `16` Delay + `20` Reverb = `52`).
+pub const EXTENDED_PARAM_COUNT: usize =
+    GATE_PARAM_COUNT + TUNER_PARAM_COUNT + DELAY_PARAM_COUNT + REVERB_PARAM_COUNT;
 
-/// Canonical IDs of all 36 extended parameters (`24..=34`, `35..=39`, `56..=75`) in dense slot order.
+/// Canonical IDs of all 52 extended parameters (`24..=34`, `35..=39`, `40..=55`, `56..=75`) in
+/// dense slot order.
 pub const EXTENDED_PARAM_IDS: [u32; EXTENDED_PARAM_COUNT] = [
-    24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 56, 57, 58, 59, 60, 61, 62, 63,
-    64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75,
+    24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47,
+    48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71,
+    72, 73, 74, 75,
 ];
 
-/// Maps a canonical extended parameter ID (`24..=34`, `35..=39`, `56..=75`) to its dense slot
-/// (`0..36`).
+/// Maps a canonical extended parameter ID (`24..=34`, `35..=39`, `40..=55`, `56..=75`) to its
+/// dense slot (`0..52`).
 #[inline]
 pub const fn extended_id_to_slot(id: u32) -> Option<usize> {
     if id >= GATE_BYPASS_ID && id <= GATE_LOOKAHEAD_ID {
         Some((id - GATE_BYPASS_ID) as usize)
     } else if id >= TUNER_ACTIVE_ID && id <= TUNER_ACCIDENTALS_ID {
         Some(GATE_PARAM_COUNT + (id - TUNER_ACTIVE_ID) as usize)
+    } else if id >= DELAY_BYPASS_ID && id <= DELAY_TRAILS_ID {
+        Some(GATE_PARAM_COUNT + TUNER_PARAM_COUNT + (id - DELAY_BYPASS_ID) as usize)
     } else if id >= REVERB_BYPASS_ID && id <= REVERB_TRAILS_ID {
-        Some(GATE_PARAM_COUNT + TUNER_PARAM_COUNT + (id - REVERB_BYPASS_ID) as usize)
+        Some(
+            GATE_PARAM_COUNT
+                + TUNER_PARAM_COUNT
+                + DELAY_PARAM_COUNT
+                + (id - REVERB_BYPASS_ID) as usize,
+        )
     } else {
         None
     }
 }
 
-/// Wait-free UI -> audio thread bridge for all 21 legacy + 36 extended input parameters.
+/// Wait-free UI -> audio thread bridge for all 21 legacy + 52 extended input parameters plus
+/// standalone internal BPM (`40.0..=300.0`, default `120.0`).
 pub struct AtomicParamBridge {
     values: [AtomicU32; 21],
     extended_values: [AtomicU32; EXTENDED_PARAM_COUNT],
+    internal_bpm_bits: AtomicU64,
     generation: AtomicU64,
 }
 
@@ -143,8 +156,11 @@ impl AtomicParamBridge {
                 GATE_PARAMETERS[slot].default
             } else if slot < GATE_PARAM_COUNT + TUNER_PARAM_COUNT {
                 TUNER_PARAMETERS[slot - GATE_PARAM_COUNT].default
+            } else if slot < GATE_PARAM_COUNT + TUNER_PARAM_COUNT + DELAY_PARAM_COUNT {
+                DELAY_PARAMETERS[slot - GATE_PARAM_COUNT - TUNER_PARAM_COUNT].default
             } else {
-                REVERB_PARAMETERS[slot - GATE_PARAM_COUNT - TUNER_PARAM_COUNT].default
+                REVERB_PARAMETERS[slot - GATE_PARAM_COUNT - TUNER_PARAM_COUNT - DELAY_PARAM_COUNT]
+                    .default
             };
             let v = snapshot.get_extended_param(id).unwrap_or(default);
             AtomicU32::new(v.to_bits())
@@ -152,8 +168,31 @@ impl AtomicParamBridge {
         Self {
             values,
             extended_values,
+            internal_bpm_bits: AtomicU64::new(120.0_f64.to_bits()),
             generation: AtomicU64::new(1),
         }
+    }
+
+    /// Returns the standalone internal BPM clamped to `40.0..=300.0` (`120.0` default).
+    #[inline]
+    pub fn internal_bpm(&self) -> f64 {
+        let bpm = f64::from_bits(self.internal_bpm_bits.load(Ordering::Relaxed));
+        if bpm.is_finite() && bpm > 0.0 {
+            bpm.clamp(40.0, 300.0)
+        } else {
+            120.0
+        }
+    }
+
+    /// Publishes a new standalone internal BPM clamped to `40.0..=300.0`; rejects non-finite
+    /// values without mutating the stored BPM.
+    #[inline]
+    pub fn set_internal_bpm(&self, bpm: f64) {
+        if !bpm.is_finite() {
+            return;
+        }
+        self.internal_bpm_bits
+            .store(bpm.clamp(40.0, 300.0).to_bits(), Ordering::Relaxed);
     }
 
     /// Publishes a single plain legacy parameter value from the UI thread without locking.
@@ -165,8 +204,8 @@ impl AtomicParamBridge {
         }
     }
 
-    /// Publishes a single extended parameter value (`24..=34`, `35..=39`, `56..=75`) from the UI
-    /// thread without locking. Rejects non-finite values and unknown/gap IDs.
+    /// Publishes a single extended parameter value (`24..=34`, `35..=39`, `40..=55`, `56..=75`)
+    /// from the UI thread without locking. Rejects non-finite values and unknown/gap IDs.
     pub fn store_extended_parameter(&self, id: u32, plain: f32) -> bool {
         if !plain.is_finite() {
             return false;
@@ -1067,6 +1106,10 @@ fn build_cpal_output_stream(
             if param_bridge.poll_into(&mut last_param_gen, &mut param_cache) {
                 graph.set_params(&param_cache);
             }
+            graph.set_transport(TransportContext {
+                tempo_bpm: Some(param_bridge.internal_bpm()),
+                is_playing: false,
+            });
 
             let armed = input_gate.load(Ordering::Relaxed);
             let max_ring_latency = (max_subblock * 4).max(512);
@@ -1242,6 +1285,10 @@ impl MockAudioBackend {
             if bridge.poll_into(&mut self.last_gen, &mut snap) {
                 graph.set_params(&snap);
             }
+            graph.set_transport(TransportContext {
+                tempo_bpm: Some(bridge.internal_bpm()),
+                is_playing: false,
+            });
         }
         let armed = self
             .active_request
@@ -1262,6 +1309,10 @@ impl MockAudioBackend {
             if bridge.poll_into(&mut self.last_gen, &mut snap) {
                 graph.set_params(&snap);
             }
+            graph.set_transport(TransportContext {
+                tempo_bpm: Some(bridge.internal_bpm()),
+                is_playing: false,
+            });
         }
         let armed = self
             .active_request

@@ -30,13 +30,13 @@ pub mod ui_bridge;
 
 use std::marker::PhantomData;
 use std::num::NonZeroU32;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use aidadx_core::pipeline::{
-    create_tuner_ring, TunerConsumer, TunerProcessor, TunerTap, TunerTelemetrySnapshot,
-    DEFAULT_TUNER_RING_CAPACITY,
+    create_tuner_ring, TransportContext, TunerConsumer, TunerProcessor, TunerTap,
+    TunerTelemetrySnapshot, DEFAULT_TUNER_RING_CAPACITY,
 };
 use nih_plug::prelude::*;
 
@@ -118,6 +118,58 @@ pub struct PluginHostTelemetry {
     pub block_size: AtomicU32,
     /// Smoothed DSP CPU load in permille (`0..=1000` corresponding to `0.0..=1.0`).
     pub cpu_load_milli: AtomicU32,
+    /// Live host BPM encoded as `f64::to_bits()` (`0.0_f64.to_bits()` sentinel = no host tempo).
+    pub host_tempo_bpm_bits: AtomicU64,
+    /// User/Tap-Tempo manual fallback BPM encoded as `f64::to_bits()` (default `120.0`).
+    pub manual_bpm_bits: AtomicU64,
+}
+
+impl PluginHostTelemetry {
+    /// Returns the active host tempo in BPM when supplied and finite `> 0.0`.
+    #[inline]
+    pub fn host_tempo_bpm(&self) -> Option<f64> {
+        let bpm = f64::from_bits(self.host_tempo_bpm_bits.load(Ordering::Relaxed));
+        (bpm.is_finite() && bpm > 0.0).then_some(bpm)
+    }
+
+    /// Publishes the live host tempo (or `None` to store the `0.0` sentinel).
+    #[inline]
+    pub fn set_host_tempo_bpm(&self, bpm: Option<f64>) {
+        let sanitized = bpm.filter(|b| b.is_finite() && *b > 0.0).unwrap_or(0.0);
+        self.host_tempo_bpm_bits
+            .store(sanitized.to_bits(), Ordering::Relaxed);
+    }
+
+    /// Returns the manual/Tap-Tempo fallback BPM clamped to `40.0..=300.0` (`120.0` default).
+    #[inline]
+    pub fn manual_bpm(&self) -> f64 {
+        let bpm = f64::from_bits(self.manual_bpm_bits.load(Ordering::Relaxed));
+        if bpm.is_finite() && bpm > 0.0 {
+            bpm.clamp(40.0, 300.0)
+        } else {
+            120.0
+        }
+    }
+
+    /// Stores a new manual/Tap-Tempo BPM clamped to `40.0..=300.0`; ignores non-finite values.
+    #[inline]
+    pub fn set_manual_bpm(&self, bpm: f64) {
+        if !bpm.is_finite() {
+            return;
+        }
+        self.manual_bpm_bits
+            .store(bpm.clamp(40.0, 300.0).to_bits(), Ordering::Relaxed);
+    }
+
+    /// Returns `(effective_bpm, host_tempo_active)`.
+    #[inline]
+    pub fn effective_bpm(&self) -> (f64, bool) {
+        if let Some(host) = self.host_tempo_bpm() {
+            (host, true)
+        } else {
+            (self.manual_bpm(), false)
+        }
+    }
 }
 
 impl Default for PluginHostTelemetry {
@@ -126,6 +178,8 @@ impl Default for PluginHostTelemetry {
             sample_rate_hz: AtomicU32::new(48_000),
             block_size: AtomicU32::new(64),
             cpu_load_milli: AtomicU32::new(0),
+            host_tempo_bpm_bits: AtomicU64::new(0.0_f64.to_bits()),
+            manual_bpm_bits: AtomicU64::new(120.0_f64.to_bits()),
         }
     }
 }
@@ -369,6 +423,14 @@ impl<F: HostFormat> Plugin for AidaX<F> {
         let t0 = Instant::now();
         let snapshot = self.params.snapshot();
         self.engine.set_params(&snapshot);
+        let transport = context.transport();
+        let host_bpm = transport.tempo.filter(|b| b.is_finite() && *b > 0.0);
+        self.telemetry.set_host_tempo_bpm(host_bpm);
+        let effective_bpm = host_bpm.unwrap_or_else(|| self.telemetry.manual_bpm());
+        self.engine.set_transport(TransportContext {
+            tempo_bpm: Some(effective_bpm),
+            is_playing: transport.playing,
+        });
         let latency = self.engine.latency_samples() as u32;
         if latency != self.last_reported_latency {
             context.set_latency_samples(latency);
@@ -648,5 +710,35 @@ mod tests {
         assert!(plugin.initialize(&layout, &cfg, &mut init_ctx));
         assert_eq!(*init_ctx.latencies.borrow(), vec![0]);
         assert_eq!(plugin.last_reported_latency, 0);
+    }
+
+    #[test]
+    fn telemetry_bpm_getters_setters_and_clamping() {
+        let telemetry = PluginHostTelemetry::default();
+        assert_eq!(telemetry.host_tempo_bpm(), None);
+        assert!((telemetry.manual_bpm() - 120.0).abs() < 1e-9);
+        assert_eq!(telemetry.effective_bpm(), (120.0, false));
+
+        telemetry.set_manual_bpm(155.5);
+        assert!((telemetry.manual_bpm() - 155.5).abs() < 1e-9);
+        assert_eq!(telemetry.effective_bpm(), (155.5, false));
+
+        telemetry.set_manual_bpm(f64::NAN);
+        assert!((telemetry.manual_bpm() - 155.5).abs() < 1e-9);
+        telemetry.set_manual_bpm(10.0);
+        assert!((telemetry.manual_bpm() - 40.0).abs() < 1e-9);
+        telemetry.set_manual_bpm(999.0);
+        assert!((telemetry.manual_bpm() - 300.0).abs() < 1e-9);
+
+        telemetry.set_host_tempo_bpm(Some(128.0));
+        assert_eq!(telemetry.host_tempo_bpm(), Some(128.0));
+        assert_eq!(telemetry.effective_bpm(), (128.0, true));
+
+        // Invalid host tempos store sentinel 0.0 and fall back to manual BPM.
+        telemetry.set_host_tempo_bpm(Some(f64::INFINITY));
+        assert_eq!(telemetry.host_tempo_bpm(), None);
+        assert_eq!(telemetry.effective_bpm(), (300.0, false));
+        telemetry.set_host_tempo_bpm(Some(-120.0));
+        assert_eq!(telemetry.host_tempo_bpm(), None);
     }
 }
