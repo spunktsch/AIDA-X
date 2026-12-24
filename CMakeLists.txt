@@ -1,5 +1,21 @@
 cmake_minimum_required(VERSION 3.15)
-project(AIDA-X VERSION 1.1.0)
+
+# The version lives in src/DistrhoPluginCommon.hpp, read it from there
+set(AIDAX_VERSION_HEADER "${CMAKE_CURRENT_LIST_DIR}/src/DistrhoPluginCommon.hpp")
+file(STRINGS "${AIDAX_VERSION_HEADER}" AIDAX_VERSION_LINES REGEX "^#define AIDAX_VERSION_(MAJOR|MINOR|MICRO) [0-9]+$")
+foreach(part MAJOR MINOR MICRO)
+  foreach(line ${AIDAX_VERSION_LINES})
+    if(line MATCHES "^#define AIDAX_VERSION_${part} ([0-9]+)$")
+      set(AIDAX_VERSION_${part} ${CMAKE_MATCH_1})
+    endif()
+  endforeach()
+  if(NOT DEFINED AIDAX_VERSION_${part})
+    message(FATAL_ERROR "AIDAX_VERSION_${part} not found in ${AIDAX_VERSION_HEADER}")
+  endif()
+endforeach()
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${AIDAX_VERSION_HEADER}")
+
+project(AIDA-X VERSION ${AIDAX_VERSION_MAJOR}.${AIDAX_VERSION_MINOR}.${AIDAX_VERSION_MICRO})
 
 set(CMAKE_POLICY_DEFAULT_CMP0063 NEW)
 set(CMAKE_POLICY_DEFAULT_CMP0069 NEW)
@@ -116,9 +132,10 @@ endif()
 target_link_libraries(AIDA-X PUBLIC RTNeural ${CMAKE_THREAD_LIBS_INIT} ${CMAKE_OPTIONAL_LIBATOMIC})
 target_link_libraries(AIDA-X-Standalone PUBLIC RTNeural ${CMAKE_THREAD_LIBS_INIT} ${CMAKE_OPTIONAL_LIBATOMIC})
 
-# convert data into code
+# Both AIDA-X and AIDA-X-Standalone compile the generated sources. With the Makefile generator each
+# target would otherwise run res2c.py on its own, racing on Files.hpp/Graphics.hpp under parallel builds.
+# A single custom target generates them once, before either plugin's DSP/UI libraries are compiled.
 add_custom_command(
-  PRE_BUILD
   COMMAND ${CMAKE_SOURCE_DIR}/modules/dpf/utils/res2c.py Files ${CMAKE_SOURCE_DIR}/files ${CMAKE_BINARY_DIR}
   MAIN_DEPENDENCY ${CMAKE_SOURCE_DIR}/files
   OUTPUT Files.cpp Files.hpp
@@ -126,16 +143,12 @@ add_custom_command(
 )
 
 add_custom_command(
-  PRE_BUILD
   COMMAND ${CMAKE_SOURCE_DIR}/modules/dpf/utils/res2c.py Graphics ${CMAKE_SOURCE_DIR}/graphics/png ${CMAKE_BINARY_DIR}
   MAIN_DEPENDENCY ${CMAKE_SOURCE_DIR}/graphics
   OUTPUT Graphics.cpp Graphics.hpp
   WORKING_DIRECTORY ${CMAKE_BINARY_DIR}
 )
 
-# Both AIDA-X and AIDA-X-Standalone compile the generated sources. With the Makefile generator each
-# target would otherwise run res2c.py on its own, racing on Files.hpp/Graphics.hpp under parallel builds.
-# A single custom target generates them once, before either plugin's DSP/UI libraries are compiled.
 add_custom_target(AIDA-X-resources
   DEPENDS
     ${CMAKE_CURRENT_BINARY_DIR}/Files.cpp

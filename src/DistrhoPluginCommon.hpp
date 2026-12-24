@@ -9,8 +9,18 @@
 
 #include "DistrhoDetails.hpp"
 
-static constexpr const char* const kVersionString = "v1.1.0";
-static constexpr const uint32_t kVersionNumber = d_version(1, 1, 0);
+// Single source of the version: CMakeLists.txt reads these three lines, the DPF Makefile builds use the header
+#define AIDAX_VERSION_MAJOR 1
+#define AIDAX_VERSION_MINOR 2
+#define AIDAX_VERSION_MICRO 0
+
+#define AIDAX_STRINGIFY_(x) #x
+#define AIDAX_STRINGIFY(x) AIDAX_STRINGIFY_(x)
+
+static constexpr const char* const kVersionString = "v" AIDAX_STRINGIFY(AIDAX_VERSION_MAJOR)
+                                                    "." AIDAX_STRINGIFY(AIDAX_VERSION_MINOR)
+                                                    "." AIDAX_STRINGIFY(AIDAX_VERSION_MICRO);
+static constexpr const uint32_t kVersionNumber = d_version(AIDAX_VERSION_MAJOR, AIDAX_VERSION_MINOR, AIDAX_VERSION_MICRO);
 
 #define DISTRHO_PLUGIN_BRAND   "AIDA DSP"
 #define DISTRHO_PLUGIN_NAME    "AIDA-X"
@@ -92,6 +102,17 @@ enum Parameters {
     kParameterModelInputSize,
     kParameterMeterIn,
     kParameterMeterOut,
+    kParameterIR1Dist,
+    kParameterIR1Pos,
+    kParameterIR1Angle,
+    kParameterIR2Dist,
+    kParameterIR2Pos,
+    kParameterIR2Angle,
+    kParameterIRMicBlend,
+    kParameterIRMic1Type,
+    kParameterIRMic2Type,
+    kParameterIR1Axes,
+    kParameterIR2Axes,
     kParameterCount
 };
 
@@ -136,6 +157,14 @@ static ParameterEnumerationValue kModelInSize[4] = {
     { 3.f, "WITH 2 PARAMS" }
 };
 
+static ParameterEnumerationValue kIRMicTypes[] = {
+    { 0.f, "None" },
+    { 1.f, "SM57" },
+    { 2.f, "R121" },
+    { 3.f, "AKG414" },
+    { 4.f, "Other" },
+};
+
 static const Parameter kParameters[] = {
     { kParameterIsAutomatable, "ANTIALIASING", "ANTIALIASING", "%", 66.216f, 0.f, 100.f, },
     { kParameterIsAutomatable, "INPUT", "PREGAIN", "dB", 0.f, -12.f, 12.f, },
@@ -161,6 +190,17 @@ static const Parameter kParameters[] = {
     { kParameterIsOutput, "Model Input Size", "ModelInSize", "", 0.f, 0.f, 3.f, ARRAY_SIZE(kModelInSize), kModelInSize },
     { kParameterIsOutput, "Meter In", "MeterIn", "dB", 0.f, 0.f, 2.f, },
     { kParameterIsOutput, "Meter Out", "MeterOut", "dB", 0.f, 0.f, 2.f, },
+    { kParameterIsAutomatable, "IR Mic 1 Distance", "IR1Dist", "", 0.5f, 0.f, 1.f, },
+    { kParameterIsAutomatable, "IR Mic 1 Position", "IR1Pos", "", 0.5f, 0.f, 1.f, },
+    { kParameterIsAutomatable, "IR Mic 1 Angle", "IR1Angle", "", 0.5f, 0.f, 1.f, },
+    { kParameterIsAutomatable, "IR Mic 2 Distance", "IR2Dist", "", 0.5f, 0.f, 1.f, },
+    { kParameterIsAutomatable, "IR Mic 2 Position", "IR2Pos", "", 0.5f, 0.f, 1.f, },
+    { kParameterIsAutomatable, "IR Mic 2 Angle", "IR2Angle", "", 0.5f, 0.f, 1.f, },
+    { kParameterIsAutomatable, "IR Mic Blend", "IRBlend", "", 0.f, 0.f, 1.f, },
+    { kParameterIsOutput, "IR Mic 1 Type", "IRMic1Type", "", 0.f, 0.f, 4.f, ARRAY_SIZE(kIRMicTypes), kIRMicTypes },
+    { kParameterIsOutput, "IR Mic 2 Type", "IRMic2Type", "", 0.f, 0.f, 4.f, ARRAY_SIZE(kIRMicTypes), kIRMicTypes },
+    { kParameterIsOutput|kParameterIsInteger, "IR Mic 1 Axes", "IR1Axes", "", 0.f, 0.f, 7.f, },
+    { kParameterIsOutput|kParameterIsInteger, "IR Mic 2 Axes", "IR2Axes", "", 0.f, 0.f, 7.f, },
 };
 
 static constexpr const uint kNumParameters = ARRAY_SIZE(kParameters);
