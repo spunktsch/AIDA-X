@@ -36,7 +36,7 @@ fn main() {
     // shim.cpp holds the C ABI; parts/*.cpp instantiate the heavy per-model
     // templates (9 models each) so they compile in parallel.
     let mut sources = vec![cpp_dir.join("shim.cpp")];
-    sources.extend((0..6).map(|i| cpp_dir.join(format!("parts/part{i}.cpp"))));
+    sources.extend((0..11).map(|i| cpp_dir.join(format!("parts/part{i}.cpp"))));
 
     rerun(&cpp_dir);
     rerun(&variant_header);
@@ -59,6 +59,7 @@ fn main() {
         // Eigen is unusably slow unoptimised; the audio path must stay real-time
         // even in debug builds of the Rust code.
         .opt_level(2)
+        .debug(false)
         .warnings(false);
 
     if target.contains("msvc") {

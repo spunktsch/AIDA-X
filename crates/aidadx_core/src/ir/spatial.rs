@@ -24,6 +24,13 @@ use crate::ir::decode::decode_ir_bytes;
 /// Soft memory cap for loaded grid cells (`64 MiB` of mono `f32` samples).
 pub const MAX_SPATIAL_GRID_BYTES: usize = 64 * 1024 * 1024;
 
+/// Axis mask bit for varying distance coordinates (`upstream getAxisMask()` bit 0).
+pub const SPATIAL_AXIS_DISTANCE: u8 = 1 << 0;
+/// Axis mask bit for varying lateral position coordinates (`upstream getAxisMask()` bit 1).
+pub const SPATIAL_AXIS_POSITION: u8 = 1 << 1;
+/// Axis mask bit for varying microphone angle coordinates (`upstream getAxisMask()` bit 2).
+pub const SPATIAL_AXIS_ANGLE: u8 = 1 << 2;
+
 /// Upstream `kIRMicTypes` enumeration values (`0..=4`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 #[repr(u8)]
@@ -121,6 +128,23 @@ impl SpatialIrGrid {
 
     pub fn cell_count(&self) -> usize {
         self.cells.len()
+    }
+
+    /// Bitmask of axes that have more than one value in the loaded set:
+    /// bit 0 distance (`SPATIAL_AXIS_DISTANCE`), bit 1 position (`SPATIAL_AXIS_POSITION`),
+    /// bit 2 angle (`SPATIAL_AXIS_ANGLE`).
+    pub fn axis_mask(&self) -> u8 {
+        let mut mask = 0u8;
+        if self.distances.len() > 1 {
+            mask |= SPATIAL_AXIS_DISTANCE;
+        }
+        if self.positions.len() > 1 {
+            mask |= SPATIAL_AXIS_POSITION;
+        }
+        if self.angles.len() > 1 {
+            mask |= SPATIAL_AXIS_ANGLE;
+        }
+        mask
     }
 
     pub fn clear(&mut self) {
@@ -556,5 +580,55 @@ mod tests {
 
         // Single file for R121 -> fallback None
         assert!(SpatialIrGrid::load_for_mic(&anchor, "R121").is_none());
+    }
+
+    #[test]
+    fn axis_mask_reports_varying_axes_and_clears() {
+        let mut grid = SpatialIrGrid::new();
+        assert_eq!(grid.axis_mask(), 0);
+
+        // Position only (bit 1)
+        let pos_grid = SpatialIrGrid::from_cells(
+            48_000,
+            "SM57",
+            [((0, 0, 900), vec![1.0]), ((10, 0, 900), vec![0.5])],
+        );
+        assert_eq!(pos_grid.axis_mask(), SPATIAL_AXIS_POSITION);
+
+        // Distance only (bit 0)
+        let dist_grid = SpatialIrGrid::from_cells(
+            48_000,
+            "SM57",
+            [((0, 0, 900), vec![1.0]), ((0, 4, 900), vec![0.5])],
+        );
+        assert_eq!(dist_grid.axis_mask(), SPATIAL_AXIS_DISTANCE);
+
+        // Angle only (bit 2)
+        let ang_grid = SpatialIrGrid::from_cells(
+            48_000,
+            "SM57",
+            [((0, 0, 450), vec![1.0]), ((0, 0, 900), vec![0.5])],
+        );
+        assert_eq!(ang_grid.axis_mask(), SPATIAL_AXIS_ANGLE);
+
+        // All three axes (bits 0 | 1 | 2 == 7)
+        grid = SpatialIrGrid::from_cells(
+            48_000,
+            "SM57",
+            [
+                ((0, 0, 450), vec![1.0]),
+                ((10, 0, 450), vec![0.8]),
+                ((0, 4, 450), vec![0.6]),
+                ((0, 0, 900), vec![0.4]),
+            ],
+        );
+        assert_eq!(
+            grid.axis_mask(),
+            SPATIAL_AXIS_DISTANCE | SPATIAL_AXIS_POSITION | SPATIAL_AXIS_ANGLE
+        );
+        assert_eq!(grid.axis_mask(), 7);
+
+        grid.clear();
+        assert_eq!(grid.axis_mask(), 0);
     }
 }

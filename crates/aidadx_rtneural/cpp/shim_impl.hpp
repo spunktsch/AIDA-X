@@ -27,7 +27,9 @@ namespace aidadx
 template <typename M>
 void load_model(M& model, const nlohmann::json& model_json)
 {
-    model.parseJson(model_json, false);
+    if constexpr (! is_wavenet_model_v<M>)
+        model.parseJson(model_json, false);
+    prepare_model_samplerate(model, 48000.0, 48000.0);
     model.reset();
 }
 
