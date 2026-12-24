@@ -51,6 +51,7 @@ targets:
         embed: false
       - sdk: AudioToolbox.framework
       - sdk: AVFoundation.framework
+      - sdk: AVKit.framework
       - sdk: CoreAudioKit.framework
       - sdk: CoreGraphics.framework
       - sdk: CoreText.framework
@@ -81,6 +82,7 @@ targets:
         embed: false
       - sdk: AudioToolbox.framework
       - sdk: AVFoundation.framework
+      - sdk: AVKit.framework
       - sdk: CoreAudioKit.framework
       - sdk: CoreGraphics.framework
       - sdk: CoreText.framework

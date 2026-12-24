@@ -83,18 +83,24 @@ public struct AidaAmpHeadView: View {
             )
         }
         .sheet(isPresented: $viewModel.showRigsSheet) {
-            rigsSheet()
-                .presentationDetents([.medium, .large])
-                .preferredColorScheme(.dark)
+            AidaRigsSheetView(viewModel: viewModel) {
+                viewModel.showRigsSheet = false
+            }
+            .presentationDetents([.medium, .large])
+            .preferredColorScheme(.dark)
         }
         .fullScreenCover(isPresented: $viewModel.showTunerOverlay) {
-            tunerOverlayCover()
-                .preferredColorScheme(.dark)
+            AidaTunerOverlayView(viewModel: viewModel) {
+                viewModel.showTunerOverlay = false
+            }
+            .preferredColorScheme(.dark)
         }
         .sheet(isPresented: $viewModel.showFineTuneSheet) {
-            fineTuneAndIOSheet()
-                .presentationDetents([.medium, .large])
-                .preferredColorScheme(.dark)
+            AidaFineTuneIOSheetView(viewModel: viewModel, standaloneAudio: standaloneAudio) {
+                viewModel.showFineTuneSheet = false
+            }
+            .presentationDetents([.medium, .large])
+            .preferredColorScheme(.dark)
         }
     }
 
@@ -468,185 +474,6 @@ public struct AidaAmpHeadView: View {
         .background(AidaTheme.footerCharcoal.opacity(0.72))
         .overlay(alignment: .top) {
             Rectangle().fill(AidaTheme.barBorder).frame(height: 1)
-        }
-    }
-
-    // MARK: - Modal Sheets (`Rigs`, `Tuner`, `FINE-TUNE & I/O`)
-
-    private func rigsSheet() -> some View {
-        NavigationStack {
-            List {
-                Section("Neural Amp Model (.aidax / .json)") {
-                    ForEach(Array(viewModel.modelPresets.enumerated()), id: \.element.id) { idx, item in
-                        Button {
-                            viewModel.selectModelPreset(at: idx)
-                            AidaHaptics.lightTap()
-                            viewModel.showRigsSheet = false
-                        } label: {
-                            HStack {
-                                Text(item.displayName)
-                                    .font(AidaTheme.monoReadoutFont(12))
-                                    .foregroundStyle(AidaTheme.silkscreenIvory)
-                                Spacer()
-                                if idx == viewModel.selectedModelIndex {
-                                    Image(systemName: "checkmark")
-                                        .foregroundStyle(AidaTheme.acidLimeFocus)
-                                }
-                            }
-                            .frame(minHeight: 44)
-                        }
-                    }
-                    Button {
-                        viewModel.showRigsSheet = false
-                        viewModel.activeDocumentPicker = .neuralModel
-                    } label: {
-                        Label("Import Amp Model (.aidax / .json)", systemImage: "plus.circle")
-                            .foregroundStyle(AidaTheme.acidLime)
-                            .frame(minHeight: 44)
-                    }
-                }
-
-                Section("Cabinet IR (.wav / .flac)") {
-                    ForEach(Array(viewModel.cabinetPresets.enumerated()), id: \.element.id) { idx, item in
-                        Button {
-                            viewModel.selectCabinetPreset(at: idx)
-                            AidaHaptics.lightTap()
-                        } label: {
-                            HStack {
-                                Text(item.displayName)
-                                    .font(AidaTheme.monoReadoutFont(12))
-                                    .foregroundStyle(AidaTheme.silkscreenIvory)
-                                Spacer()
-                                if idx == viewModel.selectedCabinetIndex {
-                                    Image(systemName: "checkmark")
-                                        .foregroundStyle(AidaTheme.acidLimeFocus)
-                                }
-                            }
-                            .frame(minHeight: 44)
-                        }
-                    }
-                    Button {
-                        viewModel.showRigsSheet = false
-                        viewModel.activeDocumentPicker = .cabinetIR
-                    } label: {
-                        Label("Import Cabinet IR (.wav / .flac)", systemImage: "plus.circle")
-                            .foregroundStyle(AidaTheme.acidLime)
-                            .frame(minHeight: 44)
-                    }
-                }
-            }
-            .scrollContentBackground(.hidden)
-            .background(AidaTheme.stageObsidian)
-            .navigationTitle("Rigs & Presets")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button("Done") {
-                        viewModel.showRigsSheet = false
-                    }
-                    .foregroundStyle(AidaTheme.acidLime)
-                }
-            }
-        }
-    }
-
-    private func tunerOverlayCover() -> some View {
-        let tel = viewModel.telemetrySnapshot
-        let noteText = tel.tuner_locked && tel.tuner_midi_note >= 0
-            ? Self.midiNoteLabel(Int(tel.tuner_midi_note))
-            : "--"
-        let inTune = tel.tuner_locked && abs(tel.tuner_cents) <= 2.0
-        let tint: Color = !tel.tuner_locked
-            ? AidaTheme.silkscreenMuted
-            : (inTune ? AidaTheme.acidLimeFocus : (abs(tel.tuner_cents) <= 15 ? AidaTheme.warnAmber : AidaTheme.muteRed))
-
-        return VStack(spacing: 24) {
-            HStack {
-                Text("TUNER")
-                    .font(AidaTheme.displayFont(18))
-                    .tracking(1.6)
-                    .foregroundStyle(AidaTheme.silkscreenIvory)
-                Spacer()
-                Button("Done") {
-                    viewModel.setPlainValue(address: AidaExtParamAddr.tunerActive, plain: 0.0)
-                    viewModel.showTunerOverlay = false
-                }
-                .font(AidaTheme.silkscreenFont(13, weight: .bold))
-                .foregroundStyle(AidaTheme.acidLime)
-                .frame(minWidth: 64, minHeight: 44)
-                .background(AidaTheme.pillActiveOlive, in: RoundedRectangle(cornerRadius: 10))
-                .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(AidaTheme.acidLimeFocus, lineWidth: 1))
-            }
-
-            Spacer()
-
-            Text(noteText)
-                .font(.system(size: 76, weight: .black))
-                .foregroundStyle(tint)
-            Text(tel.tuner_locked ? String(format: "%+.1f ct · %.1f Hz", tel.tuner_cents, tel.tuner_freq_hz) : "Play a single note…")
-                .font(AidaTheme.monoReadoutFont(16, weight: .semibold))
-                .foregroundStyle(tint)
-
-            Spacer()
-
-            Button {
-                viewModel.toggleSwitch(address: AidaExtParamAddr.tunerMute)
-                AidaHaptics.mediumImpact()
-            } label: {
-                Text(viewModel.isTunerMuted ? "OUTPUT MUTED" : "MUTE OUTPUT")
-                    .font(AidaTheme.silkscreenFont(13, weight: .bold))
-                    .tracking(1.2)
-                    .foregroundStyle(viewModel.isTunerMuted ? AidaTheme.muteRed : AidaTheme.silkscreenIvory)
-                    .frame(maxWidth: .infinity, minHeight: 48)
-                    .background(viewModel.isTunerMuted ? AidaTheme.muteFill : AidaTheme.pillSurface, in: RoundedRectangle(cornerRadius: 12))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 12)
-                            .strokeBorder(viewModel.isTunerMuted ? AidaTheme.muteRed : AidaTheme.pillBorder, lineWidth: 1.2)
-                    )
-            }
-            .buttonStyle(.plain)
-        }
-        .padding(20)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(AidaTheme.stageObsidian.ignoresSafeArea())
-    }
-
-    private func fineTuneAndIOSheet() -> some View {
-        NavigationStack {
-            ScrollView {
-                VStack(spacing: 16) {
-                    AidaFineTunePanel(viewModel: viewModel, compactVertical: true)
-                    if let standaloneAudio {
-                        AidaStandaloneSessionCard(audio: standaloneAudio)
-                    }
-                    if viewModel.gateLookaheadEnabled && !viewModel.isBlockBypassed(.gate) {
-                        HStack {
-                            Text("GATE LOOKAHEAD PDC")
-                                .font(AidaTheme.silkscreenFont(11, weight: .bold))
-                                .foregroundStyle(AidaTheme.freezeCyan)
-                            Spacer()
-                            Text("\(viewModel.telemetrySnapshot.latency_samples) spl (1.5 ms)")
-                                .font(AidaTheme.monoReadoutFont(11))
-                                .foregroundStyle(AidaTheme.freezeCyan)
-                        }
-                        .padding(12)
-                        .background(AidaTheme.freezeFill, in: RoundedRectangle(cornerRadius: 8))
-                        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(AidaTheme.freezeCyan, lineWidth: 1))
-                    }
-                }
-                .padding(16)
-            }
-            .background(AidaTheme.stageObsidian)
-            .navigationTitle("FINE-TUNE & I/O")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button("Done") {
-                        viewModel.showFineTuneSheet = false
-                    }
-                    .foregroundStyle(AidaTheme.acidLime)
-                }
-            }
         }
     }
 
