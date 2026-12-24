@@ -362,3 +362,139 @@ fn throughput() {
         assert!(lstm12_rt >= 20.0, "LSTM_12_1 only {lstm12_rt:.1}x realtime (target >= 20x)");
     }
 }
+
+#[test]
+fn model_arch_all_v1_2_has_99_variants_matching_indices() {
+    assert_eq!(ModelArch::ALL.len(), 54);
+    assert_eq!(ModelArch::ALL_V1_2.len(), 99);
+    for (idx, &arch) in ModelArch::ALL_V1_2.iter().enumerate() {
+        let one_based = idx + 1;
+        assert_eq!(arch.variant_index(), one_based);
+        assert_eq!(ModelArch::from_variant_index(one_based), Some(arch));
+        if idx < 54 {
+            assert_eq!(arch, ModelArch::ALL[idx]);
+            assert_eq!(arch.num_layers(), 1);
+            assert!(!arch.is_wavenet());
+        } else if idx < 90 {
+            assert!(arch.num_layers() == 2 || arch.num_layers() == 3);
+            assert!(!arch.is_wavenet());
+        } else {
+            assert!(arch.is_wavenet());
+            assert_eq!(arch.num_layers(), 0);
+        }
+    }
+    assert_eq!(ModelArch::from_variant_index(0), None);
+    assert_eq!(ModelArch::from_variant_index(100), None);
+}
+
+#[cfg(feature = "rtneural")]
+#[test]
+fn cubic_interp_prepare_sample_rate_is_live_in_rtneural() {
+    let json = model_json(LayerType::Lstm, 12, 1, json!({"samplerate": 48_000.0}), 0x51C0).to_string();
+    let signal = test_signal(128);
+
+    let mut m48 = DynamicModel::from_json(&json).unwrap();
+    m48.prepare_sample_rate(48_000.0);
+    assert!((m48.delay_samples() - 1.0).abs() < 1e-6);
+    let mut out48 = signal.clone();
+    m48.process(&mut out48, 0.0, 0.0).unwrap();
+
+    // Clone must reset prepared_host_sample_rate so prepare_sample_rate(96_000.0) takes effect.
+    let mut m96 = m48.clone();
+    m96.prepare_sample_rate(96_000.0);
+    assert!((m96.delay_samples() - 2.0).abs() < 1e-6);
+    let mut out96 = signal.clone();
+    m96.process(&mut out96, 0.0, 0.0).unwrap();
+
+    assert!(out48.iter().all(|v| v.is_finite()));
+    assert!(out96.iter().all(|v| v.is_finite()));
+    let diff = max_abs_diff(&out48, &out96);
+    assert!(
+        diff > 1e-4,
+        "expected CubicInterp 96 kHz / 48 kHz output to differ from 48 kHz passthrough (max diff {diff})"
+    );
+}
+
+#[cfg(feature = "rtneural")]
+#[test]
+fn stacked_2_and_3_layer_models_load_and_run_via_dynamic_model() {
+    fn stacked_json(
+        layer_type: LayerType,
+        hidden: usize,
+        num_layers: usize,
+        input_size: usize,
+        seed: u64,
+    ) -> String {
+        let mut rng = Rng(seed);
+        let gates = layer_type.gate_count();
+        let gh = gates * hidden;
+        let mut layers = Vec::with_capacity(num_layers + 1);
+        for layer_idx in 0..num_layers {
+            let lin = if layer_idx == 0 { input_size } else { hidden };
+            let scale = 0.5 / (lin as f32).sqrt();
+            let w: Vec<Vec<f32>> = (0..lin)
+                .map(|_| (0..gh).map(|_| rng.next() * scale).collect())
+                .collect();
+            let u: Vec<Vec<f32>> = (0..hidden)
+                .map(|_| (0..gh).map(|_| rng.next() * 0.2).collect())
+                .collect();
+            let b = match layer_type {
+                LayerType::Gru => json!([
+                    (0..gh).map(|_| rng.next() * 0.05).collect::<Vec<_>>(),
+                    (0..gh).map(|_| rng.next() * 0.05).collect::<Vec<_>>()
+                ]),
+                LayerType::Lstm => json!((0..gh).map(|_| rng.next() * 0.05).collect::<Vec<_>>()),
+                LayerType::Dense => unreachable!(),
+            };
+            layers.push(json!({
+                "type": layer_type.to_string(),
+                "activation": "",
+                "shape": [null, null, hidden],
+                "weights": [w, u, b],
+            }));
+        }
+        let dw: Vec<Vec<f32>> = (0..hidden).map(|_| vec![rng.next() * 0.5]).collect();
+        let db = vec![rng.next() * 0.05];
+        layers.push(json!({
+            "type": "dense",
+            "activation": "",
+            "shape": [null, null, 1],
+            "weights": [dw, db],
+        }));
+        json!({
+            "in_shape": [null, null, input_size],
+            "samplerate": 48_000.0,
+            "layers": layers,
+        })
+        .to_string()
+    }
+
+    let cases = [
+        (LayerType::Gru, 8, 2, 1, ModelArch::Gru8x2_1),
+        (LayerType::Lstm, 12, 2, 2, ModelArch::Lstm12x2_2),
+        (LayerType::Gru, 16, 3, 3, ModelArch::Gru16x3_3),
+        (LayerType::Lstm, 8, 3, 1, ModelArch::Lstm8x3_1),
+    ];
+    let signal = test_signal(128);
+    for (i, &(lt, h, nl, ins, expected_arch)) in cases.iter().enumerate() {
+        let json = stacked_json(lt, h, nl, ins, 0xA100 + i as u64);
+        let mut model = DynamicModel::from_json(&json).unwrap();
+        assert_eq!(model.arch, expected_arch);
+        assert_eq!(model.input_size(), ins);
+        assert_eq!(model.warmup_samples(), 2048);
+
+        model.prepare_sample_rate(48_000.0);
+        model.prewarm(0.25, -0.25).unwrap();
+        let mut run1 = signal.clone();
+        model.process(&mut run1, 0.25, -0.25).unwrap();
+        assert!(run1.iter().all(|v| v.is_finite()));
+        let spread = run1.iter().cloned().fold(f32::MIN, f32::max)
+            - run1.iter().cloned().fold(f32::MAX, f32::min);
+        assert!(spread > 1e-4, "{expected_arch}: output is constant");
+
+        model.prewarm(0.25, -0.25).unwrap();
+        let mut run2 = signal.clone();
+        model.process(&mut run2, 0.25, -0.25).unwrap();
+        assert_eq!(run1, run2, "{expected_arch}: prewarm must be reproducible");
+    }
+}

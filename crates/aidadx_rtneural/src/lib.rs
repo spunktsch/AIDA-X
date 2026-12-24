@@ -32,6 +32,12 @@ mod ffi {
         ) -> *mut AidadxRtModel;
         pub fn aidadx_rt_variant_index(model: *const AidadxRtModel) -> c_int;
         pub fn aidadx_rt_input_size(model: *const AidadxRtModel) -> c_int;
+        pub fn aidadx_rt_warmup_samples(model: *const AidadxRtModel) -> c_int;
+        pub fn aidadx_rt_prepare(
+            model: *mut AidadxRtModel,
+            host_sample_rate: f64,
+            model_sample_rate: f64,
+        );
         pub fn aidadx_rt_reset(model: *mut AidadxRtModel);
         pub fn aidadx_rt_process(
             model: *mut AidadxRtModel,
@@ -57,15 +63,17 @@ impl fmt::Display for Error {
 
 impl std::error::Error for Error {}
 
-/// One of the 54 compile-time RTNeural models, owned on the C++ heap.
+/// One of the 99 compile-time RTNeural models (`54` single-layer RNNs, `36`
+/// stacked 2/3-layer RNNs, `9` WaveNet A1/A2/A2Nano), owned on the C++ heap.
 ///
-/// Construction and [`Drop`] allocate/free and must happen off the audio
-/// thread; [`Model::process`], [`Model::process_in_place`] and
-/// [`Model::reset`] are real-time safe.
+/// Construction, [`Model::prepare_sample_rate`], and [`Drop`] may allocate/free
+/// and should happen off the audio thread; [`Model::process`],
+/// [`Model::process_in_place`], and [`Model::reset`] are real-time safe.
 pub struct Model {
     raw: NonNull<ffi::AidadxRtModel>,
     input_size: usize,
     variant_index: usize,
+    warmup_samples: usize,
 }
 
 // SAFETY: the C++ object has no thread affinity and no shared/global state; all
@@ -98,16 +106,18 @@ impl Model {
             }));
         };
         // SAFETY: `raw` is a live model.
-        let (input_size, variant_index) = unsafe {
+        let (input_size, variant_index, warmup_samples) = unsafe {
             (
                 ffi::aidadx_rt_input_size(raw.as_ptr()),
                 ffi::aidadx_rt_variant_index(raw.as_ptr()),
+                ffi::aidadx_rt_warmup_samples(raw.as_ptr()),
             )
         };
         let model = Model {
             raw,
             input_size: to_usize(input_size),
             variant_index: to_usize(variant_index),
+            warmup_samples: to_usize(warmup_samples),
         };
         if !(1..=3).contains(&model.input_size) || model.variant_index == 0 {
             return Err(Error("shim returned an empty model".into()));
@@ -120,13 +130,30 @@ impl Model {
         self.input_size
     }
 
-    /// 1-based index into `ModelVariantType` (`model_variant.hpp`), i.e. the
-    /// position in `aidadx_core::model::ModelArch::ALL` plus one.
+    /// 1-based index into `ModelVariantType` (`model_variant.hpp`); `1..=54`
+    /// match `aidadx_core::model::ModelArch::ALL`, `55..=90` are stacked RNNs,
+    /// and `91..=99` are WaveNet models.
     pub fn variant_index(&self) -> usize {
         self.variant_index
     }
 
-    /// Clears the recurrent state. Real-time safe.
+    /// Samples of silence to run after [`Model::reset`] so the model starts
+    /// settled (mirrors upstream `model_warmup_samples()`).
+    pub fn warmup_samples(&self) -> usize {
+        self.warmup_samples
+    }
+
+    /// Configures `CubicInterp` sample-rate correction for recurrent layers
+    /// whenever `host_sample_rate > model_sample_rate`.
+    ///
+    /// Call off the audio thread when changing sample rates because resizing
+    /// the delay lines may allocate.
+    pub fn prepare_sample_rate(&mut self, host_sample_rate: f64, model_sample_rate: f64) {
+        // SAFETY: `self.raw` is live and uniquely borrowed; the shim never throws.
+        unsafe { ffi::aidadx_rt_prepare(self.raw.as_ptr(), host_sample_rate, model_sample_rate) }
+    }
+
+    /// Clears the recurrent/convolutional state. Real-time safe.
     pub fn reset(&mut self) {
         // SAFETY: `self.raw` is live and uniquely borrowed.
         unsafe { ffi::aidadx_rt_reset(self.raw.as_ptr()) }

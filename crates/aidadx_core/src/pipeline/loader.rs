@@ -582,8 +582,13 @@ impl Worker {
         param2: f32,
         clear_error_on_ok: bool,
     ) -> bool {
+        let sr = f64::from_bits(self.shared.sample_rate.load(Ordering::Relaxed));
         let result = load_model(source).and_then(|mut model| {
-            // Pre-buffer to avoid clicks: reset + 2048 zeros (`loadModelFromStream`).
+            // Prepare sample-rate correction off the audio thread so handoff stays zero-alloc.
+            if sr.is_finite() && sr > 0.0 {
+                model.prepare_sample_rate(sr);
+            }
+            // Pre-buffer to avoid clicks using upstream per-model `warmup_samples`.
             model.prewarm(param1, param2).map_err(|e| e.to_string())?;
             Ok(model)
         });

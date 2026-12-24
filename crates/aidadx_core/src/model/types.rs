@@ -164,19 +164,31 @@ pub const SUPPORTED_HIDDEN_SIZES: [usize; 9] = [8, 12, 16, 20, 24, 32, 40, 64, 8
 pub const MAX_INPUT_SIZE: usize = 3;
 
 macro_rules! model_archs {
-    ($( $variant:ident => ($lt:ident, $hidden:literal, $input:literal, $name:literal) ),* $(,)?) => {
-        /// The 54 architectures supported by the C++ plugin (`model_variant.hpp`).
+    (
+        legacy: { $( $lvar:ident => ($llt:ident, $lh:literal, $li:literal, $lname:literal, $llayers:literal) ),* $(,)? },
+        v1_2:   { $( $evar:ident => ($elt:ident, $eh:literal, $ei:literal, $ename:literal, $elayers:literal) ),* $(,)? }
+    ) => {
+        /// Model architectures supported by AIDA-X (`src/model_variant.hpp`).
+        ///
+        /// [`ModelArch::ALL`] holds the original 54 single-layer RNNs (matching
+        /// `ModelVariantType` indices `1..=54`); [`ModelArch::ALL_V1_2`] holds all
+        /// 99 v1.2.0 architectures (adding the 36 stacked 2/3-layer RNNs at `55..=90`
+        /// and 9 WaveNet A1/A2/A2Nano topologies at `91..=99`).
         #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+        #[allow(non_camel_case_types)]
         pub enum ModelArch {
-            $( $variant, )*
+            $( $lvar, )*
+            $( $evar, )*
         }
 
         impl ModelArch {
-            pub const ALL: [ModelArch; 54] = [ $( ModelArch::$variant, )* ];
+            pub const ALL: [ModelArch; 54] = [ $( ModelArch::$lvar, )* ];
+            pub const ALL_V1_2: [ModelArch; 99] = [ $( ModelArch::$lvar, )* $( ModelArch::$evar, )* ];
 
-            fn parts(self) -> (LayerType, usize, usize, &'static str) {
+            fn parts(self) -> (LayerType, usize, usize, &'static str, usize) {
                 match self {
-                    $( ModelArch::$variant => (LayerType::$lt, $hidden, $input, $name), )*
+                    $( ModelArch::$lvar => (LayerType::$llt, $lh, $li, $lname, $llayers), )*
+                    $( ModelArch::$evar => (LayerType::$elt, $eh, $ei, $ename, $elayers), )*
                 }
             }
         }
@@ -184,33 +196,88 @@ macro_rules! model_archs {
 }
 
 model_archs! {
-    Gru8_1 => (Gru, 8, 1, "GRU_8_1"),    Gru8_2 => (Gru, 8, 2, "GRU_8_2"),    Gru8_3 => (Gru, 8, 3, "GRU_8_3"),
-    Gru12_1 => (Gru, 12, 1, "GRU_12_1"), Gru12_2 => (Gru, 12, 2, "GRU_12_2"), Gru12_3 => (Gru, 12, 3, "GRU_12_3"),
-    Gru16_1 => (Gru, 16, 1, "GRU_16_1"), Gru16_2 => (Gru, 16, 2, "GRU_16_2"), Gru16_3 => (Gru, 16, 3, "GRU_16_3"),
-    Gru20_1 => (Gru, 20, 1, "GRU_20_1"), Gru20_2 => (Gru, 20, 2, "GRU_20_2"), Gru20_3 => (Gru, 20, 3, "GRU_20_3"),
-    Gru24_1 => (Gru, 24, 1, "GRU_24_1"), Gru24_2 => (Gru, 24, 2, "GRU_24_2"), Gru24_3 => (Gru, 24, 3, "GRU_24_3"),
-    Gru32_1 => (Gru, 32, 1, "GRU_32_1"), Gru32_2 => (Gru, 32, 2, "GRU_32_2"), Gru32_3 => (Gru, 32, 3, "GRU_32_3"),
-    Gru40_1 => (Gru, 40, 1, "GRU_40_1"), Gru40_2 => (Gru, 40, 2, "GRU_40_2"), Gru40_3 => (Gru, 40, 3, "GRU_40_3"),
-    Gru64_1 => (Gru, 64, 1, "GRU_64_1"), Gru64_2 => (Gru, 64, 2, "GRU_64_2"), Gru64_3 => (Gru, 64, 3, "GRU_64_3"),
-    Gru80_1 => (Gru, 80, 1, "GRU_80_1"), Gru80_2 => (Gru, 80, 2, "GRU_80_2"), Gru80_3 => (Gru, 80, 3, "GRU_80_3"),
-    Lstm8_1 => (Lstm, 8, 1, "LSTM_8_1"),    Lstm8_2 => (Lstm, 8, 2, "LSTM_8_2"),    Lstm8_3 => (Lstm, 8, 3, "LSTM_8_3"),
-    Lstm12_1 => (Lstm, 12, 1, "LSTM_12_1"), Lstm12_2 => (Lstm, 12, 2, "LSTM_12_2"), Lstm12_3 => (Lstm, 12, 3, "LSTM_12_3"),
-    Lstm16_1 => (Lstm, 16, 1, "LSTM_16_1"), Lstm16_2 => (Lstm, 16, 2, "LSTM_16_2"), Lstm16_3 => (Lstm, 16, 3, "LSTM_16_3"),
-    Lstm20_1 => (Lstm, 20, 1, "LSTM_20_1"), Lstm20_2 => (Lstm, 20, 2, "LSTM_20_2"), Lstm20_3 => (Lstm, 20, 3, "LSTM_20_3"),
-    Lstm24_1 => (Lstm, 24, 1, "LSTM_24_1"), Lstm24_2 => (Lstm, 24, 2, "LSTM_24_2"), Lstm24_3 => (Lstm, 24, 3, "LSTM_24_3"),
-    Lstm32_1 => (Lstm, 32, 1, "LSTM_32_1"), Lstm32_2 => (Lstm, 32, 2, "LSTM_32_2"), Lstm32_3 => (Lstm, 32, 3, "LSTM_32_3"),
-    Lstm40_1 => (Lstm, 40, 1, "LSTM_40_1"), Lstm40_2 => (Lstm, 40, 2, "LSTM_40_2"), Lstm40_3 => (Lstm, 40, 3, "LSTM_40_3"),
-    Lstm64_1 => (Lstm, 64, 1, "LSTM_64_1"), Lstm64_2 => (Lstm, 64, 2, "LSTM_64_2"), Lstm64_3 => (Lstm, 64, 3, "LSTM_64_3"),
-    Lstm80_1 => (Lstm, 80, 1, "LSTM_80_1"), Lstm80_2 => (Lstm, 80, 2, "LSTM_80_2"), Lstm80_3 => (Lstm, 80, 3, "LSTM_80_3"),
+    legacy: {
+        Gru8_1 => (Gru, 8, 1, "GRU_8_1", 1),    Gru8_2 => (Gru, 8, 2, "GRU_8_2", 1),    Gru8_3 => (Gru, 8, 3, "GRU_8_3", 1),
+        Gru12_1 => (Gru, 12, 1, "GRU_12_1", 1), Gru12_2 => (Gru, 12, 2, "GRU_12_2", 1), Gru12_3 => (Gru, 12, 3, "GRU_12_3", 1),
+        Gru16_1 => (Gru, 16, 1, "GRU_16_1", 1), Gru16_2 => (Gru, 16, 2, "GRU_16_2", 1), Gru16_3 => (Gru, 16, 3, "GRU_16_3", 1),
+        Gru20_1 => (Gru, 20, 1, "GRU_20_1", 1), Gru20_2 => (Gru, 20, 2, "GRU_20_2", 1), Gru20_3 => (Gru, 20, 3, "GRU_20_3", 1),
+        Gru24_1 => (Gru, 24, 1, "GRU_24_1", 1), Gru24_2 => (Gru, 24, 2, "GRU_24_2", 1), Gru24_3 => (Gru, 24, 3, "GRU_24_3", 1),
+        Gru32_1 => (Gru, 32, 1, "GRU_32_1", 1), Gru32_2 => (Gru, 32, 2, "GRU_32_2", 1), Gru32_3 => (Gru, 32, 3, "GRU_32_3", 1),
+        Gru40_1 => (Gru, 40, 1, "GRU_40_1", 1), Gru40_2 => (Gru, 40, 2, "GRU_40_2", 1), Gru40_3 => (Gru, 40, 3, "GRU_40_3", 1),
+        Gru64_1 => (Gru, 64, 1, "GRU_64_1", 1), Gru64_2 => (Gru, 64, 2, "GRU_64_2", 1), Gru64_3 => (Gru, 64, 3, "GRU_64_3", 1),
+        Gru80_1 => (Gru, 80, 1, "GRU_80_1", 1), Gru80_2 => (Gru, 80, 2, "GRU_80_2", 1), Gru80_3 => (Gru, 80, 3, "GRU_80_3", 1),
+        Lstm8_1 => (Lstm, 8, 1, "LSTM_8_1", 1),    Lstm8_2 => (Lstm, 8, 2, "LSTM_8_2", 1),    Lstm8_3 => (Lstm, 8, 3, "LSTM_8_3", 1),
+        Lstm12_1 => (Lstm, 12, 1, "LSTM_12_1", 1), Lstm12_2 => (Lstm, 12, 2, "LSTM_12_2", 1), Lstm12_3 => (Lstm, 12, 3, "LSTM_12_3", 1),
+        Lstm16_1 => (Lstm, 16, 1, "LSTM_16_1", 1), Lstm16_2 => (Lstm, 16, 2, "LSTM_16_2", 1), Lstm16_3 => (Lstm, 16, 3, "LSTM_16_3", 1),
+        Lstm20_1 => (Lstm, 20, 1, "LSTM_20_1", 1), Lstm20_2 => (Lstm, 20, 2, "LSTM_20_2", 1), Lstm20_3 => (Lstm, 20, 3, "LSTM_20_3", 1),
+        Lstm24_1 => (Lstm, 24, 1, "LSTM_24_1", 1), Lstm24_2 => (Lstm, 24, 2, "LSTM_24_2", 1), Lstm24_3 => (Lstm, 24, 3, "LSTM_24_3", 1),
+        Lstm32_1 => (Lstm, 32, 1, "LSTM_32_1", 1), Lstm32_2 => (Lstm, 32, 2, "LSTM_32_2", 1), Lstm32_3 => (Lstm, 32, 3, "LSTM_32_3", 1),
+        Lstm40_1 => (Lstm, 40, 1, "LSTM_40_1", 1), Lstm40_2 => (Lstm, 40, 2, "LSTM_40_2", 1), Lstm40_3 => (Lstm, 40, 3, "LSTM_40_3", 1),
+        Lstm64_1 => (Lstm, 64, 1, "LSTM_64_1", 1), Lstm64_2 => (Lstm, 64, 2, "LSTM_64_2", 1), Lstm64_3 => (Lstm, 64, 3, "LSTM_64_3", 1),
+        Lstm80_1 => (Lstm, 80, 1, "LSTM_80_1", 1), Lstm80_2 => (Lstm, 80, 2, "LSTM_80_2", 1), Lstm80_3 => (Lstm, 80, 3, "LSTM_80_3", 1),
+    },
+    v1_2: {
+        // Order matches ModelVariantType in src/model_variant.hpp (indices 55..=99).
+        Gru8x2_1 => (Gru, 8, 1, "GRU_8x2_1", 2),    Gru8x2_2 => (Gru, 8, 2, "GRU_8x2_2", 2),    Gru8x2_3 => (Gru, 8, 3, "GRU_8x2_3", 2),
+        Gru12x2_1 => (Gru, 12, 1, "GRU_12x2_1", 2), Gru12x2_2 => (Gru, 12, 2, "GRU_12x2_2", 2), Gru12x2_3 => (Gru, 12, 3, "GRU_12x2_3", 2),
+        Gru16x2_1 => (Gru, 16, 1, "GRU_16x2_1", 2), Gru16x2_2 => (Gru, 16, 2, "GRU_16x2_2", 2), Gru16x2_3 => (Gru, 16, 3, "GRU_16x2_3", 2),
+        Lstm8x2_1 => (Lstm, 8, 1, "LSTM_8x2_1", 2),    Lstm8x2_2 => (Lstm, 8, 2, "LSTM_8x2_2", 2),    Lstm8x2_3 => (Lstm, 8, 3, "LSTM_8x2_3", 2),
+        Lstm12x2_1 => (Lstm, 12, 1, "LSTM_12x2_1", 2), Lstm12x2_2 => (Lstm, 12, 2, "LSTM_12x2_2", 2), Lstm12x2_3 => (Lstm, 12, 3, "LSTM_12x2_3", 2),
+        Lstm16x2_1 => (Lstm, 16, 1, "LSTM_16x2_1", 2), Lstm16x2_2 => (Lstm, 16, 2, "LSTM_16x2_2", 2), Lstm16x2_3 => (Lstm, 16, 3, "LSTM_16x2_3", 2),
+        Gru8x3_1 => (Gru, 8, 1, "GRU_8x3_1", 3),    Gru8x3_2 => (Gru, 8, 2, "GRU_8x3_2", 3),    Gru8x3_3 => (Gru, 8, 3, "GRU_8x3_3", 3),
+        Gru12x3_1 => (Gru, 12, 1, "GRU_12x3_1", 3), Gru12x3_2 => (Gru, 12, 2, "GRU_12x3_2", 3), Gru12x3_3 => (Gru, 12, 3, "GRU_12x3_3", 3),
+        Gru16x3_1 => (Gru, 16, 1, "GRU_16x3_1", 3), Gru16x3_2 => (Gru, 16, 2, "GRU_16x3_2", 3), Gru16x3_3 => (Gru, 16, 3, "GRU_16x3_3", 3),
+        Lstm8x3_1 => (Lstm, 8, 1, "LSTM_8x3_1", 3),    Lstm8x3_2 => (Lstm, 8, 2, "LSTM_8x3_2", 3),    Lstm8x3_3 => (Lstm, 8, 3, "LSTM_8x3_3", 3),
+        Lstm12x3_1 => (Lstm, 12, 1, "LSTM_12x3_1", 3), Lstm12x3_2 => (Lstm, 12, 2, "LSTM_12x3_2", 3), Lstm12x3_3 => (Lstm, 12, 3, "LSTM_12x3_3", 3),
+        Lstm16x3_1 => (Lstm, 16, 1, "LSTM_16x3_1", 3), Lstm16x3_2 => (Lstm, 16, 2, "LSTM_16x3_2", 3), Lstm16x3_3 => (Lstm, 16, 3, "LSTM_16x3_3", 3),
+        WaveNetA1_1 => (Dense, 0, 1, "WaveNet_A1_1", 0),
+        WaveNetA2_1 => (Dense, 0, 1, "WaveNet_A2_1", 0),
+        WaveNetA2Nano_1 => (Dense, 0, 1, "WaveNet_A2Nano_1", 0),
+        WaveNetA1_2 => (Dense, 0, 2, "WaveNet_A1_2", 0),
+        WaveNetA2_2 => (Dense, 0, 2, "WaveNet_A2_2", 0),
+        WaveNetA2Nano_2 => (Dense, 0, 2, "WaveNet_A2Nano_2", 0),
+        WaveNetA1_3 => (Dense, 0, 3, "WaveNet_A1_3", 0),
+        WaveNetA2_3 => (Dense, 0, 3, "WaveNet_A2_3", 0),
+        WaveNetA2Nano_3 => (Dense, 0, 3, "WaveNet_A2Nano_3", 0),
+    }
 }
 
 impl ModelArch {
-    /// Equivalent of the `is_model_type_*` checks in `model_variant.hpp`.
+    /// Equivalent of the `is_model_type_*` checks for the 54 single-layer RNNs.
     pub fn from_parts(layer_type: LayerType, hidden_size: usize, input_size: usize) -> Option<Self> {
-        Self::ALL.iter().copied().find(|a| {
-            let (lt, h, i, _) = a.parts();
-            lt == layer_type && h == hidden_size && i == input_size
+        Self::from_parts_with_layers(layer_type, hidden_size, input_size, 1)
+    }
+
+    /// Matches single-layer (1) or stacked (2/3) RNN architectures in [`Self::ALL_V1_2`].
+    pub fn from_parts_with_layers(
+        layer_type: LayerType,
+        hidden_size: usize,
+        input_size: usize,
+        num_layers: usize,
+    ) -> Option<Self> {
+        if num_layers == 0 {
+            return None;
+        }
+        Self::ALL_V1_2.iter().copied().find(|a| {
+            let (lt, h, i, _, nl) = a.parts();
+            lt == layer_type && h == hidden_size && i == input_size && nl == num_layers
         })
+    }
+
+    /// Maps a 1-based `ModelVariantType` index (`1..=99`) to its [`ModelArch`].
+    pub fn from_variant_index(variant_index: usize) -> Option<Self> {
+        variant_index
+            .checked_sub(1)
+            .and_then(|i| Self::ALL_V1_2.get(i).copied())
+    }
+
+    /// 1-based index into `ModelVariantType` (`src/model_variant.hpp`).
+    pub fn variant_index(self) -> usize {
+        Self::ALL_V1_2
+            .iter()
+            .position(|&a| a == self)
+            .expect("arch is in ALL_V1_2")
+            + 1
     }
 
     pub fn layer_type(&self) -> LayerType {
@@ -227,6 +294,15 @@ impl ModelArch {
 
     pub fn arch_name(&self) -> &'static str {
         self.parts().3
+    }
+
+    /// Number of recurrent layers (`1`, `2`, `3`), or `0` for WaveNet models.
+    pub fn num_layers(&self) -> usize {
+        self.parts().4
+    }
+
+    pub fn is_wavenet(&self) -> bool {
+        self.num_layers() == 0
     }
 }
 
