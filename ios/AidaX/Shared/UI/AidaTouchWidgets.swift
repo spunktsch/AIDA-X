@@ -9,16 +9,21 @@ public enum AidaDialScaleStyle {
 }
 
 /// Touch-optimized (`>= 64x94pt` hit target, `62pt` default dial) Comp 3 two-tier cream-ivory
-/// Bakelite rotary knob (`knob-cream`) with stationary world-space lighting, 11 radial ticks
-/// illuminating in `#A4F44D`, vertical drag (`140pt` full sweep), double-tap reset to
-/// `ParamDescriptor.default`, and `ModelInputSize` `"LOCKED"` state (`TICKET-011`).
+/// Bakelite rotary knob (`knob-cream`) with stationary world-space lighting, 11 radial ticks,
+/// optional `warnAbove` amber safety arc (Delay Feedback `> 100%`), optional outer sidechain
+/// key ring (Gate Threshold), vertical drag with horizontal fine-adjust (`0.3x` when dragging
+/// sideways `> 40pt`), double-tap reset, and VoiceOver adjustable actions (`TICKET-011`, `TICKET-041`).
 public struct AidaTouchRotaryKnob: View {
     @ObservedObject var viewModel: AidaViewModel
-    let addr: AidaParamAddr
+    let address: UInt32
     let label: String
     let scaleStyle: AidaDialScaleStyle
     var dialSize: CGFloat = 62.0
+    var accentColor: Color = AidaTheme.meterGreen
+    var warnAbove: Float? = nil
+    var keyRingNormalized: Double? = nil
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var dragStartNormalized: Double?
 
     public init(
@@ -26,27 +31,97 @@ public struct AidaTouchRotaryKnob: View {
         addr: AidaParamAddr,
         label: String,
         scaleStyle: AidaDialScaleStyle = .ticksOnly,
-        dialSize: CGFloat = 62.0
+        dialSize: CGFloat = 62.0,
+        accentColor: Color = AidaTheme.meterGreen,
+        warnAbove: Float? = nil,
+        keyRingNormalized: Double? = nil
     ) {
         self.viewModel = viewModel
-        self.addr = addr
+        self.address = addr.rawValue
         self.label = label
         self.scaleStyle = scaleStyle
         self.dialSize = dialSize
+        self.accentColor = accentColor
+        self.warnAbove = warnAbove
+        self.keyRingNormalized = keyRingNormalized
+    }
+
+    public init(
+        viewModel: AidaViewModel,
+        address: UInt32,
+        label: String,
+        scaleStyle: AidaDialScaleStyle = .ticksOnly,
+        dialSize: CGFloat = 62.0,
+        accentColor: Color = AidaTheme.meterGreen,
+        warnAbove: Float? = nil,
+        keyRingNormalized: Double? = nil
+    ) {
+        self.viewModel = viewModel
+        self.address = address
+        self.label = label
+        self.scaleStyle = scaleStyle
+        self.dialSize = dialSize
+        self.accentColor = accentColor
+        self.warnAbove = warnAbove
+        self.keyRingNormalized = keyRingNormalized
     }
 
     public var body: some View {
-        let locked = viewModel.isLocked(addr)
+        let locked = viewModel.isLocked(address: address)
         let bypassed = viewModel.isGlobalBypassed
-        let norm = viewModel.normalizedValue(addr)
+        let plain = viewModel.plainValue(address: address)
+        let isWarning = warnAbove.map { plain > $0 } ?? false
+        let effectiveAccent: Color = isWarning ? AidaTheme.warnAmber : accentColor
+        let norm = viewModel.normalizedValue(address: address)
         let angleDegrees = -135.0 + norm * 270.0
 
         VStack(spacing: 3) {
             ZStack {
-                // 11 radial silkscreened ticks illuminating in `#A4F44D` up to `norm`
+                // 11 radial silkscreened ticks illuminating up to `norm` + optional key ring / warn arc
                 Canvas { context, size in
                     let center = CGPoint(x: size.width * 0.5, y: size.height * 0.5)
                     let unit = size.width / 92.0
+
+                    if let keyNorm = keyRingNormalized {
+                        let clamped = min(max(keyNorm, 0.0), 1.0)
+                        if clamped > 0.01 {
+                            var keyPath = Path()
+                            keyPath.addArc(
+                                center: center,
+                                radius: 42.5 * unit,
+                                startAngle: .degrees(-225.0),
+                                endAngle: .degrees(-225.0 + clamped * 270.0),
+                                clockwise: false
+                            )
+                            context.stroke(
+                                keyPath,
+                                with: .color(AidaTheme.acidLimeFocus.opacity(0.85)),
+                                style: StrokeStyle(lineWidth: 2.2, lineCap: .round)
+                            )
+                        }
+                    }
+
+                    if let warnThresh = warnAbove,
+                       let spec = viewModel.specsByAddress[address],
+                       spec.maxValue > spec.minValue {
+                        let warnNorm = min(max(Double((warnThresh - spec.minValue) / (spec.maxValue - spec.minValue)), 0.0), 1.0)
+                        if warnNorm < 0.999 {
+                            var warnPath = Path()
+                            warnPath.addArc(
+                                center: center,
+                                radius: 41.8 * unit,
+                                startAngle: .degrees(-225.0 + warnNorm * 270.0),
+                                endAngle: .degrees(45.0),
+                                clockwise: false
+                            )
+                            context.stroke(
+                                warnPath,
+                                with: .color(AidaTheme.warnAmber.opacity(isWarning ? 1.0 : 0.45)),
+                                style: StrokeStyle(lineWidth: isWarning ? 2.6 : 1.8, lineCap: .round)
+                            )
+                        }
+                    }
+
                     for i in 0...10 {
                         let tickNorm = Double(i) / 10.0
                         let deg = -135.0 + tickNorm * 270.0
@@ -68,7 +143,7 @@ public struct AidaTouchRotaryKnob: View {
 
                         let isLit = !locked && !bypassed && (norm + 1e-4 >= tickNorm)
                         let color: Color = isLit
-                            ? AidaTheme.meterGreen
+                            ? effectiveAccent
                             : (isMajor ? AidaTheme.silkscreenBrass : AidaTheme.dialTickMinor)
                         context.stroke(
                             path,
@@ -92,6 +167,7 @@ public struct AidaTouchRotaryKnob: View {
                     .antialiased(true)
                     .frame(width: dialSize, height: dialSize)
                     .rotationEffect(.degrees(angleDegrees))
+                    .animation(reduceMotion ? nil : .easeOut(duration: 0.04), value: angleDegrees)
                     .saturation(locked ? 0.25 : 1.0)
                     .opacity(locked ? 0.45 : 1.0)
 
@@ -120,9 +196,9 @@ public struct AidaTouchRotaryKnob: View {
                 .lineLimit(1)
                 .minimumScaleFactor(0.85)
 
-            Text(viewModel.formattedReadout(addr))
+            Text(viewModel.formattedReadout(address: address))
                 .font(AidaTheme.monoReadoutFont(11))
-                .foregroundStyle(locked ? AidaTheme.knobLocked : AidaTheme.silkscreenBrass)
+                .foregroundStyle(locked ? AidaTheme.knobLocked : (isWarning ? AidaTheme.warnAmber : AidaTheme.silkscreenBrass))
                 .lineLimit(1)
         }
         .frame(minWidth: 64, minHeight: 92)
@@ -131,12 +207,13 @@ public struct AidaTouchRotaryKnob: View {
             DragGesture(minimumDistance: 1)
                 .onChanged { value in
                     guard !locked else { return }
-                    let base = dragStartNormalized ?? viewModel.normalizedValue(addr)
+                    let base = dragStartNormalized ?? viewModel.normalizedValue(address: address)
                     if dragStartNormalized == nil {
                         dragStartNormalized = base
                     }
-                    let delta = Double(-value.translation.height / 140.0)
-                    viewModel.setNormalizedValue(addr, normalized: base + delta)
+                    let fineScale = abs(value.translation.width) > 40.0 ? 0.30 : 1.0
+                    let delta = Double(-value.translation.height / 140.0) * fineScale
+                    viewModel.setNormalizedValue(address: address, normalized: base + delta)
                 }
                 .onEnded { _ in
                     dragStartNormalized = nil
@@ -144,14 +221,204 @@ public struct AidaTouchRotaryKnob: View {
         )
         .onTapGesture(count: 2) {
             guard !locked else { return }
-            UIImpactFeedbackGenerator(style: .light).impactOccurred()
-            viewModel.resetToDefault(addr)
+            AidaHaptics.lightTap()
+            viewModel.resetToDefault(address: address)
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(Text(label))
-        .accessibilityValue(Text(viewModel.formattedReadout(addr)))
+        .accessibilityValue(Text(viewModel.formattedReadout(address: address)))
+        .accessibilityHint(Text(locked ? "Locked by current model" : "Swipe up or down to adjust, double-tap to reset"))
+        .accessibilityAdjustableAction { direction in
+            guard !locked else { return }
+            let step = 0.05
+            switch direction {
+            case .increment:
+                viewModel.setNormalizedValue(address: address, normalized: norm + step)
+            case .decrement:
+                viewModel.setNormalizedValue(address: address, normalized: norm - step)
+            @unknown default:
+                break
+            }
+        }
     }
 }
+
+/// Consistent Comp 3 header inside each focused block stage (`GATE`, `EQ`, `CAB`, `DELAY`, `REVERB`).
+public struct AidaBlockStageHeader: View {
+    @ObservedObject var viewModel: AidaViewModel
+    let block: AidaSignalBlock
+    var badgeText: String? = nil
+    var badgeColor: Color = AidaTheme.acidLimeFocus
+    var badgeFill: Color = AidaTheme.pillActiveOlive
+
+    public init(
+        viewModel: AidaViewModel,
+        block: AidaSignalBlock,
+        badgeText: String? = nil,
+        badgeColor: Color = AidaTheme.acidLimeFocus,
+        badgeFill: Color = AidaTheme.pillActiveOlive
+    ) {
+        self.viewModel = viewModel
+        self.block = block
+        self.badgeText = badgeText
+        self.badgeColor = badgeColor
+        self.badgeFill = badgeFill
+    }
+
+    public var body: some View {
+        let bypassed = viewModel.isBlockBypassed(block)
+        HStack(spacing: 8) {
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 6) {
+                    Text(block.shortTitle)
+                        .font(AidaTheme.displayFont(15))
+                        .tracking(1.1)
+                        .foregroundStyle(AidaTheme.silkscreenIvory)
+                    if let badgeText {
+                        Text(badgeText)
+                            .font(AidaTheme.monoReadoutFont(11, weight: .bold))
+                            .foregroundStyle(badgeColor)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(badgeFill, in: RoundedRectangle(cornerRadius: 4))
+                            .overlay(RoundedRectangle(cornerRadius: 4).strokeBorder(badgeColor, lineWidth: 1))
+                    }
+                }
+                Text(block.subtitle)
+                    .font(AidaTheme.silkscreenFont(11, weight: .regular))
+                    .foregroundStyle(AidaTheme.silkscreenMuted)
+                    .lineLimit(1)
+            }
+            Spacer(minLength: 4)
+            Button {
+                viewModel.toggleBlockBypass(block)
+            } label: {
+                Text(bypassed ? "BYPASSED" : "ACTIVE")
+                    .font(AidaTheme.silkscreenFont(11, weight: .bold))
+                    .foregroundStyle(bypassed ? AidaTheme.silkscreenMuted : AidaTheme.acidLimeFocus)
+                    .padding(.horizontal, 10)
+                    .frame(minHeight: 40)
+                    .background(bypassed ? AidaTheme.pillBypassedBg : AidaTheme.pillActiveOlive, in: RoundedRectangle(cornerRadius: 8))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 8)
+                            .strokeBorder(bypassed ? AidaTheme.pillBorder : AidaTheme.acidLimeFocus, lineWidth: 1)
+                    )
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("\(block.shortTitle) \(bypassed ? "bypassed" : "active")")
+        }
+        .padding(.bottom, 8)
+        .overlay(alignment: .bottom) {
+            Rectangle().fill(AidaTheme.faceplateBorder.opacity(0.75)).frame(height: 1)
+        }
+    }
+}
+
+/// Compact enum selector driven directly from Rust `specsByAddress[address].enumLabels`.
+public struct AidaExtSegmentedControl: View {
+    @ObservedObject var viewModel: AidaViewModel
+    let address: UInt32
+    let fallbackLabels: [String]
+    var activeColor: Color = AidaTheme.acidLimeFocus
+    var activeFill: Color = AidaTheme.pillActiveOlive
+
+    public init(
+        viewModel: AidaViewModel,
+        address: UInt32,
+        fallbackLabels: [String],
+        activeColor: Color = AidaTheme.acidLimeFocus,
+        activeFill: Color = AidaTheme.pillActiveOlive
+    ) {
+        self.viewModel = viewModel
+        self.address = address
+        self.fallbackLabels = fallbackLabels
+        self.activeColor = activeColor
+        self.activeFill = activeFill
+    }
+
+    public var body: some View {
+        let labels = (viewModel.specsByAddress[address]?.enumLabels.isEmpty == false)
+            ? (viewModel.specsByAddress[address]?.enumLabels ?? fallbackLabels)
+            : fallbackLabels
+        let current = Int(viewModel.plainValue(address: address).rounded())
+
+        HStack(spacing: 4) {
+            ForEach(Array(labels.enumerated()), id: \.offset) { idx, lbl in
+                let isSelected = idx == current
+                Button {
+                    viewModel.setPlainValue(address: address, plain: Float(idx))
+                    AidaHaptics.lightTap()
+                } label: {
+                    Text(lbl)
+                        .font(AidaTheme.silkscreenFont(11, weight: .bold))
+                        .foregroundStyle(isSelected ? activeColor : AidaTheme.silkscreenMuted)
+                        .padding(.horizontal, 10)
+                        .frame(minHeight: 38)
+                        .background(isSelected ? activeFill : Color.clear, in: RoundedRectangle(cornerRadius: 6))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 6)
+                                .strokeBorder(isSelected ? activeColor : Color.clear, lineWidth: 1)
+                        )
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(3)
+        .background(Color(red: 0x14 / 255.0, green: 0x14 / 255.0, blue: 0x11 / 255.0), in: RoundedRectangle(cornerRadius: 8))
+        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(AidaTheme.pillBorder, lineWidth: 1))
+    }
+}
+
+/// Latching tactile pill switch for extended boolean parameters (`LOOKAHEAD`, `SYNC`, `TRAILS`, `FREEZE`).
+public struct AidaExtTogglePill: View {
+    @ObservedObject var viewModel: AidaViewModel
+    let address: UInt32
+    let label: String
+    var activeColor: Color = AidaTheme.acidLimeFocus
+    var activeFill: Color = AidaTheme.pillActiveOlive
+
+    public init(
+        viewModel: AidaViewModel,
+        address: UInt32,
+        label: String,
+        activeColor: Color = AidaTheme.acidLimeFocus,
+        activeFill: Color = AidaTheme.pillActiveOlive
+    ) {
+        self.viewModel = viewModel
+        self.address = address
+        self.label = label
+        self.activeColor = activeColor
+        self.activeFill = activeFill
+    }
+
+    public var body: some View {
+        let on = viewModel.plainValue(address: address) > 0.5
+        Button {
+            viewModel.toggleSwitch(address: address)
+            AidaHaptics.lightTap()
+        } label: {
+            HStack(spacing: 6) {
+                Circle()
+                    .fill(on ? activeColor : AidaTheme.pillBorder)
+                    .frame(width: 8, height: 8)
+                Text(label)
+                    .font(AidaTheme.silkscreenFont(11, weight: .bold))
+                    .foregroundStyle(on ? activeColor : AidaTheme.silkscreenMuted)
+            }
+            .padding(.horizontal, 12)
+            .frame(minHeight: 40)
+            .background(on ? activeFill : AidaTheme.pillSurface, in: RoundedRectangle(cornerRadius: 8))
+            .overlay(
+                RoundedRectangle(cornerRadius: 8)
+                    .strokeBorder(on ? activeColor : AidaTheme.pillBorder, lineWidth: 1)
+            )
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(label)
+        .accessibilityValue(on ? "On" : "Off")
+    }
+}
+
 
 /// Faceted emerald crystal pilot jewel (`pilot-jewel-lamp` <-> `pilot-jewel-off`) with `>= 48x48pt` hit target.
 public struct AidaPilotJewelButton: View {
