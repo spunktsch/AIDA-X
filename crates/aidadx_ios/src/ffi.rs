@@ -1,46 +1,73 @@
-//! Real-time C-ABI bridge for the iOS AUv3 Audio Unit (`AUAudioUnit`) and Standalone app (`TICKET-011`).
+//! Real-time C-ABI bridge for the iOS AUv3 Audio Unit (`AUAudioUnit`) and Standalone app (`TICKET-011`, `TICKET-039`).
 //!
 //! Thread-safety & real-time design:
 //! - [`AidaIosGraph`] wraps [`AudioGraph`] inside an `UnsafeCell` accessed **exclusively** by the
 //!   CoreAudio render thread ([`aidadx_ios_graph_process_stereo`]) while render resources are
 //!   allocated, or by `allocateRenderResources` / `deallocateRenderResources`
 //!   ([`aidadx_ios_graph_prepare`] / [`aidadx_ios_graph_reset`]) while rendering is stopped.
-//! - The UI thread and `AUParameterTree` callbacks NEVER touch `&mut AudioGraph`: parameter edits
-//!   travel through a wait-free atomic bridge (`AtomicIosParams`), meter readings travel out
-//!   through lock-free [`EngineOutputs`] atomics into UI-side [`MeterBallistics`], and `.json` /
-//!   `.wav` / `.flac` loads execute on the background [`FileLoader`] thread and hand off via
-//!   lock-free [`aidadx_core::handoff::Handoff`] slots.
+//! - The UI thread and `AUParameterTree` callbacks NEVER touch `&mut AudioGraph`:
+//!   - Legacy (`0..=20`) and extended (`24..=75`) parameter edits travel through the wait-free
+//!     atomic bridge (`AtomicIosParams`).
+//!   - Host transport (`musicalContextBlock`) and Standalone manual Tap-Tempo BPM travel through
+//!     wait-free atomics (`AtomicIosTransport`).
+//!   - Meter readings, Gate telemetry, Delay/Reverb tail levels, and PDC latency travel out
+//!     through lock-free atomics into UI polling snapshots.
+//!   - Raw DI tuner samples leave the render thread through a lock-free SPSC ring (`TunerTap`)
+//!     and are drained exclusively on the UI thread via `tuner_poller` (`Mutex<IosTunerPoller>`).
+//!   - `.json` / `.aidax` / `.wav` / `.flac` loads execute on the background [`FileLoader`] thread
+//!     and hand off via lock-free [`aidadx_core::handoff::Handoff`] slots.
 
 use std::cell::UnsafeCell;
 use std::collections::BTreeMap;
 use std::ffi::{c_char, CStr};
 use std::ptr;
 use std::slice;
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use aidadx_core::pipeline::{
-    AudioGraph, EngineOutputs, FileLoader, FileSource, MeterBallistics, MeterColor, ModelInputSize,
-    ParamKind, ParamSnapshot, ParameterIndex, INPUT_PARAMETER_COUNT, PARAMETERS, PARAMETER_COUNT,
-    STATE_DEFAULT_FILE, STATE_KEY_CABINET, STATE_KEY_MODEL,
+    create_tuner_ring, AudioGraph, DelayMode, DelaySubdiv, EngineOutputs, ExtendedParamDescriptor,
+    FileLoader, FileSource, GateMode, GatePosition, MeterBallistics, MeterColor, ModelInputSize,
+    ParamKind, ParamSnapshot, ParameterIndex, ReverbColor, ReverbMode, TransportContext,
+    TunerAccidentals, TunerConsumer, TunerDisplayMode, TunerProcessor, DEFAULT_TUNER_RING_CAPACITY,
+    DELAY_MODE_ID, DELAY_PARAMETERS, DELAY_PARAM_COUNT, DELAY_SUBDIV_ID, GATE_MODE_ID,
+    GATE_PARAMETERS, GATE_PARAM_COUNT, GATE_POS_ID, INPUT_PARAMETER_COUNT, PARAMETERS,
+    PARAMETER_COUNT, REVERB_COLOR_ID, REVERB_MODE_ID, REVERB_PARAMETERS, REVERB_PARAM_COUNT,
+    STATE_DEFAULT_FILE, STATE_KEY_CABINET, STATE_KEY_MODEL, TUNER_ACCIDENTALS_ID, TUNER_ACTIVE_ID,
+    TUNER_DISPLAY_ID, TUNER_PARAMETERS, TUNER_PARAM_COUNT, TUNER_REF_A4_DEFAULT, TUNER_REF_A4_ID,
 };
 use aidadx_ui::model::{
-    format_meter_db, format_param_value, normalized_to_plain, plain_to_normalized,
+    extended_normalized_to_plain, extended_param_descriptor, extended_plain_to_normalized,
+    format_extended_param_value, format_meter_db, format_param_value, normalized_to_plain,
+    plain_to_normalized,
 };
 use serde::{Deserialize, Serialize};
 
-/// C-ABI parameter metadata generated 1:1 from [`aidadx_core::pipeline::PARAMETERS`] so Swift
-/// builds `AUParameterTree` dynamically with zero duplicated parameter tables.
+/// First canonical extended parameter ID (`GATE_BYPASS_ID`).
+pub const EXTENDED_PARAM_FIRST_ID: u32 = 24;
+/// Last canonical extended parameter ID (`REVERB_TRAILS_ID`).
+pub const EXTENDED_PARAM_LAST_ID: u32 = 75;
+/// Total number of extended DSP/FX parameters (`11 + 5 + 16 + 20 = 52`).
+pub const EXTENDED_PARAM_COUNT: usize =
+    GATE_PARAM_COUNT + TUNER_PARAM_COUNT + DELAY_PARAM_COUNT + REVERB_PARAM_COUNT;
+
+const DEFAULT_MANUAL_BPM: f64 = 120.0;
+const MIN_BPM: f64 = 20.0;
+const MAX_BPM: f64 = 300.0;
+
+/// C-ABI parameter metadata generated 1:1 from [`aidadx_core::pipeline::PARAMETERS`] (`0..=23`)
+/// and extended descriptors (`24..=75`) so Swift builds `AUParameterTree` dynamically with zero
+/// duplicated parameter tables.
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 pub struct AidaIosParamDescriptor {
-    /// Canonical parameter address (`0..=23`, matching [`ParameterIndex`]).
+    /// Canonical parameter address (`0..=23` legacy, `24..=75` extended).
     pub address: u32,
-    /// NUL-terminated DPF symbol (`"PREGAIN"`, `"BASS"`, `"MODELINSIZE"`, ...).
+    /// NUL-terminated symbol (`"PREGAIN"`, `"GATE_THRESH"`, `"DELAY_MIX"`, ...).
     pub symbol: [c_char; 32],
-    /// NUL-terminated human-readable display name (`"INPUT"`, `"BASS"`, ...).
+    /// NUL-terminated human-readable display name (`"INPUT"`, `"Threshold"`, ...).
     pub name: [c_char; 32],
-    /// NUL-terminated unit string (`"dB"`, `"Hz"`, `"%"`, or `""`).
+    /// NUL-terminated unit string (`"dB"`, `"Hz"`, `"%"`, `"ms"`, `"s"`, or `""`).
     pub unit: [c_char; 16],
     /// Minimum plain value.
     pub min_value: f32,
@@ -62,7 +89,8 @@ pub struct AidaIosParamDescriptor {
     pub is_automatable: bool,
 }
 
-/// 60 fps UI telemetry snapshot returned by [`aidadx_ios_graph_poll_meters`].
+/// 60 fps UI meter snapshot returned by [`aidadx_ios_graph_poll_meters`] and embedded inside
+/// [`AidaIosTelemetrySnapshot`].
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Default)]
 pub struct AidaIosMeterSnapshot {
@@ -90,12 +118,133 @@ pub struct AidaIosMeterSnapshot {
     pub out_db_text: [c_char; 16],
 }
 
+/// Extended 60 fps UI telemetry snapshot returned by [`aidadx_ios_graph_poll_telemetry`].
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
+pub struct AidaIosTelemetrySnapshot {
+    /// Peak meters & active neural model input-size lock flags.
+    pub meters: AidaIosMeterSnapshot,
+    /// Noise Gate gain reduction in dB (`0.0` open down to `-80.0` closed).
+    pub gate_gr_db: f32,
+    /// Noise Gate sidechain key envelope in dBFS (`-120.0..=0.0`).
+    pub gate_key_db: f32,
+    /// Noise Gate FSM state (`0 = Closed`, `1 = HoldRelease`, `2 = Open`).
+    pub gate_state: u8,
+    /// Tuner detected fundamental frequency in Hz (`0.0` when unlocked/cleared).
+    pub tuner_freq_hz: f32,
+    /// Tuner deviation from nearest semitone in cents (`-50.0..=+50.0`).
+    pub tuner_cents: f32,
+    /// Tuner NSDF peak clarity (`0.0..=1.0`).
+    pub tuner_clarity: f32,
+    /// Tuner nearest MIDI note (`0..=127`, or `-1` when unlocked/cleared).
+    pub tuner_midi_note: i32,
+    /// `true` when Tuner pitch is actively locked.
+    pub tuner_locked: bool,
+    /// Stereo Delay wet tail level (`0.0` when silent/idle).
+    pub delay_tail_level: f32,
+    /// Vintage Reverb wet tail level (`0.0` when silent/idle).
+    pub reverb_tail_level: f32,
+    /// Active tempo in BPM (host tempo when synced, else manual Tap-Tempo BPM).
+    pub active_bpm: f64,
+    /// `true` when AUv3 host transport supplied a valid tempo & playback is rolling.
+    pub host_playing: bool,
+    /// Current algorithmic latency in samples (e.g. Gate `1.5 ms` lookahead PDC).
+    pub latency_samples: u32,
+    /// Active engine sample rate in Hz.
+    pub sample_rate: f64,
+}
+
+/// Wait-free atomic transport bridge between AUv3 `musicalContextBlock`, Standalone Tap Tempo,
+/// and the real-time render thread.
+struct AtomicIosTransport {
+    host_tempo_bits: AtomicU64,
+    host_has_tempo: AtomicBool,
+    host_is_playing: AtomicBool,
+    manual_bpm_bits: AtomicU64,
+    generation: AtomicU64,
+}
+
+impl AtomicIosTransport {
+    fn new() -> Self {
+        Self {
+            host_tempo_bits: AtomicU64::new(0.0_f64.to_bits()),
+            host_has_tempo: AtomicBool::new(false),
+            host_is_playing: AtomicBool::new(false),
+            manual_bpm_bits: AtomicU64::new(DEFAULT_MANUAL_BPM.to_bits()),
+            generation: AtomicU64::new(1),
+        }
+    }
+
+    #[inline]
+    fn set_host(&self, tempo_bpm: f64, has_tempo: bool, is_playing: bool) {
+        let valid_tempo = has_tempo && tempo_bpm.is_finite() && tempo_bpm >= MIN_BPM;
+        let clamped = if valid_tempo {
+            tempo_bpm.clamp(MIN_BPM, MAX_BPM)
+        } else {
+            0.0
+        };
+        self.host_tempo_bits
+            .store(clamped.to_bits(), Ordering::Relaxed);
+        self.host_has_tempo.store(valid_tempo, Ordering::Relaxed);
+        self.host_is_playing
+            .store(valid_tempo && is_playing, Ordering::Relaxed);
+        self.generation.fetch_add(1, Ordering::Release);
+    }
+
+    #[inline]
+    fn set_manual_bpm(&self, bpm: f64) -> bool {
+        if !bpm.is_finite() || bpm <= 0.0 {
+            return false;
+        }
+        let clamped = bpm.clamp(MIN_BPM, MAX_BPM);
+        self.manual_bpm_bits
+            .store(clamped.to_bits(), Ordering::Relaxed);
+        self.generation.fetch_add(1, Ordering::Release);
+        true
+    }
+
+    #[inline]
+    fn current_context(&self) -> TransportContext {
+        if self.host_has_tempo.load(Ordering::Relaxed) {
+            let bpm = f64::from_bits(self.host_tempo_bits.load(Ordering::Relaxed));
+            if bpm.is_finite() && bpm >= MIN_BPM {
+                return TransportContext {
+                    tempo_bpm: Some(bpm.clamp(MIN_BPM, MAX_BPM)),
+                    is_playing: self.host_is_playing.load(Ordering::Relaxed),
+                };
+            }
+        }
+        let manual = f64::from_bits(self.manual_bpm_bits.load(Ordering::Relaxed));
+        let safe_manual = if manual.is_finite() && manual >= MIN_BPM {
+            manual.clamp(MIN_BPM, MAX_BPM)
+        } else {
+            DEFAULT_MANUAL_BPM
+        };
+        TransportContext {
+            tempo_bpm: Some(safe_manual),
+            is_playing: false,
+        }
+    }
+
+    #[inline]
+    fn poll_into(&self, last_gen: &mut u64) -> Option<TransportContext> {
+        let gen = self.generation.load(Ordering::Acquire);
+        if gen == *last_gen {
+            return None;
+        }
+        *last_gen = gen;
+        Some(self.current_context())
+    }
+}
+
 /// Wait-free atomic parameter bridge between `AUParameterTree` / SwiftUI and the real-time
-/// `AUInternalRenderBlock`.
+/// `AUInternalRenderBlock`, covering both legacy (`0..=20`) and extended (`24..=75`) inputs.
 struct AtomicIosParams {
     values: [AtomicU32; INPUT_PARAMETER_COUNT],
+    ext_values: [AtomicU32; EXTENDED_PARAM_COUNT],
     generation: AtomicU64,
     sample_rate_bits: AtomicU64,
+    latency_samples: AtomicU32,
 }
 
 impl AtomicIosParams {
@@ -105,15 +254,23 @@ impl AtomicIosParams {
             let v = initial.get(idx).unwrap_or(PARAMETERS[i].default);
             AtomicU32::new(v.to_bits())
         });
+        let ext_values = std::array::from_fn(|slot| {
+            let id = EXTENDED_PARAM_FIRST_ID + slot as u32;
+            let default = extended_param_descriptor(id).map_or(0.0, |d| d.default);
+            let v = initial.get_extended_param(id).unwrap_or(default);
+            AtomicU32::new(v.to_bits())
+        });
         Self {
             values,
+            ext_values,
             generation: AtomicU64::new(1),
             sample_rate_bits: AtomicU64::new(sample_rate.to_bits()),
+            latency_samples: AtomicU32::new(0),
         }
     }
 
     #[inline]
-    fn set(&self, index: ParameterIndex, plain_value: f32) -> bool {
+    fn set_legacy(&self, index: ParameterIndex, plain_value: f32) -> bool {
         if index.is_output() || !plain_value.is_finite() {
             return false;
         }
@@ -129,7 +286,25 @@ impl AtomicIosParams {
     }
 
     #[inline]
-    fn get(&self, index: ParameterIndex) -> Option<f32> {
+    fn set_extended(&self, id: u32, plain_value: f32) -> bool {
+        if !plain_value.is_finite() {
+            return false;
+        }
+        let Some(slot) = extended_slot_from_id(id) else {
+            return false;
+        };
+        let mut scratch = ParamSnapshot::new();
+        if !scratch.set_extended_param(id, plain_value) {
+            return false;
+        }
+        let clamped = scratch.get_extended_param(id).unwrap_or(plain_value);
+        self.ext_values[slot].store(clamped.to_bits(), Ordering::Relaxed);
+        self.generation.fetch_add(1, Ordering::Release);
+        true
+    }
+
+    #[inline]
+    fn get_legacy(&self, index: ParameterIndex) -> Option<f32> {
         let slot = index as usize;
         if slot < self.values.len() {
             Some(f32::from_bits(self.values[slot].load(Ordering::Relaxed)))
@@ -138,11 +313,23 @@ impl AtomicIosParams {
         }
     }
 
+    #[inline]
+    fn get_extended(&self, id: u32) -> Option<f32> {
+        let slot = extended_slot_from_id(id)?;
+        Some(f32::from_bits(
+            self.ext_values[slot].load(Ordering::Relaxed),
+        ))
+    }
+
     fn snapshot(&self) -> ParamSnapshot {
         let mut snap = ParamSnapshot::new();
         for (i, slot) in self.values.iter().enumerate() {
             let idx = ParameterIndex::ALL[i];
             let _ = snap.set(idx, f32::from_bits(slot.load(Ordering::Relaxed)));
+        }
+        for (i, slot) in self.ext_values.iter().enumerate() {
+            let id = EXTENDED_PARAM_FIRST_ID + i as u32;
+            let _ = snap.set_extended_param(id, f32::from_bits(slot.load(Ordering::Relaxed)));
         }
         snap
     }
@@ -157,6 +344,10 @@ impl AtomicIosParams {
             let idx = ParameterIndex::ALL[i];
             let _ = target.set(idx, f32::from_bits(slot.load(Ordering::Relaxed)));
         }
+        for (i, slot) in self.ext_values.iter().enumerate() {
+            let id = EXTENDED_PARAM_FIRST_ID + i as u32;
+            let _ = target.set_extended_param(id, f32::from_bits(slot.load(Ordering::Relaxed)));
+        }
         *last_gen = gen;
         true
     }
@@ -167,6 +358,14 @@ struct RealtimeRenderState {
     graph: AudioGraph,
     cached_params: ParamSnapshot,
     last_param_gen: u64,
+    last_transport_gen: u64,
+}
+
+/// Off-RT SPSC raw-DI pitch detector owned by the UI telemetry thread.
+struct IosTunerPoller {
+    consumer: TunerConsumer,
+    processor: TunerProcessor,
+    sample_rate: f64,
 }
 
 #[derive(Debug, Clone)]
@@ -197,29 +396,34 @@ struct SerializedIosState {
 }
 
 const fn default_state_version() -> u32 {
-    1
+    2
 }
 
 fn default_file_string() -> String {
     STATE_DEFAULT_FILE.to_owned()
 }
 
-/// Opaque C-ABI handle owning the AIDA-X audio engine, lock-free parameter bridge,
-/// background file loader, and UI meter ballistics (`AidaIosGraph *` in C/Swift).
+/// Opaque C-ABI handle owning the AIDA-X audio engine, lock-free parameter/transport bridge,
+/// background file loader, off-RT tuner pitch engine, and UI meter ballistics (`AidaIosGraph *`
+/// in C/Swift).
 pub struct AidaIosGraph {
     rt: UnsafeCell<RealtimeRenderState>,
     params: AtomicIosParams,
+    transport: AtomicIosTransport,
     outputs: Arc<EngineOutputs>,
     loader: FileLoader,
     files: Mutex<PersistedFiles>,
     ui_meters: Mutex<(MeterBallistics, MeterBallistics)>,
+    tuner_poller: Mutex<IosTunerPoller>,
 }
 
 // SAFETY: `rt` (`RealtimeRenderState`) is only mutated inside `aidadx_ios_graph_prepare` /
 // `aidadx_ios_graph_reset` (while CoreAudio render resources are unallocated/stopped) or inside
 // `aidadx_ios_graph_process_stereo` on the serialized CoreAudio render callback thread. All
-// cross-thread UI/host operations (`set_param`, `get_param`, `poll_meters`, `load_model`,
-// `load_cabinet`, `save_state_json`, `load_state_json`) use wait-free atomics or UI-only mutexes.
+// cross-thread UI/host operations (`set_param`, `get_param`, `set_transport`, `set_manual_bpm`,
+// `latency_samples`, `poll_meters`, `poll_telemetry`, `load_model`, `load_cabinet`,
+// `save_state_json`, `load_state_json`) use wait-free atomics, SPSC ring transfer, or UI-only
+// mutexes.
 unsafe impl Send for AidaIosGraph {}
 unsafe impl Sync for AidaIosGraph {}
 
@@ -259,12 +463,106 @@ fn parameter_index_from_u32(address: u32) -> Option<ParameterIndex> {
     ParameterIndex::ALL.get(address as usize).copied()
 }
 
+#[inline]
+const fn extended_slot_from_id(id: u32) -> Option<usize> {
+    if id >= EXTENDED_PARAM_FIRST_ID && id <= EXTENDED_PARAM_LAST_ID {
+        Some((id - EXTENDED_PARAM_FIRST_ID) as usize)
+    } else {
+        None
+    }
+}
+
+fn extended_descriptor_by_slot(slot: u32) -> Option<&'static ExtendedParamDescriptor> {
+    let idx = slot as usize;
+    if idx < GATE_PARAM_COUNT {
+        return GATE_PARAMETERS.get(idx);
+    }
+    let idx = idx - GATE_PARAM_COUNT;
+    if idx < TUNER_PARAM_COUNT {
+        return TUNER_PARAMETERS.get(idx);
+    }
+    let idx = idx - TUNER_PARAM_COUNT;
+    if idx < DELAY_PARAM_COUNT {
+        return DELAY_PARAMETERS.get(idx);
+    }
+    let idx = idx - DELAY_PARAM_COUNT;
+    REVERB_PARAMETERS.get(idx)
+}
+
+fn extended_enum_count(id: u32) -> u32 {
+    match id {
+        GATE_POS_ID => GatePosition::ALL.len() as u32,
+        GATE_MODE_ID => GateMode::ALL.len() as u32,
+        TUNER_DISPLAY_ID => 2,
+        TUNER_ACCIDENTALS_ID => 2,
+        DELAY_MODE_ID => DelayMode::COUNT as u32,
+        DELAY_SUBDIV_ID => DelaySubdiv::COUNT as u32,
+        REVERB_MODE_ID => ReverbMode::COUNT as u32,
+        REVERB_COLOR_ID => ReverbColor::COUNT as u32,
+        _ => 0,
+    }
+}
+
+fn extended_enum_label(id: u32, enum_index: u32) -> Option<&'static str> {
+    match id {
+        GATE_POS_ID => GatePosition::ALL
+            .get(enum_index as usize)
+            .map(|v| v.label()),
+        GATE_MODE_ID => GateMode::ALL.get(enum_index as usize).map(|v| v.label()),
+        TUNER_DISPLAY_ID => match enum_index {
+            0 => Some(TunerDisplayMode::Needle.label()),
+            1 => Some(TunerDisplayMode::Strobe.label()),
+            _ => None,
+        },
+        TUNER_ACCIDENTALS_ID => match enum_index {
+            0 => Some(TunerAccidentals::Sharp.label()),
+            1 => Some(TunerAccidentals::Flat.label()),
+            _ => None,
+        },
+        DELAY_MODE_ID => DelayMode::ALL.get(enum_index as usize).map(|v| v.label()),
+        DELAY_SUBDIV_ID => DelaySubdiv::ALL.get(enum_index as usize).map(|v| v.label()),
+        REVERB_MODE_ID => ReverbMode::ALL.get(enum_index as usize).map(|v| v.label()),
+        REVERB_COLOR_ID => ReverbColor::ALL.get(enum_index as usize).map(|v| v.label()),
+        _ => None,
+    }
+}
+
+fn fill_extended_descriptor(desc: &ExtendedParamDescriptor) -> AidaIosParamDescriptor {
+    let mut c_desc = AidaIosParamDescriptor {
+        address: desc.id,
+        symbol: [0; 32],
+        name: [0; 32],
+        unit: [0; 16],
+        min_value: desc.min,
+        max_value: desc.max,
+        default_value: desc.default,
+        enum_count: extended_enum_count(desc.id),
+        is_output: false,
+        is_boolean: desc.is_bool,
+        is_integer: desc.is_discrete(),
+        is_bypass: false,
+        is_automatable: true,
+    };
+    write_c_buf(&mut c_desc.symbol, desc.symbol);
+    write_c_buf(&mut c_desc.name, desc.name);
+    write_c_buf(&mut c_desc.unit, desc.unit);
+    c_desc
+}
+
 // ==================== PARAMETER INTROSPECTION C-ABI ====================
 
-/// Returns the total number of canonical AIDA-X parameters (`24`: `0..=20` inputs, `21..=23` outputs).
+/// Returns the total number of canonical legacy AIDA-X parameters (`24`: `0..=20` inputs,
+/// `21..=23` outputs).
 #[no_mangle]
 pub extern "C" fn aidadx_ios_param_count() -> u32 {
     PARAMETER_COUNT as u32
+}
+
+/// Returns the total number of extended DSP/FX parameters (`52`: `24..=34` Gate, `35..=39` Tuner,
+/// `40..=55` Delay, `56..=75` Reverb).
+#[no_mangle]
+pub extern "C" fn aidadx_ios_extended_param_count() -> u32 {
+    EXTENDED_PARAM_COUNT as u32
 }
 
 /// Populates `out_desc` from [`aidadx_core::pipeline::PARAMETERS`] at `index` (`0..24`).
@@ -309,8 +607,30 @@ pub unsafe extern "C" fn aidadx_ios_param_descriptor(
     true
 }
 
-/// Copies the `enum_index`-th discrete label of parameter `index` into `out_buf` (NUL-terminated)
-/// and returns the required byte count including NUL (`0` if out of range).
+/// Populates `out_desc` from extended DSP/FX descriptor tables (`slot` in `0..52`, producing
+/// canonical `address` values `24..=75`).
+///
+/// # Safety
+/// `out_desc` must point to a valid writable [`AidaIosParamDescriptor`].
+#[no_mangle]
+pub unsafe extern "C" fn aidadx_ios_extended_param_descriptor(
+    slot: u32,
+    out_desc: *mut AidaIosParamDescriptor,
+) -> bool {
+    let Some(desc) = extended_descriptor_by_slot(slot) else {
+        return false;
+    };
+    if out_desc.is_null() {
+        return false;
+    }
+    unsafe {
+        *out_desc = fill_extended_descriptor(desc);
+    }
+    true
+}
+
+/// Copies the `enum_index`-th discrete label of legacy parameter `index` (`0..24`) into `out_buf`
+/// (NUL-terminated) and returns the required byte count including NUL (`0` if out of range).
 ///
 /// # Safety
 /// If `out_buf` is non-null, it must point to at least `buf_cap` writable bytes.
@@ -330,9 +650,27 @@ pub unsafe extern "C" fn aidadx_ios_param_enum_label(
     unsafe { copy_str_to_caller(label, out_buf, buf_cap) }
 }
 
-/// Formats `plain_value` for parameter `index` using the canonical Comp 3 rules
-/// (`"+0.0 dB"`, `"305 Hz"`, `"0.71"`, `"Off"` at `0.0` for `ANTIALIASING`, `"66%"`, etc.)
-/// into `out_buf` and returns the required byte length including NUL.
+/// Copies the `enum_index`-th discrete label of extended parameter `address` (`24..=75`) into
+/// `out_buf` (NUL-terminated) and returns the required byte count including NUL (`0` if out of
+/// range).
+///
+/// # Safety
+/// If `out_buf` is non-null, it must point to at least `buf_cap` writable bytes.
+#[no_mangle]
+pub unsafe extern "C" fn aidadx_ios_extended_param_enum_label(
+    address: u32,
+    enum_index: u32,
+    out_buf: *mut c_char,
+    buf_cap: usize,
+) -> usize {
+    let Some(label) = extended_enum_label(address, enum_index) else {
+        return 0;
+    };
+    unsafe { copy_str_to_caller(label, out_buf, buf_cap) }
+}
+
+/// Formats `plain_value` for any parameter address (`0..=23` legacy or `24..=75` extended) using
+/// the canonical Comp 3 rules into `out_buf` and returns the required byte length including NUL.
 ///
 /// # Safety
 /// If `out_buf` is non-null, it must point to at least `buf_cap` writable bytes.
@@ -343,29 +681,41 @@ pub unsafe extern "C" fn aidadx_ios_format_param_value(
     out_buf: *mut c_char,
     buf_cap: usize,
 ) -> usize {
-    let Some(param) = parameter_index_from_u32(index) else {
-        return 0;
-    };
-    let formatted = format_param_value(param, plain_value, false);
-    unsafe { copy_str_to_caller(&formatted, out_buf, buf_cap) }
+    if let Some(param) = parameter_index_from_u32(index) {
+        let formatted = format_param_value(param, plain_value, false);
+        return unsafe { copy_str_to_caller(&formatted, out_buf, buf_cap) };
+    }
+    if extended_param_descriptor(index).is_some() {
+        let formatted = format_extended_param_value(index, plain_value);
+        return unsafe { copy_str_to_caller(&formatted, out_buf, buf_cap) };
+    }
+    0
 }
 
-/// Converts a plain parameter value into a normalized `[0.0..1.0]` rotary/slider coordinate.
+/// Converts a plain parameter value (`0..=23` or `24..=75`) into a normalized `[0.0..1.0]`
+/// rotary/slider coordinate.
 #[no_mangle]
 pub extern "C" fn aidadx_ios_plain_to_normalized(index: u32, plain_value: f32) -> f32 {
-    let Some(desc) = PARAMETERS.get(index as usize) else {
-        return 0.0;
-    };
-    plain_to_normalized(desc, plain_value)
+    if let Some(desc) = PARAMETERS.get(index as usize) {
+        return plain_to_normalized(desc, plain_value);
+    }
+    if let Some(desc) = extended_param_descriptor(index) {
+        return extended_plain_to_normalized(desc, plain_value);
+    }
+    0.0
 }
 
-/// Converts a normalized `[0.0..1.0]` rotary/slider coordinate into plain parameter units.
+/// Converts a normalized `[0.0..1.0]` rotary/slider coordinate into plain parameter units
+/// (`0..=23` or `24..=75`).
 #[no_mangle]
 pub extern "C" fn aidadx_ios_normalized_to_plain(index: u32, normalized: f32) -> f32 {
-    let Some(desc) = PARAMETERS.get(index as usize) else {
-        return 0.0;
-    };
-    normalized_to_plain(desc, normalized)
+    if let Some(desc) = PARAMETERS.get(index as usize) {
+        return normalized_to_plain(desc, normalized);
+    }
+    if let Some(desc) = extended_param_descriptor(index) {
+        return extended_normalized_to_plain(desc, normalized);
+    }
+    0.0
 }
 
 // ==================== GRAPH LIFECYCLE & REAL-TIME AUDIO C-ABI ====================
@@ -384,11 +734,14 @@ pub extern "C" fn aidadx_ios_graph_create(
     };
     let safe_block = (max_block_size as usize).clamp(16, 8_192);
 
-    let graph = AudioGraph::builder()
+    let mut graph = AudioGraph::builder()
         .sample_rate(safe_sr)
         .max_block_size(safe_block)
         .background_loader(false)
         .build();
+
+    let (tuner_tap, tuner_consumer) = create_tuner_ring(DEFAULT_TUNER_RING_CAPACITY);
+    graph.set_tuner_tap(tuner_tap);
 
     let initial_params = graph.params();
     let outputs = graph.outputs();
@@ -401,17 +754,27 @@ pub extern "C" fn aidadx_ios_graph_create(
     );
     loader.request_cabinet(FileSource::Default, safe_sr, false);
 
+    let transport = AtomicIosTransport::new();
+    graph.set_transport(transport.current_context());
+
     let handle = AidaIosGraph {
         rt: UnsafeCell::new(RealtimeRenderState {
             graph,
             cached_params: initial_params,
             last_param_gen: 0,
+            last_transport_gen: 0,
         }),
         params: AtomicIosParams::new(&initial_params, safe_sr),
+        transport,
         outputs,
         loader,
         files: Mutex::new(PersistedFiles::default()),
         ui_meters: Mutex::new((MeterBallistics::new(), MeterBallistics::new())),
+        tuner_poller: Mutex::new(IosTunerPoller {
+            consumer: tuner_consumer,
+            processor: TunerProcessor::new(safe_sr),
+            sample_rate: safe_sr,
+        }),
     };
 
     Box::into_raw(Box::new(handle))
@@ -461,7 +824,11 @@ pub unsafe extern "C" fn aidadx_ios_graph_prepare(
     let current = this.params.snapshot();
     rt.cached_params = current;
     rt.graph.set_params(&current);
+    rt.graph.set_transport(this.transport.current_context());
     rt.graph.prepare(safe_sr, safe_block);
+    this.params
+        .latency_samples
+        .store(rt.graph.latency_samples() as u32, Ordering::Release);
     this.loader.reload_cabinet_for_sample_rate(safe_sr);
 }
 
@@ -478,15 +845,16 @@ pub unsafe extern "C" fn aidadx_ios_graph_reset(handle: *mut AidaIosGraph) {
     let this = unsafe { &*handle };
     let rt = unsafe { &mut *this.rt.get() };
     rt.graph.reset();
+    this.params
+        .latency_samples
+        .store(rt.graph.latency_samples() as u32, Ordering::Release);
 }
 
 /// Real-time stereo render entry point called from `AUInternalRenderBlock`.
 ///
 /// - Zero heap allocations, zero frees, zero mutexes.
-/// - Polls any pending parameter edits from `AtomicIosParams` wait-free.
-/// - Copies `in_left` (`frames` samples, or silence if null) into `out_left`, runs the mono-in
-///   neural amp + convolver chain, and mirrors the output into `out_right` (if non-null and
-///   distinct from `out_left`).
+/// - Polls any pending parameter and transport edits wait-free.
+/// - Runs the full signal chain (`GATE` -> `AMP` -> `EQ` -> `CAB` -> `DELAY` -> `REVERB` -> `OUT`).
 ///
 /// # Safety
 /// `handle` must be valid and serialized on the audio render thread; `out_left` must point to
@@ -511,6 +879,13 @@ pub unsafe extern "C" fn aidadx_ios_graph_process_stereo(
         .poll_into(&mut rt.last_param_gen, &mut rt.cached_params)
     {
         rt.graph.set_params(&rt.cached_params);
+        this.params
+            .latency_samples
+            .store(rt.graph.latency_samples() as u32, Ordering::Release);
+    }
+
+    if let Some(transport) = this.transport.poll_into(&mut rt.last_transport_gen) {
+        rt.graph.set_transport(transport);
     }
 
     unsafe {
@@ -530,10 +905,10 @@ pub unsafe extern "C" fn aidadx_ios_graph_process_stereo(
     }
 }
 
-// ==================== LOCK-FREE PARAMETERS & METERS C-ABI ====================
+// ==================== LOCK-FREE PARAMETERS, TRANSPORT & TELEMETRY C-ABI ====================
 
-/// Sets input parameter `address` (`0..=20`) in plain units via the wait-free atomic bridge.
-/// Safe to call from `AUParameterTree.implementorValueObserver`, SwiftUI, or MIDI threads.
+/// Sets input parameter `address` (`0..=20` legacy or `24..=75` extended) in plain units via the
+/// wait-free atomic bridge. Safe to call from `AUParameterTree`, render events, SwiftUI, or MIDI.
 ///
 /// # Safety
 /// `handle` must be null or a valid [`AidaIosGraph`] pointer.
@@ -546,15 +921,14 @@ pub unsafe extern "C" fn aidadx_ios_graph_set_param(
     if handle.is_null() {
         return false;
     }
-    let Some(idx) = parameter_index_from_u32(address) else {
-        return false;
-    };
     let this = unsafe { &*handle };
-    this.params.set(idx, plain_value)
+    if let Some(idx) = parameter_index_from_u32(address) {
+        return this.params.set_legacy(idx, plain_value);
+    }
+    this.params.set_extended(address, plain_value)
 }
 
-/// Reads any parameter (`0..=23`) in plain units wait-free (`0..=20` from atomic input cache,
-/// `21..=23` from lock-free [`EngineOutputs`]).
+/// Reads any parameter (`0..=23` legacy or `24..=75` extended) in plain units wait-free.
 ///
 /// # Safety
 /// `handle` must be null or a valid [`AidaIosGraph`] pointer.
@@ -566,15 +940,63 @@ pub unsafe extern "C" fn aidadx_ios_graph_get_param(
     if handle.is_null() {
         return 0.0;
     }
-    let Some(idx) = parameter_index_from_u32(address) else {
-        return 0.0;
-    };
     let this = unsafe { &*handle };
-    if let Some(v) = this.params.get(idx) {
-        v
-    } else {
-        this.outputs.value(idx).unwrap_or(0.0)
+    if let Some(idx) = parameter_index_from_u32(address) {
+        return if let Some(v) = this.params.get_legacy(idx) {
+            v
+        } else {
+            this.outputs.value(idx).unwrap_or(0.0)
+        };
     }
+    this.params.get_extended(address).unwrap_or(0.0)
+}
+
+/// Updates AUv3 host transport tempo/playback state wait-free (safe inside `AUInternalRenderBlock`).
+/// Pass `has_tempo = false` when no host tempo is available so manual Tap-Tempo BPM takes over.
+///
+/// # Safety
+/// `handle` must be null or a valid [`AidaIosGraph`] pointer.
+#[no_mangle]
+pub unsafe extern "C" fn aidadx_ios_graph_set_transport(
+    handle: *const AidaIosGraph,
+    tempo_bpm: f64,
+    has_tempo: bool,
+    is_playing: bool,
+) {
+    if handle.is_null() {
+        return;
+    }
+    let this = unsafe { &*handle };
+    this.transport.set_host(tempo_bpm, has_tempo, is_playing);
+}
+
+/// Sets the Standalone / fallback manual Tap-Tempo BPM wait-free (`20.0..=300.0`).
+///
+/// # Safety
+/// `handle` must be null or a valid [`AidaIosGraph`] pointer.
+#[no_mangle]
+pub unsafe extern "C" fn aidadx_ios_graph_set_manual_bpm(
+    handle: *const AidaIosGraph,
+    bpm: f64,
+) -> bool {
+    if handle.is_null() {
+        return false;
+    }
+    let this = unsafe { &*handle };
+    this.transport.set_manual_bpm(bpm)
+}
+
+/// Returns the current algorithmic latency in samples (e.g. Gate `1.5 ms` lookahead PDC) wait-free.
+///
+/// # Safety
+/// `handle` must be null or a valid [`AidaIosGraph`] pointer.
+#[no_mangle]
+pub unsafe extern "C" fn aidadx_ios_graph_latency_samples(handle: *const AidaIosGraph) -> u32 {
+    if handle.is_null() {
+        return 0;
+    }
+    let this = unsafe { &*handle };
+    this.params.latency_samples.load(Ordering::Acquire)
 }
 
 /// Reads the active [`ModelInputSize`] discriminant (`0 = Error`, `1 = Snapshot`,
@@ -606,10 +1028,97 @@ pub unsafe extern "C" fn aidadx_ios_graph_poll_meters(
         return false;
     }
     let this = unsafe { &*handle };
-    let (lin_in, lin_out) = this.outputs.take_meters();
-    let Ok(mut meters) = this.ui_meters.lock() else {
+    let Some(snap) = poll_meters_inner(this) else {
         return false;
     };
+    unsafe {
+        *out_snapshot = snap;
+    }
+    true
+}
+
+/// Polls full 60 fps UI telemetry (peak meters, Noise Gate GR/key/state, Chromatic Tuner MPM
+/// detection off-RT, Delay/Reverb tail levels, active BPM, and PDC latency) into `out_snapshot`.
+///
+/// # Safety
+/// `handle` and `out_snapshot` must be valid non-null pointers.
+#[no_mangle]
+pub unsafe extern "C" fn aidadx_ios_graph_poll_telemetry(
+    handle: *const AidaIosGraph,
+    out_snapshot: *mut AidaIosTelemetrySnapshot,
+) -> bool {
+    if handle.is_null() || out_snapshot.is_null() {
+        return false;
+    }
+    let this = unsafe { &*handle };
+    let Some(meters) = poll_meters_inner(this) else {
+        return false;
+    };
+
+    let gate = this.outputs.gate().snapshot();
+    let sample_rate =
+        f64::from_bits(this.params.sample_rate_bits.load(Ordering::Acquire)).max(8_000.0);
+    let tuner_active = this
+        .params
+        .get_extended(TUNER_ACTIVE_ID)
+        .is_some_and(|v| v > 0.5);
+    let tuner_ref_a4 = this
+        .params
+        .get_extended(TUNER_REF_A4_ID)
+        .unwrap_or(TUNER_REF_A4_DEFAULT);
+
+    let tuner = if let Ok(mut guard) = this.tuner_poller.lock() {
+        if (sample_rate - guard.sample_rate).abs() > 1e-3 {
+            guard.sample_rate = sample_rate;
+            guard.consumer.discard_all();
+            guard.processor.prepare(sample_rate);
+            this.outputs.tuner().clear();
+        }
+        if tuner_active {
+            guard.processor.set_ref_a4(tuner_ref_a4);
+            let inner = &mut *guard;
+            let _ = inner
+                .processor
+                .drain_ring(&mut inner.consumer, this.outputs.tuner());
+            this.outputs.tuner().snapshot()
+        } else {
+            guard.consumer.discard_all();
+            guard.processor.reset();
+            this.outputs.tuner().clear();
+            aidadx_core::pipeline::TunerTelemetrySnapshot::unlocked()
+        }
+    } else {
+        this.outputs.tuner().snapshot()
+    };
+
+    let transport = this.transport.current_context();
+    let snap = AidaIosTelemetrySnapshot {
+        meters,
+        gate_gr_db: gate.gain_reduction_db,
+        gate_key_db: gate.key_level_db,
+        gate_state: gate.state as u8,
+        tuner_freq_hz: tuner.freq_hz,
+        tuner_cents: tuner.cents,
+        tuner_clarity: tuner.clarity,
+        tuner_midi_note: tuner.midi_note,
+        tuner_locked: tuner.locked,
+        delay_tail_level: this.outputs.delay_tail_level(),
+        reverb_tail_level: this.outputs.reverb_tail_level(),
+        active_bpm: transport.tempo_bpm.unwrap_or(DEFAULT_MANUAL_BPM),
+        host_playing: transport.is_playing,
+        latency_samples: this.params.latency_samples.load(Ordering::Acquire),
+        sample_rate,
+    };
+
+    unsafe {
+        *out_snapshot = snap;
+    }
+    true
+}
+
+fn poll_meters_inner(this: &AidaIosGraph) -> Option<AidaIosMeterSnapshot> {
+    let (lin_in, lin_out) = this.outputs.take_meters();
+    let mut meters = this.ui_meters.lock().ok()?;
     let in_reading = meters.0.update(lin_in);
     let out_reading = meters.1.update(lin_out);
     drop(meters);
@@ -630,16 +1139,12 @@ pub unsafe extern "C" fn aidadx_ios_graph_poll_meters(
     };
     write_c_buf(&mut snap.in_db_text, &format_meter_db(&in_reading));
     write_c_buf(&mut snap.out_db_text, &format_meter_db(&out_reading));
-
-    unsafe {
-        *out_snapshot = snap;
-    }
-    true
+    Some(snap)
 }
 
 // ==================== BACKGROUND FILE LOADING & STATE C-ABI ====================
 
-/// Queues a non-blocking `.json` neural model load on the background [`FileLoader`].
+/// Queues a non-blocking `.json` / `.aidax` neural model load on the background [`FileLoader`].
 /// Pass `"default"` or `""` to load the bundled default model.
 ///
 /// # Safety
@@ -667,11 +1172,11 @@ pub unsafe extern "C" fn aidadx_ios_graph_load_model(
     }
     let p1 = this
         .params
-        .get(ParameterIndex::PARAM1)
+        .get_legacy(ParameterIndex::PARAM1)
         .unwrap_or(ParameterIndex::PARAM1.descriptor().default);
     let p2 = this
         .params
-        .get(ParameterIndex::PARAM2)
+        .get_legacy(ParameterIndex::PARAM2)
         .unwrap_or(ParameterIndex::PARAM2.descriptor().default);
     this.loader
         .request_model(FileSource::from_state(normalized), p1, p2, true);
@@ -758,8 +1263,8 @@ pub unsafe extern "C" fn aidadx_ios_graph_last_load_error(
     unsafe { copy_str_to_caller(&err, out_buf, buf_cap) }
 }
 
-/// Serializes the complete plugin state (`"json"`, `"cabinet"`, and all 21 parameter symbols)
-/// as UTF-8 JSON into `out_buf` for `AUAudioUnit.fullState` persistence.
+/// Serializes the complete plugin state (`"json"`, `"cabinet"`, and all parameter symbols `0..=20`
+/// and `24..=75`) as UTF-8 JSON into `out_buf` for `AUAudioUnit.fullState` persistence.
 ///
 /// Pass `out_buf = NULL` / `buf_cap = 0` to query the exact required buffer size (including NUL).
 ///
@@ -783,12 +1288,18 @@ pub unsafe extern "C" fn aidadx_ios_graph_save_state_json(
 
     let mut params_map = BTreeMap::new();
     for desc in PARAMETERS.iter().take(INPUT_PARAMETER_COUNT) {
-        let val = this.params.get(desc.index).unwrap_or(desc.default);
+        let val = this.params.get_legacy(desc.index).unwrap_or(desc.default);
         params_map.insert(desc.symbol.to_owned(), val);
+    }
+    for slot in 0..EXTENDED_PARAM_COUNT {
+        if let Some(desc) = extended_descriptor_by_slot(slot as u32) {
+            let val = this.params.get_extended(desc.id).unwrap_or(desc.default);
+            params_map.insert(desc.symbol.to_owned(), val);
+        }
     }
 
     let state = SerializedIosState {
-        version: 1,
+        version: default_state_version(),
         model_file,
         cabinet_file,
         params: params_map,
@@ -799,8 +1310,8 @@ pub unsafe extern "C" fn aidadx_ios_graph_save_state_json(
     unsafe { copy_str_to_caller(&json, out_buf, buf_cap) }
 }
 
-/// Restores `"json"`, `"cabinet"`, and all controllable parameters from a UTF-8 JSON state blob
-/// produced by [`aidadx_ios_graph_save_state_json`] (or a flat symbol/key JSON dictionary).
+/// Restores `"json"`, `"cabinet"`, and all controllable parameters (`0..=20` and optional
+/// extended `24..=75`, keeping safe bypassed defaults for legacy v1.x JSON states) from UTF-8 JSON.
 ///
 /// # Safety
 /// `handle` must be valid and `json_utf8` must be a valid NUL-terminated UTF-8 C string.
@@ -835,7 +1346,21 @@ pub unsafe extern "C" fn aidadx_ios_graph_load_state_json(
             .or_else(|| param_source.get(desc.name))
             .and_then(serde_json::Value::as_f64)
         {
-            let _ = this.params.set(desc.index, val as f32);
+            let _ = this.params.set_legacy(desc.index, val as f32);
+        }
+    }
+    for slot in 0..EXTENDED_PARAM_COUNT {
+        if let Some(desc) = extended_descriptor_by_slot(slot as u32) {
+            if let Some(val) = param_source
+                .get(desc.symbol)
+                .or_else(|| param_source.get(desc.name))
+                .and_then(serde_json::Value::as_f64)
+            {
+                let _ = this.params.set_extended(desc.id, val as f32);
+            } else {
+                // Restore canonical safe default for missing extended keys (legacy v1.x parity).
+                let _ = this.params.set_extended(desc.id, desc.default);
+            }
         }
     }
 
@@ -866,11 +1391,11 @@ pub unsafe extern "C" fn aidadx_ios_graph_load_state_json(
 
     let p1 = this
         .params
-        .get(ParameterIndex::PARAM1)
+        .get_legacy(ParameterIndex::PARAM1)
         .unwrap_or(ParameterIndex::PARAM1.descriptor().default);
     let p2 = this
         .params
-        .get(ParameterIndex::PARAM2)
+        .get_legacy(ParameterIndex::PARAM2)
         .unwrap_or(ParameterIndex::PARAM2.descriptor().default);
     let sr = f64::from_bits(this.params.sample_rate_bits.load(Ordering::Acquire)).max(8_000.0);
 

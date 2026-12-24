@@ -1,5 +1,5 @@
 /*
- * Real-time C / Objective-C `AUInternalRenderBlock` implementation (`TICKET-011`).
+ * Real-time C / Objective-C `AUInternalRenderBlock` implementation (`TICKET-011`, `TICKET-039`).
  *
  * Zero Swift ARC, zero heap allocations, zero locks inside the returned render block.
  */
@@ -56,8 +56,13 @@ static inline void AidaApplyRealtimeEvents(AidaIosGraph *graph, const AURenderEv
 
 AUInternalRenderBlock AidaCreateInternalRenderBlock(
     AidaIosGraph *graph,
-    AidaRenderScratch *scratch)
+    AidaRenderScratch *scratch,
+    AUHostMusicalContextBlock musicalContextBlock,
+    AUHostTransportStateBlock transportStateBlock)
 {
+    AUHostMusicalContextBlock cachedMusical = [musicalContextBlock copy];
+    AUHostTransportStateBlock cachedTransport = [transportStateBlock copy];
+
     return ^AUAudioUnitStatus(
         AudioUnitRenderActionFlags *actionFlags,
         const AudioTimeStamp *timestamp,
@@ -79,6 +84,34 @@ AUInternalRenderBlock AidaCreateInternalRenderBlock(
 
         if (realtimeEventListHead != NULL) {
             AidaApplyRealtimeEvents(graph, realtimeEventListHead);
+        }
+
+        if (cachedMusical != nil || cachedTransport != nil) {
+            double tempo = 0.0;
+            bool hasTempo = false;
+            bool isPlaying = false;
+
+            if (cachedMusical != nil) {
+                double tsNum = 0.0;
+                NSInteger tsDen = 0;
+                double currentBeat = 0.0;
+                NSInteger sampleOffset = 0;
+                double cycleStart = 0.0;
+                if (cachedMusical(&tempo, &tsNum, &tsDen, &currentBeat, &sampleOffset, &cycleStart) &&
+                    tempo >= 20.0 && tempo <= 300.0) {
+                    hasTempo = true;
+                }
+            }
+            if (cachedTransport != nil) {
+                AUHostTransportStateFlags flags = 0;
+                double samplePos = 0.0;
+                double cycleStart = 0.0;
+                double cycleEnd = 0.0;
+                if (cachedTransport(&flags, &samplePos, &cycleStart, &cycleEnd)) {
+                    isPlaying = (flags & AUHostTransportStateMoving) != 0;
+                }
+            }
+            aidadx_ios_graph_set_transport(graph, tempo, hasTempo, isPlaying);
         }
 
         /* Ensure host output buffer pointers are populated before pulling or writing. */

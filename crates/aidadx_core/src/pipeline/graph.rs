@@ -304,6 +304,14 @@ impl AudioGraph {
         self.engine.latency_samples()
     }
 
+    /// Replaces the internal SPSC raw-DI tuner producer so hosts (e.g. `aidadx_ios`) can
+    /// drain a paired [`super::tuner::TunerConsumer`] on a UI thread concurrently with rendering.
+    ///
+    /// Call only while audio rendering is stopped (e.g. during graph initialization).
+    pub fn set_tuner_tap(&mut self, tap: super::tuner::TunerTap) {
+        self.engine.set_tuner_tap(tap);
+    }
+
     /// Drains queued raw DI samples from the tuner ring buffer off the audio thread, updates
     /// [`EngineOutputs::tuner`], and returns the latest [`TunerTelemetrySnapshot`].
     pub fn poll_tuner(&mut self) -> TunerTelemetrySnapshot {

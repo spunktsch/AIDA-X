@@ -292,6 +292,14 @@ impl AidaEngine {
         self.gate.is_idle()
     }
 
+    /// Replaces the internal SPSC raw-DI [`TunerTap`] producer so a host (e.g. `aidadx_ios`)
+    /// can drain its paired [`TunerConsumer`] safely off the real-time render thread.
+    ///
+    /// Call only while audio rendering is stopped (e.g. during graph initialization).
+    pub fn set_tuner_tap(&mut self, tap: TunerTap) {
+        self.tuner_tap = tap;
+    }
+
     /// Updates host/internal transport tempo metadata for the Stereo Delay (`TICKET-029`).
     /// Real-time safe (zero allocations).
     #[inline]

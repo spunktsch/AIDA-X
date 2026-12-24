@@ -3,10 +3,12 @@
  *
  * Exposes:
  *  - Comp 3 HiDPI PNG plate & TrueType TTF font byte-slice accessors (`TICKET-014`)
- *  - Dynamic `AUParameterTree` introspection directly from `aidadx_core::pipeline::PARAMETERS`
+ *  - Dynamic `AUParameterTree` introspection directly from `aidadx_core::pipeline`
+ *    (legacy `0..=23` + extended DSP/FX `24..=75`: Gate, Tuner, Stereo Delay, Vintage Reverb)
  *  - Lock-free real-time stereo `AudioGraph` DSP (`create`, `destroy`, `prepare`, `reset`,
- *    `process_stereo`), atomic parameter access, 60 fps `MeterBallistics` polling, background
- *    `.json` / `.wav` / `.flac` file loading, and JSON `fullState` serialization (`TICKET-011`).
+ *    `process_stereo`), atomic parameter & transport bridges, PDC latency query, 60 fps
+ *    meters + Gate/Tuner/Delay/Reverb telemetry polling, background `.json`/`.aidax`/`.wav`/`.flac`
+ *    file loading, and JSON `fullState` serialization (`TICKET-011`, `TICKET-039`).
  */
 
 #ifndef AIDADX_IOS_H
@@ -20,10 +22,10 @@
 extern "C" {
 #endif
 
-/* Opaque handle owning the real-time AudioGraph, lock-free parameter bridge, and FileLoader. */
+/* Opaque handle owning the real-time AudioGraph, lock-free parameter/transport bridge, and FileLoader. */
 typedef struct AidaIosGraph AidaIosGraph;
 
-/* Static metadata for one canonical AIDA-X parameter (`0..=23`), generated from Rust `PARAMETERS`. */
+/* Static metadata for one AIDA-X parameter (`0..=23` legacy or `24..=75` extended). */
 typedef struct AidaIosParamDescriptor {
     uint32_t address;
     char symbol[32];
@@ -55,17 +57,42 @@ typedef struct AidaIosMeterSnapshot {
     char out_db_text[16];
 } AidaIosMeterSnapshot;
 
+/* Extended 60 fps UI telemetry snapshot (meters, Gate, Tuner, Delay/Reverb tails, transport, PDC). */
+typedef struct AidaIosTelemetrySnapshot {
+    AidaIosMeterSnapshot meters;
+    float gate_gr_db;
+    float gate_key_db;
+    uint8_t gate_state;        /* 0 = Closed, 1 = HoldRelease, 2 = Open */
+    float tuner_freq_hz;
+    float tuner_cents;
+    float tuner_clarity;
+    int32_t tuner_midi_note;   /* -1 = unlocked/cleared */
+    bool tuner_locked;
+    float delay_tail_level;
+    float reverb_tail_level;
+    double active_bpm;
+    bool host_playing;
+    uint32_t latency_samples;
+    double sample_rate;
+} AidaIosTelemetrySnapshot;
+
 /* --- Embedded Comp 3 Asset Slice Accessors (TICKET-014) --- */
 bool aidadx_ios_plate_png(uint8_t plate_index, const uint8_t **out_ptr, size_t *out_len);
 bool aidadx_ios_font_ttf(uint8_t font_index, const uint8_t **out_ptr, size_t *out_len);
 
 /* --- Single-Source AUParameterTree Introspection & Formatting --- */
 uint32_t aidadx_ios_param_count(void);
+uint32_t aidadx_ios_extended_param_count(void);
 bool aidadx_ios_param_descriptor(uint32_t index, AidaIosParamDescriptor *out_desc);
+bool aidadx_ios_extended_param_descriptor(uint32_t slot, AidaIosParamDescriptor *out_desc);
 size_t aidadx_ios_param_enum_label(uint32_t index,
                                    uint32_t enum_index,
                                    char *out_buf,
                                    size_t buf_cap);
+size_t aidadx_ios_extended_param_enum_label(uint32_t address,
+                                            uint32_t enum_index,
+                                            char *out_buf,
+                                            size_t buf_cap);
 size_t aidadx_ios_format_param_value(uint32_t index,
                                      float plain_value,
                                      char *out_buf,
@@ -84,11 +111,19 @@ void aidadx_ios_graph_process_stereo(AidaIosGraph *handle,
                                      float *out_right,
                                      uint32_t frames);
 
-/* --- Wait-Free Parameter & 60 fps Meter Polling --- */
+/* --- Wait-Free Parameters (`0..=75`), Transport, PDC Latency & 60 fps Telemetry --- */
 bool aidadx_ios_graph_set_param(const AidaIosGraph *handle, uint32_t address, float plain_value);
 float aidadx_ios_graph_get_param(const AidaIosGraph *handle, uint32_t address);
+void aidadx_ios_graph_set_transport(const AidaIosGraph *handle,
+                                    double tempo_bpm,
+                                    bool has_tempo,
+                                    bool is_playing);
+bool aidadx_ios_graph_set_manual_bpm(const AidaIosGraph *handle, double bpm);
+uint32_t aidadx_ios_graph_latency_samples(const AidaIosGraph *handle);
 uint8_t aidadx_ios_graph_model_input_size(const AidaIosGraph *handle);
 bool aidadx_ios_graph_poll_meters(const AidaIosGraph *handle, AidaIosMeterSnapshot *out_snapshot);
+bool aidadx_ios_graph_poll_telemetry(const AidaIosGraph *handle,
+                                     AidaIosTelemetrySnapshot *out_snapshot);
 
 /* --- Background Model / Cabinet IR Loading & JSON fullState Persistence --- */
 bool aidadx_ios_graph_load_model(const AidaIosGraph *handle, const char *utf8_path);
