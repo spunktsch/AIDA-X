@@ -116,6 +116,34 @@ fn ios_xcodegen_plists_and_swift_sources_match_auv3_and_ffi_contracts() {
     assert!(shell_swift.contains("AidaDelayStageView"));
     assert!(shell_swift.contains("AidaReverbStageView"));
 
+    // 8. Live Tuner, User Rigs, .aidax Picker & AVRoutePickerView I/O Sheet (`TICKET-042`)
+    assert!(picker_swift.contains("aidax"));
+    assert!(picker_swift.contains("flac"));
+    let tuner_swift =
+        fs::read_to_string(ios_root.join("Shared/UI/AidaTunerOverlayView.swift")).unwrap();
+    assert!(tuner_swift.contains("STROBE"));
+    assert!(tuner_swift.contains("NEEDLE"));
+    assert!(tuner_swift.contains("432.0"));
+    assert!(tuner_swift.contains("440.0"));
+    assert!(tuner_swift.contains("442.0"));
+    assert!(tuner_swift.contains("MUTE OUTPUT"));
+    assert!(tuner_swift.contains("AidaHaptics.successLock()"));
+    assert!(tuner_swift.contains("accessibilityReduceMotion"));
+
+    let rigs_swift =
+        fs::read_to_string(ios_root.join("Shared/UI/AidaRigsSheetView.swift")).unwrap();
+    assert!(rigs_swift.contains("saveCurrentRig"));
+    assert!(rigs_swift.contains("renameUserRig"));
+    assert!(rigs_swift.contains("deleteUserRig"));
+
+    let io_swift =
+        fs::read_to_string(ios_root.join("Shared/UI/AidaFineTuneIOSheetView.swift")).unwrap();
+    assert!(io_swift.contains("AVRoutePickerView"));
+    assert!(io_swift.contains("HOST AUDIO STATUS (AUv3)"));
+
+    let project_yml = fs::read_to_string(ios_root.join("project.yml")).unwrap();
+    assert!(project_yml.contains("AVKit.framework"));
+
     assert!(repo_root.join("scripts/build-ios.sh").is_file());
     assert!(ios_root.join("project.yml").is_file());
 }

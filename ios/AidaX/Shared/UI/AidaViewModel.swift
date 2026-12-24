@@ -10,6 +10,32 @@ public struct AidaPresetItem: Identifiable, Equatable {
     public var id: String { stateValue }
 }
 
+/// Saved user Rig encapsulating complete parameter state (`0..=75`) and model/cabinet paths.
+public struct AidaUserRig: Identifiable, Codable, Equatable {
+    public let id: UUID
+    public var name: String
+    public var stateJson: String
+    public var modelName: String
+    public var cabinetName: String
+    public var updatedAt: Date
+
+    public init(
+        id: UUID = UUID(),
+        name: String,
+        stateJson: String,
+        modelName: String,
+        cabinetName: String,
+        updatedAt: Date = Date()
+    ) {
+        self.id = id
+        self.name = name
+        self.stateJson = stateJson
+        self.modelName = modelName
+        self.cabinetName = cabinetName
+        self.updatedAt = updatedAt
+    }
+}
+
 /// Canonical 6-block compact iOS signal-chain order (`GATE -> AMP -> EQ -> CAB -> DELAY -> REVERB`).
 public enum AidaSignalBlock: String, CaseIterable, Identifiable {
     case gate
@@ -173,11 +199,13 @@ public final class AidaViewModel: ObservableObject {
     @Published public var showFineTuneSheet: Bool = false
     @Published public var showAudioSettingsSheet: Bool = false
     @Published public private(set) var loaderErrorBanner: String?
+    @Published public private(set) var userRigs: [AidaUserRig] = []
 
     private weak var audioUnit: AidaAudioUnit?
     private var parameterTree: AUParameterTree?
     private var observerToken: AUParameterObserverToken?
     private var tapTimestamps: [TimeInterval] = []
+    private static let userRigsDefaultsKey = "aida_x_user_rigs_v1"
 
     public init(audioUnit: AidaAudioUnit? = nil) {
         AidaTheme.registerBundledFontsIfNeeded()
@@ -188,6 +216,7 @@ public final class AidaViewModel: ObservableObject {
             }
         }
         refreshStoredPresets()
+        loadUserRigs()
         if let audioUnit {
             attach(audioUnit: audioUnit)
         }
@@ -573,5 +602,68 @@ public final class AidaViewModel: ObservableObject {
             items.append(AidaPresetItem(displayName: url.lastPathComponent, stateValue: url.path))
         }
         return items
+    }
+
+    // MARK: - User Rig Persistence (`0..=75` + model/IR paths)
+
+    public func saveCurrentRig(name: String) {
+        let modelName = modelPresets.indices.contains(selectedModelIndex)
+            ? modelPresets[selectedModelIndex].displayName
+            : "default"
+        let cabinetName = cabinetPresets.indices.contains(selectedCabinetIndex)
+            ? cabinetPresets[selectedCabinetIndex].displayName
+            : "default"
+        let stateJson = audioUnit?.exportStateJsonString() ?? "{}"
+        let rig = AidaUserRig(
+            name: name,
+            stateJson: stateJson,
+            modelName: modelName,
+            cabinetName: cabinetName,
+            updatedAt: Date()
+        )
+        userRigs.insert(rig, at: 0)
+        persistUserRigs()
+    }
+
+    public func loadUserRig(_ rig: AidaUserRig) {
+        guard let au = audioUnit else { return }
+        au.restoreStateJsonString(rig.stateJson)
+        if let tree = parameterTree {
+            for param in tree.allParameters {
+                plainValues[UInt32(param.address)] = param.value
+            }
+        }
+        syncSelectedFilePathsFromAudioUnit()
+        pollMetersTick()
+    }
+
+    public func renameUserRig(id: UUID, newName: String) {
+        guard let idx = userRigs.firstIndex(where: { $0.id == id }) else { return }
+        userRigs[idx].name = newName
+        userRigs[idx].updatedAt = Date()
+        persistUserRigs()
+    }
+
+    public func deleteUserRig(id: UUID) {
+        userRigs.removeAll { $0.id == id }
+        persistUserRigs()
+    }
+
+    private func sharedDefaults() -> UserDefaults {
+        UserDefaults(suiteName: AidaAudioUnit.appGroupIdentifier) ?? .standard
+    }
+
+    private func loadUserRigs() {
+        guard let data = sharedDefaults().data(forKey: Self.userRigsDefaultsKey),
+              let decoded = try? JSONDecoder().decode([AidaUserRig].self, from: data)
+        else {
+            return
+        }
+        userRigs = decoded
+    }
+
+    private func persistUserRigs() {
+        guard let encoded = try? JSONEncoder().encode(userRigs) else { return }
+        sharedDefaults().set(encoded, forKey: Self.userRigsDefaultsKey)
     }
 }

@@ -31,7 +31,11 @@ public enum AidaFileSlotKind: Identifiable {
     public var allowedContentTypes: [UTType] {
         switch self {
         case .neuralModel:
-            return [.json]
+            var types: [UTType] = [.json]
+            if let aidax = UTType(filenameExtension: "aidax") {
+                types.append(aidax)
+            }
+            return types
         case .cabinetIR:
             var types: [UTType] = [.wav, .audio]
             if let flac = UTType(filenameExtension: "flac") {
@@ -45,7 +49,7 @@ public enum AidaFileSlotKind: Identifiable {
         let lower = ext.lowercased()
         switch self {
         case .neuralModel:
-            return lower == "json"
+            return lower == "json" || lower == "aidax"
         case .cabinetIR:
             return lower == "wav" || lower == "flac"
         }
