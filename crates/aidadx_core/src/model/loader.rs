@@ -33,12 +33,17 @@ pub fn detect_hidden_size_from_config(config: &ModelConfig) -> usize {
 }
 
 /// Runtime architecture detection, the equivalent of `custom_model_creator` in C++.
+/// Recognizes both the 54 single-layer RNNs (`ModelArch::ALL`) and the 36 stacked
+/// 2/3-layer RNNs (`ModelArch::ALL_V1_2`).
 pub fn detect_arch_from_config(config: &ModelConfig) -> ModelResult<ModelArch> {
     let input_size = config.input_size();
     if input_size > MAX_INPUT_SIZE {
         return Err(ModelError::Unsupported(format!(
             "input size {input_size} (max {MAX_INPUT_SIZE})"
         )));
+    }
+    if config.layers.is_empty() {
+        return Err(ModelError::Parse("model has no layers".into()));
     }
     let layer_type = match config.layers.first().map(|l| l.layer_type) {
         Some(lt @ (LayerType::Gru | LayerType::Lstm)) => lt,
@@ -49,12 +54,15 @@ pub fn detect_arch_from_config(config: &ModelConfig) -> ModelResult<ModelArch> {
         }
         None => return Err(ModelError::Parse("model has no layers".into())),
     };
+    let num_layers = config.layers.len().saturating_sub(1);
     let hidden_size = config.hidden_size();
-    detect_arch(layer_type, hidden_size, input_size).ok_or_else(|| {
-        ModelError::Unsupported(format!(
-            "no known architecture for {layer_type} hidden={hidden_size} input={input_size}"
-        ))
-    })
+    ModelArch::from_parts_with_layers(layer_type, hidden_size, input_size, num_layers).ok_or_else(
+        || {
+            ModelError::Unsupported(format!(
+                "no known architecture for {layer_type} hidden={hidden_size} layers={num_layers} input={input_size}"
+            ))
+        },
+    )
 }
 
 fn expect_shape(w: &WeightArray, expected: &[usize], what: &str) -> ModelResult<()> {
@@ -67,55 +75,71 @@ fn expect_shape(w: &WeightArray, expected: &[usize], what: &str) -> ModelResult<
     Ok(())
 }
 
-/// Checks that `config` is exactly RNN(`arch`) + Dense(H → 1) with the weight
+/// Checks that `config` is 1..=3 matching RNN layers + Dense(H → 1) with the weight
 /// shapes RTNeural reads (Keras layout, see `inference.rs`). Shared by all backends.
 pub fn validate_network(config: &ModelConfig, arch: ModelArch) -> ModelResult<()> {
+    if arch.is_wavenet() {
+        return Err(ModelError::Unsupported(format!(
+            "{arch} is a WaveNet model (expected layer_arrays JSON)"
+        )));
+    }
     let input = arch.input_size();
     let hidden = arch.hidden_size();
+    let num_layers = arch.num_layers();
     let gh = arch.layer_type().gate_count() * hidden;
 
-    if config.layers.len() != 2 {
+    if config.layers.len() != num_layers + 1 {
         return Err(ModelError::Unsupported(format!(
-            "expected exactly 2 layers (RNN + Dense), got {}",
+            "expected {} layers ({num_layers} RNN + Dense), got {}",
+            num_layers + 1,
             config.layers.len()
         )));
     }
-    let rnn = &config.layers[0];
-    let dense = &config.layers[1];
 
-    if rnn.layer_type != arch.layer_type() {
-        return Err(ModelError::Unsupported(format!(
-            "first layer is {}, expected {}",
-            rnn.layer_type,
-            arch.layer_type()
-        )));
+    for (i, rnn) in config.layers.iter().take(num_layers).enumerate() {
+        if rnn.layer_type != arch.layer_type() {
+            return Err(ModelError::Unsupported(format!(
+                "layer {i} is {}, expected {}",
+                rnn.layer_type,
+                arch.layer_type()
+            )));
+        }
+        if rnn.units() != hidden {
+            return Err(ModelError::Unsupported(format!(
+                "layer {i} hidden size is {}, expected {hidden}",
+                rnn.units()
+            )));
+        }
+        // Keras / AIDA-X `.aidax` exports often include trailing initial-state arrays
+        // (e.g. `[h0, c0]` -> 5 arrays for LSTM, `[h0]` -> 4 arrays for GRU).
+        if rnn.weights.len() < 3 {
+            return Err(ModelError::Unsupported(format!(
+                "{} layer {i} expects at least 3 weight arrays (kernel, recurrent, bias), got {}",
+                rnn.layer_type,
+                rnn.weights.len()
+            )));
+        }
+        let layer_in = if i == 0 { input } else { hidden };
+        expect_shape(&rnn.weights[0], &[layer_in, gh], "kernel")?;
+        expect_shape(&rnn.weights[1], &[hidden, gh], "recurrent kernel")?;
+        match arch.layer_type() {
+            LayerType::Gru => expect_shape(&rnn.weights[2], &[2, gh], "GRU bias")?,
+            LayerType::Lstm => expect_shape(&rnn.weights[2], &[gh], "LSTM bias")?,
+            LayerType::Dense => unreachable!("ModelArch RNN is always recurrent"),
+        }
     }
+
+    let dense = &config.layers[num_layers];
     if dense.layer_type != LayerType::Dense || dense.units() != 1 {
-        return Err(ModelError::Unsupported("second layer must be dense with 1 output".into()));
-    }
-    // Keras / AIDA-X `.aidax` exports often include trailing initial-state arrays
-    // (e.g. `[h0, c0]` -> 5 arrays for LSTM, `[h0]` -> 4 arrays for GRU). C++ RTNeural's
-    // `loadLSTM` / `loadGRU` only read indices `0..3` and ignore any trailing state vectors.
-    if rnn.weights.len() < 3 {
-        return Err(ModelError::Unsupported(format!(
-            "{} layer expects at least 3 weight arrays (kernel, recurrent, bias), got {}",
-            rnn.layer_type,
-            rnn.weights.len()
-        )));
+        return Err(ModelError::Unsupported(
+            "final layer must be dense with 1 output".into(),
+        ));
     }
     if dense.weights.len() < 2 {
         return Err(ModelError::Unsupported(format!(
             "dense layer expects at least 2 weight arrays, got {}",
             dense.weights.len()
         )));
-    }
-
-    expect_shape(&rnn.weights[0], &[input, gh], "kernel")?;
-    expect_shape(&rnn.weights[1], &[hidden, gh], "recurrent kernel")?;
-    match arch.layer_type() {
-        LayerType::Gru => expect_shape(&rnn.weights[2], &[2, gh], "GRU bias")?,
-        LayerType::Lstm => expect_shape(&rnn.weights[2], &[gh], "LSTM bias")?,
-        LayerType::Dense => unreachable!("ModelArch is always recurrent"),
     }
     expect_shape(&dense.weights[0], &[hidden, 1], "dense kernel")?;
     expect_shape(&dense.weights[1], &[1], "dense bias")?;
@@ -126,7 +150,8 @@ pub fn validate_network(config: &ModelConfig, arch: ModelArch) -> ModelResult<()
 pub use runtime::*;
 
 /// Raw-network backend selected at compile time. API: `new`, `reset`, `run`,
-/// `run_in_place`; `run*` must not allocate on the RTNeural path.
+/// `run_in_place`, `prepare_sample_rate`, `warmup_samples`; `run*` must not
+/// allocate on the RTNeural path.
 #[cfg(feature = "rtneural")]
 mod net {
     use crate::model::types::{ModelArch, ModelConfig, ModelError, ModelResult, WeightArray};
@@ -183,17 +208,14 @@ mod net {
         json!({ "in_shape": config.in_shape, "layers": layers }).to_string()
     }
 
-    fn arch_index(arch: ModelArch) -> usize {
-        ModelArch::ALL.iter().position(|&a| a == arch).expect("arch is in ALL")
-    }
-
     impl Net {
-        fn from_json(json: Arc<str>, arch: ModelArch) -> ModelResult<Self> {
-            let model = aidadx_rtneural::Model::from_json(&json).map_err(|e| ModelError::Backend(e.0))?;
-            // ModelVariantType = <NullModel, ModelArch::ALL...>
-            if model.variant_index() != arch_index(arch) + 1 {
+        pub fn from_raw_json(json: Arc<str>, arch: ModelArch) -> ModelResult<Self> {
+            let model =
+                aidadx_rtneural::Model::from_json(&json).map_err(|e| ModelError::Backend(e.0))?;
+            let expected = arch.variant_index();
+            if model.variant_index() != expected {
                 return Err(ModelError::Backend(format!(
-                    "RTNeural picked variant {} for {arch}",
+                    "RTNeural picked variant {} for {arch} (expected {expected})",
                     model.variant_index()
                 )));
             }
@@ -201,7 +223,15 @@ mod net {
         }
 
         pub fn new(config: &ModelConfig, arch: ModelArch) -> ModelResult<Self> {
-            Self::from_json(config_to_json(config).into(), arch)
+            Self::from_raw_json(config_to_json(config).into(), arch)
+        }
+
+        pub fn warmup_samples(&self) -> usize {
+            self.model.warmup_samples()
+        }
+
+        pub fn prepare_sample_rate(&mut self, host_sr: f64, model_sr: f64) {
+            self.model.prepare_sample_rate(host_sr, model_sr);
         }
 
         pub fn reset(&mut self) -> ModelResult<()> {
@@ -220,19 +250,25 @@ mod net {
         }
     }
 
-    /// Builds a fresh copy of the same network. The recurrent state is **not**
-    /// copied (RTNeural's `ModelT` is not safely copyable); the clone starts reset.
+    /// Builds a fresh copy of the same network. The recurrent/convolutional state
+    /// is **not** copied (RTNeural's `ModelT` is not safely copyable); the clone starts reset.
     impl Clone for Net {
         fn clone(&self) -> Self {
             let model = aidadx_rtneural::Model::from_json(&self.json)
                 .expect("re-creating an already validated RTNeural model cannot fail");
-            Net { model, json: Arc::clone(&self.json) }
+            Net {
+                model,
+                json: Arc::clone(&self.json),
+            }
         }
     }
 
     impl std::fmt::Debug for Net {
         fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-            f.debug_struct("Net").field("backend", &BACKEND).field("model", &self.model).finish()
+            f.debug_struct("Net")
+                .field("backend", &BACKEND)
+                .field("model", &self.model)
+                .finish()
         }
     }
 }
@@ -240,7 +276,7 @@ mod net {
 #[cfg(all(feature = "candle", not(feature = "rtneural")))]
 mod net {
     use crate::model::inference::ModelInference;
-    use crate::model::types::{ModelArch, ModelConfig, ModelResult};
+    use crate::model::types::{ModelArch, ModelConfig, ModelError, ModelResult};
 
     pub const BACKEND: &str = "candle";
 
@@ -249,8 +285,19 @@ mod net {
 
     impl Net {
         pub fn new(config: &ModelConfig, arch: ModelArch) -> ModelResult<Self> {
+            if arch.num_layers() != 1 {
+                return Err(ModelError::Unsupported(format!(
+                    "{arch} requires the `rtneural` backend"
+                )));
+            }
             Ok(Net(ModelInference::from_config(config, arch)?))
         }
+
+        pub fn warmup_samples(&self) -> usize {
+            2048
+        }
+
+        pub fn prepare_sample_rate(&mut self, _host_sr: f64, _model_sr: f64) {}
 
         pub fn reset(&mut self) -> ModelResult<()> {
             self.0.reset()
@@ -278,32 +325,159 @@ mod net {
 mod runtime {
     use super::net::Net;
     use super::{detect_arch_from_config, validate_network};
-    use crate::model::parser::parse_model;
-    use crate::model::types::{db_to_coef, ModelArch, ModelConfig, ModelResult};
-
     use crate::handoff::Handoff;
+    use crate::model::parser::parse_model;
+    use crate::model::types::{
+        db_to_coef, ModelArch, ModelConfig, ModelError, ModelResult, STANDARD_REF_DBU,
+    };
 
     /// Name of the inference backend `DynamicModel` uses in this build
     /// (`"rtneural"` or `"candle"`).
     pub use super::net::BACKEND;
 
-    /// Parses a JSON model and builds a ready-to-run [`DynamicModel`].
-    pub fn custom_model_creator(json_str: &str) -> ModelResult<DynamicModel> {
-        let config = parse_model(json_str)?;
-        create_model(&config)
+    #[cfg(feature = "rtneural")]
+    fn wavenet_arch(
+        topology: crate::model::wavenet::WaveNetTopology,
+        input_size: usize,
+    ) -> ModelResult<ModelArch> {
+        use crate::model::wavenet::WaveNetTopology;
+        match (topology, input_size) {
+            (WaveNetTopology::A1, 1) => Ok(ModelArch::WaveNetA1_1),
+            (WaveNetTopology::A1, 2) => Ok(ModelArch::WaveNetA1_2),
+            (WaveNetTopology::A1, 3) => Ok(ModelArch::WaveNetA1_3),
+            (WaveNetTopology::A2, 1) => Ok(ModelArch::WaveNetA2_1),
+            (WaveNetTopology::A2, 2) => Ok(ModelArch::WaveNetA2_2),
+            (WaveNetTopology::A2, 3) => Ok(ModelArch::WaveNetA2_3),
+            (WaveNetTopology::A2Nano, 1) => Ok(ModelArch::WaveNetA2Nano_1),
+            (WaveNetTopology::A2Nano, 2) => Ok(ModelArch::WaveNetA2Nano_2),
+            (WaveNetTopology::A2Nano, 3) => Ok(ModelArch::WaveNetA2Nano_3),
+            _ => Err(ModelError::Unsupported(format!(
+                "unsupported WaveNet input size {input_size}"
+            ))),
+        }
     }
 
-    pub fn create_model(config: &ModelConfig) -> ModelResult<DynamicModel> {
-        let arch = detect_arch_from_config(config)?;
-        validate_network(config, arch)?;
+    #[cfg(feature = "rtneural")]
+    fn parse_wavenet_meta(root: &serde_json::Value) -> (bool, f32, f32, f64) {
+        use serde_json::Value;
+        let in_skip = match root.get("in_skip") {
+            Some(Value::Number(n)) => n.as_f64().unwrap_or(0.0) as i64 != 0,
+            _ => false,
+        };
+        let gain_db = |key: &str| match root.get(key) {
+            Some(Value::Number(n)) => {
+                let v = n.as_f64().unwrap_or(0.0) as f32;
+                if v.is_finite() {
+                    v
+                } else {
+                    0.0
+                }
+            }
+            _ => 0.0,
+        };
+        let metadata = root.get("metadata").and_then(Value::as_object);
+        let level_dbu = |key: &str| -> Option<f32> {
+            let parse_finite = |v: &Value| v.as_f64().map(|x| x as f32).filter(|x| x.is_finite());
+            metadata
+                .and_then(|m| m.get(key))
+                .and_then(parse_finite)
+                .or_else(|| root.get(key).and_then(parse_finite))
+        };
+        let in_gain_db = gain_db("in_gain")
+            + level_dbu("input_level_dbu")
+                .map_or(0.0, |dbu| STANDARD_REF_DBU - dbu);
+        let out_gain_db = gain_db("out_gain")
+            + level_dbu("output_level_dbu")
+                .map_or(0.0, |dbu| dbu - STANDARD_REF_DBU);
+        let parse_positive_sr = |v: &Value| v.as_f64().filter(|&sr| sr.is_finite() && sr > 0.0);
+        let sample_rate = root
+            .get("samplerate")
+            .and_then(parse_positive_sr)
+            .or_else(|| root.get("sample_rate").and_then(parse_positive_sr))
+            .or_else(|| metadata.and_then(|m| m.get("samplerate")).and_then(parse_positive_sr))
+            .unwrap_or(48_000.0);
+        (in_skip, db_to_coef(in_gain_db), db_to_coef(out_gain_db), sample_rate)
+    }
+
+    /// Parses a JSON model and builds a ready-to-run [`DynamicModel`]
+    /// (supporting all 54 single-layer RNNs, plus 36 stacked RNNs and 9 WaveNet
+    /// models on the `rtneural` backend).
+    pub fn custom_model_creator(json_str: &str) -> ModelResult<DynamicModel> {
+        let trimmed = json_str.strip_prefix('\u{FEFF}').unwrap_or(json_str);
+        if let Ok(root) = serde_json::from_str::<serde_json::Value>(trimmed) {
+            if crate::model::wavenet::model_is_wavenet(&root) {
+                #[cfg(feature = "rtneural")]
+                {
+                    let (topology, input_size) =
+                        crate::model::wavenet::detect_wavenet_topology(&root)?;
+                    let arch = wavenet_arch(topology, input_size)?;
+                    let (input_skip, input_gain, output_gain, model_sample_rate) =
+                        parse_wavenet_meta(&root);
+                    let net = Net::from_raw_json(trimmed.into(), arch)?;
+                    let warmup_samples = net.warmup_samples();
+                    return Ok(DynamicModel {
+                        arch,
+                        net,
+                        input_skip,
+                        input_gain,
+                        output_gain,
+                        model_sample_rate,
+                        delay_samples: 1.0,
+                        prepared_host_sample_rate: None,
+                        warmup_samples,
+                    });
+                }
+                #[cfg(not(feature = "rtneural"))]
+                {
+                    return Err(ModelError::Unsupported(
+                        "WaveNet models require the `rtneural` backend".into(),
+                    ));
+                }
+            }
+        }
+
+        let config = parse_model(trimmed)?;
+        let arch = detect_arch_from_config(&config)?;
+        validate_network(&config, arch)?;
+        #[cfg(feature = "rtneural")]
+        let net = if arch.num_layers() > 1 {
+            // Preserve raw JSON for stacked RNNs so upstream `model_warmup_samples()`
+            // sees optional trailing initial-state vectors (`h0`/`c0`).
+            Net::from_raw_json(trimmed.into(), arch)?
+        } else {
+            Net::new(&config, arch)?
+        };
+        #[cfg(not(feature = "rtneural"))]
+        let net = Net::new(&config, arch)?;
+        let warmup_samples = net.warmup_samples();
         Ok(DynamicModel {
             arch,
-            net: Net::new(config, arch)?,
+            net,
             input_skip: config.in_skip != 0,
             input_gain: db_to_coef(config.effective_in_gain_db()),
             output_gain: db_to_coef(config.effective_out_gain_db()),
             model_sample_rate: config.sample_rate,
             delay_samples: 1.0,
+            prepared_host_sample_rate: Some(48_000.0),
+            warmup_samples,
+        })
+    }
+
+    pub fn create_model(config: &ModelConfig) -> ModelResult<DynamicModel> {
+        let arch = detect_arch_from_config(config)?;
+        validate_network(config, arch)?;
+        let net = Net::new(config, arch)?;
+        let warmup_samples = net.warmup_samples();
+        Ok(DynamicModel {
+            arch,
+            net,
+            input_skip: config.in_skip != 0,
+            input_gain: db_to_coef(config.effective_in_gain_db()),
+            output_gain: db_to_coef(config.effective_out_gain_db()),
+            model_sample_rate: config.sample_rate,
+            delay_samples: 1.0,
+            prepared_host_sample_rate: Some(48_000.0),
+            warmup_samples,
         })
     }
 
@@ -312,9 +486,9 @@ mod runtime {
 
     /// A loaded model plus the extra info stored next to it in the C++ plugin.
     ///
-    /// `Clone` yields the same network with a **reset** recurrent state on the
-    /// RTNeural backend.
-    #[derive(Clone, Debug)]
+    /// `Clone` yields the same network with a **reset** recurrent/convolutional
+    /// state on the RTNeural backend.
+    #[derive(Debug)]
     pub struct DynamicModel {
         pub arch: ModelArch,
         net: Net,
@@ -328,6 +502,27 @@ mod runtime {
         pub model_sample_rate: f64,
         /// Active `CubicInterp` delay ratio (`host_sr / model_sr` when `host_sr > model_sr`, else `1.0`).
         delay_samples: f32,
+        /// Last host sample rate passed to `net.prepare_sample_rate()` (prevents
+        /// redundant FFI calls / allocations on the audio thread).
+        prepared_host_sample_rate: Option<f64>,
+        /// Samples of silence to run after `reset()` so the model starts settled.
+        warmup_samples: usize,
+    }
+
+    impl Clone for DynamicModel {
+        fn clone(&self) -> Self {
+            DynamicModel {
+                arch: self.arch,
+                net: self.net.clone(),
+                input_skip: self.input_skip,
+                input_gain: self.input_gain,
+                output_gain: self.output_gain,
+                model_sample_rate: self.model_sample_rate,
+                delay_samples: 1.0,
+                prepared_host_sample_rate: None,
+                warmup_samples: self.warmup_samples,
+            }
+        }
     }
 
     impl DynamicModel {
@@ -344,16 +539,32 @@ mod runtime {
             self.delay_samples
         }
 
-        /// Configures sample-rate correction delay ratio for `host_sample_rate`
+        /// Samples of silence run during [`Self::prewarm`] (mirrors upstream
+        /// `model_warmup_samples()`).
+        pub fn warmup_samples(&self) -> usize {
+            self.warmup_samples
+        }
+
+        /// Configures `CubicInterp` sample-rate correction for `host_sample_rate`
         /// (matching upstream `prepare_model_samplerate`).
+        ///
+        /// Skips the FFI call if already prepared at the exact same host rate,
+        /// keeping audio-thread handoffs allocation-free when pre-prepared by the
+        /// background loader.
         pub fn prepare_sample_rate(&mut self, host_sample_rate: f64) {
             self.delay_samples = crate::model::sr_correction::compute_model_delay_samples(
                 host_sample_rate,
                 self.model_sample_rate,
             );
+            if self.prepared_host_sample_rate == Some(host_sample_rate) {
+                return;
+            }
+            self.net
+                .prepare_sample_rate(host_sample_rate, self.model_sample_rate);
+            self.prepared_host_sample_rate = Some(host_sample_rate);
         }
 
-        /// Clears the recurrent state. Real-time safe on the RTNeural backend.
+        /// Clears the recurrent/convolutional state. Real-time safe on the RTNeural backend.
         pub fn reset(&mut self) -> ModelResult<()> {
             self.net.reset()
         }
@@ -394,29 +605,24 @@ mod runtime {
             Ok(())
         }
 
-        /// Resets and runs 2048 zero samples through the model, as the C++ loader does
-        /// before activating a new model, so the first real block does not click.
+        /// Resets and runs [`Self::warmup_samples`] zero samples through the model
+        /// (fixed stack chunk buffer, zero heap allocation) so the first real block
+        /// starts settled without clicks.
         pub fn prewarm(&mut self, param1: f32, param2: f32) -> ModelResult<()> {
             self.reset()?;
-            let mut buf = [0.0f32; 2048];
-            self.process(&mut buf, param1, param2)
+            let mut remaining = self.warmup_samples;
+            let mut buf = [0.0f32; 256];
+            while remaining > 0 {
+                let n = remaining.min(buf.len());
+                buf[..n].fill(0.0);
+                self.process(&mut buf[..n], param1, param2)?;
+                remaining -= n;
+            }
+            Ok(())
         }
     }
 
-    /// Lock-free hand-off of new models to the audio thread (the C++ plugin swaps a
-    /// raw `DynamicModel*`).
-    ///
-    /// Alias of the generic [`Handoff`](crate::handoff::Handoff); see there for the
-    /// ownership rules and the memory-ordering argument.
-    ///
-    /// * Any non-real-time thread calls [`publish`](Handoff::publish) (accepts a
-    ///   `DynamicModel` or a `Box<DynamicModel>`) and, periodically,
-    ///   [`collect_garbage`](Handoff::collect_garbage).
-    /// * The single audio thread calls [`take_pending`](Handoff::take_pending) (or
-    ///   [`take`](Handoff::take)) at the start of each block. It never allocates or frees:
-    ///   the replaced model is parked in the retired slot, and if that slot is still
-    ///   occupied the swap is deferred until the producer has collected it (TICKET-024;
-    ///   the previous implementation freed the older retired model on the audio thread).
+    /// Lock-free hand-off of new models to the audio thread.
     pub type AtomicModel = Handoff<DynamicModel>;
 
     impl Handoff<DynamicModel> {
