@@ -1,0 +1,1468 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AIDA-X Compact iOS Mockup</title>
+  <script src="https://www.gstatic.com/antigravity/web/dev/tailwindcss.min.js"></script>
+  <style>
+    :root {
+      --background: #141412;
+      --foreground: #e6e3da;
+      --card: #1d1d1a;
+      --border: #32322d;
+      --muted-foreground: #9e9d95;
+    }
+    * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+    body { margin: 0; padding: 0; font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Public Sans", system-ui, sans-serif; }
+    .mono { font-family: ui-monospace, "SF Mono", "JetBrains Mono", Menlo, monospace; font-variant-numeric: tabular-nums; }
+    .display { font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Lexend", system-ui, sans-serif; }
+
+    /* Comp 3 surface gradients */
+    .stage-bg {
+      background: radial-gradient(ellipse at 50% 35%, #1f1f1c 0%, #121210 72%);
+    }
+    .faceplate-bg {
+      background: linear-gradient(180deg, #2b2210 0%, #1b160b 58%, #141008 100%);
+      box-shadow: inset 0 1px 0 rgba(207,199,178,0.18), inset 0 -3px 8px rgba(0,0,0,0.85);
+      border: 1px solid #3c3422;
+    }
+    .baffle-frame {
+      background: linear-gradient(180deg, #1d1d1a 0%, #0e0e0c 100%);
+      box-shadow: 0 12px 28px rgba(0,0,0,0.68), inset 0 1px 0 rgba(255,255,255,0.09);
+      border: 1px solid #33322e;
+    }
+    .pill-node {
+      transition: background 140ms ease, border-color 140ms ease, transform 90ms ease;
+    }
+    .pill-node:active { transform: scale(0.96); }
+    .pill-active-focus {
+      box-shadow: 0 2px 10px rgba(0,0,0,0.5), inset 0 0 0 1px #9ef902, inset 0 1px 0 rgba(205,255,5,0.28);
+    }
+
+    /* Standalone hardware knob & switch */
+    .knob-wrap {
+      cursor: ns-resize;
+      user-select: none;
+      touch-action: none;
+      outline: none;
+    }
+    .knob-wrap:focus-visible .knob-focus-ring {
+      opacity: 1;
+    }
+    .knob-wrap.locked {
+      cursor: not-allowed;
+    }
+    .knob-wrap.locked .knob-plate-img {
+      opacity: 0.42;
+      filter: grayscale(0.85) brightness(0.68);
+    }
+    .knob-plate-img {
+      display: block;
+      width: 100%;
+      height: 100%;
+      object-fit: contain;
+      pointer-events: none;
+      user-select: none;
+      -webkit-user-drag: none;
+      will-change: transform;
+    }
+    .bat-switch-btn {
+      cursor: pointer;
+      outline: none;
+      transition: transform 90ms ease;
+    }
+    .bat-switch-btn:active { transform: scale(0.95); }
+    .bat-switch-btn:focus-visible,
+    button:focus-visible,
+    select:focus-visible {
+      outline: 2px solid #9ef902;
+      outline-offset: 2px;
+    }
+
+    /* Scrollbars */
+    .no-scrollbar::-webkit-scrollbar { display: none; }
+    .no-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
+
+    /* Device frames */
+    .iphone-frame {
+      width: 390px;
+      height: 812px;
+      border-radius: 48px;
+      border: 10px solid #242422;
+      box-shadow: 0 24px 64px rgba(0,0,0,0.55), 0 0 0 1px #45443e;
+      overflow: hidden;
+      position: relative;
+      background: #121210;
+    }
+    .ipad-frame {
+      width: min(920px, 100%);
+      height: 580px;
+      border-radius: 26px;
+      border: 10px solid #242422;
+      box-shadow: 0 24px 64px rgba(0,0,0,0.55), 0 0 0 1px #45443e;
+      overflow: hidden;
+      position: relative;
+      background: #121210;
+    }
+    .auv3-frame {
+      width: 390px;
+      height: 540px;
+      border-radius: 16px;
+      border: 2px solid #45443e;
+      box-shadow: 0 18px 42px rgba(0,0,0,0.5);
+      overflow: hidden;
+      position: relative;
+      background: #121210;
+    }
+
+    /* Jewel button */
+    .jewel-img {
+      width: 36px;
+      height: 36px;
+      border-radius: 999px;
+      object-fit: cover;
+      display: block;
+      box-shadow: 0 2px 6px rgba(0,0,0,0.72);
+    }
+
+    /* Sheet transition */
+    .sheet-backdrop {
+      background: rgba(0,0,0,0.62);
+      backdrop-filter: blur(4px);
+    }
+    .system-material-bar {
+      background: rgba(23,23,22,0.92);
+      backdrop-filter: blur(18px);
+      border-top: 1px solid #33322e;
+    }
+    @keyframes pulseLed {
+      0%, 100% { filter: brightness(0.75); }
+      18% { filter: brightness(1.85); }
+    }
+    .pulse-delay { animation: pulseLed 0.5s ease-out infinite; }
+    @media (prefers-reduced-motion: reduce) {
+      .pulse-delay { animation: none; }
+    }
+
+    /* Range slider styling */
+    input[type="range"].comp-slider {
+      -webkit-appearance: none;
+      appearance: none;
+      height: 6px;
+      border-radius: 999px;
+      background: #2c2b26;
+      outline: none;
+    }
+    input[type="range"].comp-slider::-webkit-slider-thumb {
+      -webkit-appearance: none;
+      width: 22px;
+      height: 22px;
+      border-radius: 999px;
+      background: #e5dfd0;
+      border: 2px solid #9ef902;
+      box-shadow: 0 2px 6px rgba(0,0,0,0.6);
+      cursor: pointer;
+    }
+    @media (max-width: 430px) {
+      .iphone-frame, .auv3-frame {
+        width: 100%;
+        border-width: 4px;
+        border-radius: 28px;
+      }
+    }
+  </style>
+</head>
+<body class="bg-[var(--background)] text-[var(--foreground)] antialiased min-h-screen">
+  <!-- Outer Review Toolbar (Host-Theme Aware) -->
+  <header class="sticky top-0 z-30 border-b border-[var(--border)] bg-[var(--card)]/95 backdrop-blur px-4 py-2.5">
+    <div class="max-w-6xl mx-auto flex flex-wrap items-center justify-between gap-2.5 text-[#e6e3da]">
+      <div class="flex items-center gap-2.5 min-w-0">
+        <span class="inline-block w-2.5 h-2.5 rounded-full bg-[#9ef902] shadow-[0_0_8px_rgba(158,249,2,0.8)] shrink-0"></span>
+        <div class="min-w-0">
+          <div class="text-sm font-semibold leading-tight truncate">AIDA-X · Compact iOS Mockup</div>
+          <div class="text-xs text-[var(--muted-foreground)] truncate">Comp 3 „Acid-Lime Boutique Head“ × Neural DSP / Kemper Mobile</div>
+        </div>
+      </div>
+
+      <div class="flex flex-wrap items-center gap-2 text-xs">
+        <div class="inline-flex rounded-lg border border-[var(--border)] p-0.5 bg-[var(--background)]">
+          <button data-viewport="iphone" class="vp-btn px-2.5 py-1 rounded-md font-medium">iPhone Portrait</button>
+          <button data-viewport="ipad" class="vp-btn px-2.5 py-1 rounded-md font-medium">iPad / Landscape</button>
+          <button data-viewport="auv3" class="vp-btn px-2.5 py-1 rounded-md font-medium">AUv3 Compact</button>
+        </div>
+
+        <label class="inline-flex items-center gap-1.5 px-2 py-1 rounded-lg border border-[var(--border)] bg-[var(--background)]">
+          <span class="text-[var(--muted-foreground)]">Model Inputs</span>
+          <select id="modelInputsSelect" class="bg-transparent font-medium mono outline-none">
+            <option value="3">3 (P1+P2)</option>
+            <option value="2">2 (P1 only)</option>
+            <option value="1">1 (Snapshot)</option>
+          </select>
+        </label>
+
+        <button id="toggleHostSync" class="px-2.5 py-1 rounded-lg border border-[var(--border)] bg-[var(--background)] font-medium">
+          Host Sync: <span id="hostSyncLabel" class="mono">OFF</span>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <!-- Main Preview Stage -->
+  <main class="max-w-6xl mx-auto px-3 py-5 flex flex-col items-center gap-4">
+    <p class="text-xs text-[var(--muted-foreground)] text-center max-w-2xl">
+      <strong>Interaktion:</strong> Signal-Chain-Pill <strong>antippen</strong> = Block fokussieren ·
+      <strong>LED-Punkt antippen / lang drücken</strong> = Bypass ·
+      Drehregler <strong>vertikal ziehen</strong> · <strong>Doppeltipp/-klick</strong> = Default-Reset ·
+      Unten: <strong>Rigs</strong>, <strong>Tuner</strong>, <strong>Tap</strong> &amp; <strong>I/O</strong>.
+    </p>
+
+    <!-- Device Container -->
+    <div id="deviceFrame" class="iphone-frame flex flex-col text-[#dbd8ce]">
+      <!-- Dynamic Island (iPhone only) / slim status bar (iPad) -->
+      <div id="dynamicIsland" class="flex items-center justify-between px-6 pt-2 pb-1 bg-[#222220] text-[#dbd8ce] text-[11px] font-semibold shrink-0 select-none">
+        <span class="mono">9:41</span>
+        <div id="islandPill" class="w-24 h-5 rounded-full bg-black border border-[#2c2c29]"></div>
+        <div class="flex items-center gap-1.5 opacity-90">
+          <span class="mono">48k</span>
+          <span class="inline-block w-5 h-2.5 rounded-sm border border-[#dbd8ce]/60 p-[1px]"><span class="block w-4/5 h-full bg-[#a4f44d] rounded-[1px]"></span></span>
+        </div>
+      </div>
+
+      <!-- AUv3 Host Header (AUv3 only) -->
+      <div id="auv3Header" class="hidden items-center justify-between px-3 py-1.5 bg-[#0f0f11] border-b border-[#2e2e32] text-[11px] text-[#a6a59c] shrink-0">
+        <span class="font-medium text-[#dbd8ce]">AUM · Slot 1 — AIDA-X AUv3</span>
+        <span class="mono text-[#7ce8ff]">120.0 BPM · 64 spl</span>
+      </div>
+
+      <!-- ZONE 1: Compact Utility Header -->
+      <div id="utilityHeader" class="flex items-center justify-between gap-1.5 px-2 py-1.5 bg-[#222220] border-b border-[#33322e] shrink-0">
+        <!-- IN Meter -->
+        <div class="flex flex-col gap-0.5 min-w-[66px] bg-[#1f201d] border border-[#3e3f39] rounded-md px-1.5 py-1">
+          <div class="flex items-center justify-between gap-1 text-[11px] leading-none">
+            <span class="font-bold text-[#a6a59c]">IN</span>
+            <span id="inMeterDb" class="mono text-[#dbd8ce] text-[11px]">-18.4</span>
+          </div>
+          <div id="inMeterCells" class="flex gap-[2px] h-1.5"></div>
+        </div>
+
+        <!-- Center Identity / Rig Tap Target -->
+        <button id="headerRigBtn" class="flex flex-col items-center justify-center min-w-0 flex-1 h-11 rounded-md hover:bg-white/5 px-1 transition">
+          <div class="flex items-center gap-1.5">
+            <span class="display font-bold text-sm tracking-[0.06em] text-[#dbd8ce]">AIDA-X</span>
+            <span id="headerRigStar" class="text-[#9ef902] text-xs">★</span>
+          </div>
+          <span id="headerRigName" class="mono text-[11px] text-[#cfc7b2] truncate max-w-full">California Crunch</span>
+        </button>
+
+        <!-- OUT Meter + Global Bypass Jewel -->
+        <div class="flex items-center gap-1.5 shrink-0">
+          <div class="flex flex-col gap-0.5 min-w-[66px] bg-[#1f201d] border border-[#3e3f39] rounded-md px-1.5 py-1">
+            <div class="flex items-center justify-between gap-1 text-[11px] leading-none">
+              <span class="font-bold text-[#a6a59c]">OUT</span>
+              <span id="outMeterDb" class="mono text-[#dbd8ce] text-[11px]">-11.2</span>
+            </div>
+            <div id="outMeterCells" class="flex gap-[2px] h-1.5"></div>
+          </div>
+
+          <button id="globalBypassBtn" title="Global Bypass" aria-label="Global Bypass"
+            class="w-11 h-11 rounded-full bg-[#161512] border border-[#3a3934] flex items-center justify-center shrink-0 active:scale-95 transition overflow-hidden">
+            <img id="globalJewelImg" class="jewel-img" alt="Power Pilot Jewel" src="data:image/webp;base64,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" />
+          </button>
+        </div>
+      </div>
+
+      <!-- ZONE 2: Kemper / Neural DSP 6-Pill Signal Chain Strip -->
+      <div id="chainWrap" class="bg-[#181816] border-b border-[#33322e] px-2.5 py-1.5 shrink-0">
+        <div id="signalChainStrip" class="flex items-center gap-1 overflow-x-auto no-scrollbar py-0.5"></div>
+      </div>
+
+      <!-- ZONE 3: Hero Content Area (adapts Portrait vs Landscape) -->
+      <div id="stageContent" class="flex-1 stage-bg overflow-y-auto no-scrollbar p-3 flex flex-col gap-3 min-h-0"></div>
+
+      <!-- ZONE 4: Bottom Thumb Bar (System Material) -->
+      <nav id="bottomNav" class="system-material-bar px-2 pt-1.5 pb-1.5 shrink-0">
+        <div class="grid grid-cols-4 gap-1.5">
+          <button data-sheet="rigs" class="thumb-btn h-12 rounded-xl flex flex-col items-center justify-center gap-0.5 text-[#dbd8ce] hover:bg-white/5 active:scale-95 transition">
+            <svg class="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M4 6h16M4 12h16M4 18h10" stroke-linecap="round"/></svg>
+            <span class="text-[11px] font-semibold tracking-wide">Rigs</span>
+          </button>
+
+          <button data-sheet="tuner" class="thumb-btn h-12 rounded-xl flex flex-col items-center justify-center gap-0.5 text-[#dbd8ce] hover:bg-white/5 active:scale-95 transition relative">
+            <svg class="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><circle cx="12" cy="12" r="8"/><path d="M12 12l4-5" stroke-linecap="round"/><circle cx="12" cy="12" r="1.4" fill="currentColor"/></svg>
+            <span class="text-[11px] font-semibold tracking-wide">Tuner</span>
+            <span id="tunerMuteDot" class="hidden absolute top-1.5 right-4 w-2 h-2 rounded-full bg-[#e83b45] shadow-[0_0_6px_#e83b45]"></span>
+          </button>
+
+          <button id="tapTempoBtn" class="h-12 rounded-xl flex flex-col items-center justify-center gap-0.5 bg-[#1f201d] border border-[#3e3f39] text-[#dbd8ce] active:scale-95 active:border-[#9ef902] active:bg-[#2a3911] transition">
+            <span id="tapBpmReadout" class="mono text-xs font-bold text-[#9ef902] leading-none">120</span>
+            <span class="text-[11px] font-semibold tracking-wide leading-none">Tap</span>
+          </button>
+
+          <button data-sheet="io" class="thumb-btn h-12 rounded-xl flex flex-col items-center justify-center gap-0.5 text-[#dbd8ce] hover:bg-white/5 active:scale-95 transition">
+            <svg class="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.09a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.09a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+            <span class="text-[11px] font-semibold tracking-wide">I/O</span>
+          </button>
+        </div>
+        <!-- Home Indicator -->
+        <div id="homeIndicator" class="w-32 h-1 rounded-full bg-white/35 mx-auto mt-2"></div>
+      </nav>
+
+      <!-- MODAL OVERLAY: Sheets (Rigs, I/O) & Full-Screen Tuner -->
+      <div id="overlayRoot" class="hidden absolute inset-0 z-40"></div>
+
+      <!-- Toast Feedback -->
+      <div id="toast" class="pointer-events-none hidden absolute bottom-[78px] left-1/2 -translate-x-1/2 z-50 px-3 py-1.5 rounded-full bg-[#2a3911] border border-[#9ef902] text-[#dbd8ce] text-xs font-medium shadow-[0_6px_18px_rgba(0,0,0,0.65)] whitespace-nowrap"></div>
+    </div>
+
+    <!-- Compact Design Spec Legend -->
+    <section class="w-full max-w-4xl grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
+      <div class="rounded-xl border border-[var(--border)] bg-[var(--card)] p-3">
+        <div class="font-semibold mb-1">1. Daumen-Ergonomie</div>
+        <p class="text-[var(--muted-foreground)] leading-relaxed">Alle Touch-Ziele &ge; 44&times;44 pt. Die 6 Signal-Chain-Pills trennen <em>Fokus</em> (Tap) und <em>Bypass</em> (LED / Long-Press), zentrale Drehregler lassen sich blind vertikal ziehen.</p>
+      </div>
+      <div class="rounded-xl border border-[var(--border)] bg-[var(--card)] p-3">
+        <div class="font-semibold mb-1">2. Echte Comp-3-DNA</div>
+        <p class="text-[var(--muted-foreground)] leading-relaxed">Identische Tokens aus <code>DESIGN.md</code>: <code>#9EF902</code> Acid-Lime-Baffle mit originalem <code>AX</code>-Emblem, <code>#1C170C</code> Bronze-Faceplate, echte Standalone-<code>knob-cream</code>-, <code>bat-switch</code>- &amp; <code>pilot-jewel</code>-Plates.</p>
+      </div>
+      <div class="rounded-xl border border-[var(--border)] bg-[var(--card)] p-3">
+        <div class="font-semibold mb-1">3. Volle v1.2-Kette</div>
+        <p class="text-[var(--muted-foreground)] leading-relaxed"><code>GATE (24..34)</code>, <code>AMP/EQ/CAB (0..23)</code>, <code>DELAY (40..55)</code>, <code>REVERB (56..75)</code>, Full-Screen <code>TUNER (35..39)</code> &amp; Tap-Tempo. Spatial IR &amp; Drums bewusst separat.</p>
+      </div>
+    </section>
+  </main>
+
+  <script>
+    const PLATES = {"knobCream": "data:image/webp;base64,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", "batUp": "data:image/webp;base64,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", "batDown": "data:image/webp;base64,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", "jewelOn": "data:image/webp;base64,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", "jewelOff": "data:image/webp;base64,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"};
+    // ==================== STATE ====================
+    const SUBDIVS = ["1/1","1/2 D","1/2","1/2 T","1/4 D","1/4","1/4 T","1/8 D","1/8","1/8 T","1/16 D","1/16","1/16 T","1/32 D","1/32","1/32 T","1/64","1/64 T"];
+    const DELAY_MODES = ["DIGITAL","TAPE","BBD","PING-PONG","DUAL"];
+    const REVERB_MODES = ["Concert Hall","Plate","Room","Chamber","Ambience","Dirty Hall","Nonlin","Cathedral"];
+    const REVERB_ERAS = [
+      { id: "1970s", accent: "#e8b96a", fill: "#2d2414" },
+      { id: "1980s", accent: "#6ec4d8", fill: "#16272e" },
+      { id: "NOW",   accent: "#9ef902", fill: "#2a3911" },
+    ];
+    const MODELS = [
+      { name: "tw40_california_clean.aidax", arch: "LSTM_12_1 · 48k", inputs: 3 },
+      { name: "evh5150_red_ch3.aidax", arch: "WaveNet_A2_3 · 48k", inputs: 3 },
+      { name: "brit800_crunch_hot.aidax", arch: "GRU_16x2_2 · 48k", inputs: 2 },
+      { name: "mesa_recto_modern.json", arch: "LSTM_16_1 · 48k", inputs: 1 },
+    ];
+    const CABS = [
+      "V30-P2-audix-i5-deerinkstudios.wav",
+      "Mesa_4x12_SM57_CapEdge.wav",
+      "Greenback_2x12_R121_Room.flac",
+      "Fender_1x12_C12N_Close.wav",
+    ];
+    const RIGS = [
+      { name: "California Crunch", model: 0, cab: 0, fav: true, gateByp: true, delayByp: false, reverbByp: false, revEra: 2, revMode: 1, delayMode: 1 },
+      { name: "5150 Tight Rhythm", model: 1, cab: 1, fav: true, gateByp: false, delayByp: true, reverbByp: false, revEra: 1, revMode: 2, delayMode: 0 },
+      { name: "Brit 800 Edge", model: 2, cab: 2, fav: false, gateByp: true, delayByp: false, reverbByp: false, revEra: 0, revMode: 0, delayMode: 2 },
+      { name: "Recto Lead Wash", model: 3, cab: 1, fav: true, gateByp: false, delayByp: false, reverbByp: false, revEra: 2, revMode: 7, delayMode: 3 },
+      { name: "Ambient Clean Hall", model: 0, cab: 3, fav: false, gateByp: true, delayByp: false, reverbByp: false, revEra: 1, revMode: 0, delayMode: 3 },
+    ];
+    const TUNER_NOTES = [
+      { note: "E", oct: 2, freq: 82.41 },
+      { note: "A", oct: 2, freq: 110.0 },
+      { note: "D", oct: 3, freq: 146.83 },
+      { note: "G", oct: 3, freq: 196.0 },
+      { note: "B", oct: 3, freq: 246.94 },
+      { note: "E", oct: 4, freq: 329.63 },
+    ];
+
+    const state = {
+      viewport: "iphone", // iphone | ipad | auv3
+      focused: "amp",     // gate | amp | eq | cab | delay | reverb
+      globalBypass: false,
+      activeRig: 0,
+      modelIdx: 0,
+      modelInputs: 3,
+      cabIdx: 0,
+      hostSync: false,
+      bpm: 120,
+      tapTimes: [],
+      overlay: null,      // null | rigs | tuner | io
+      // Bypass flags
+      bypass: { gate: true, amp: false, eq: false, cab: false, delay: false, reverb: false },
+      // Parameters
+      p: {
+        input: 0.0, param1: 0.52, param2: 0.46, output: 0.0,
+        bass: 0.0, mid: 0.0, treble: 0.0, depth: 0.0, presence: 0.4,
+        eqPos: "POST", midType: "PEAK",
+        bfreq: 305, mfreq: 750, midq: 0.71, tfreq: 2000, antialias: 66, dcBlocker: true,
+        // Gate
+        gThresh: -46, gAttack: 0.5, gHold: 18, gRelease: 85, gRange: -60, gHpf: 120,
+        gPos: "PRE", gMode: "ADAPTIVE", gLookahead: true,
+        // Delay
+        dMode: 1, dTimeMs: 375, dSync: true, dSubdiv: 7, dFeedback: 44, dMix: 26,
+        dLowCut: 120, dHighCut: 5200, dModDepth: 22, dDuck: 18, dWidth: 85, dTrails: true,
+        // Reverb
+        rMode: 1, rEra: 2, rMix: 28, rPreDelay: 24, rDecay: 2.2, rMod: 32,
+        rLowCut: 140, rHighCut: 7800, rFreeze: false, rTrails: true,
+      },
+      // Tuner
+      tunerNoteIdx: 0,
+      tunerCents: -1.4,
+      tunerView: "Needle", // Needle | Strobe
+      tunerMute: false,
+      tunerRefA4: 440,
+      // I/O
+      audioInput: "EVO8 USB (Ch 1 Hi-Z)",
+      bufferSize: "64 spl (~1.3 ms)",
+      sampleRate: "48.0 kHz",
+    };
+
+    const DEFAULTS = JSON.parse(JSON.stringify(state.p));
+
+    // ==================== HELPERS ====================
+    function showToast(msg) {
+      const el = document.getElementById("toast");
+      el.textContent = msg;
+      el.classList.remove("hidden");
+      clearTimeout(showToast._t);
+      showToast._t = setTimeout(() => el.classList.add("hidden"), 1500);
+    }
+
+    function fmtDb(v) { return (v > 0 ? "+" : "") + v.toFixed(1) + " dB"; }
+    function fmtPct(v) { return Math.round(v) + "%"; }
+    function fmtMs(v) { return v < 10 ? v.toFixed(1) + " ms" : Math.round(v) + " ms"; }
+    function fmtHz(v) { return v >= 1000 ? (v / 1000).toFixed(v >= 10000 ? 1 : 2) + " kHz" : Math.round(v) + " Hz"; }
+    function fmtSec(v) { return v.toFixed(2) + " s"; }
+    function fmtNorm(v) { return v.toFixed(2); }
+
+    // Original AIDA-X low-poly acid-lime triangle mosaic SVG + real AX paths from graphics/ax.svg
+    function baffleSvg(heightPx = 104, compactText = false) {
+      const logoH = heightPx <= 62 ? "h-8" : (heightPx <= 88 ? "h-10" : "h-12");
+      return `
+      <div class="relative rounded-lg overflow-hidden border border-[#5e8414]/65 shrink-0" style="height:${heightPx}px; background:#a8e806; box-shadow: inset 0 2px 6px rgba(22,36,6,0.28), inset 0 -2px 5px rgba(22,36,6,0.22);">
+        <svg viewBox="0 0 600 160" preserveAspectRatio="xMidYMid slice" class="absolute inset-0 w-full h-full">
+          <polygon points="0,0 110,0 55,90" fill="#9ef902"/>
+          <polygon points="110,0 230,0 165,85" fill="#b4fa11"/>
+          <polygon points="230,0 350,0 290,95" fill="#95f300"/>
+          <polygon points="350,0 475,0 415,82" fill="#b8ff1a"/>
+          <polygon points="475,0 600,0 535,96" fill="#8bf700"/>
+          <polygon points="0,0 55,90 0,160" fill="#8bf700"/>
+          <polygon points="110,0 165,85 55,90" fill="#cdff05"/>
+          <polygon points="230,0 290,95 165,85" fill="#a2f506"/>
+          <polygon points="350,0 415,82 290,95" fill="#cdff05"/>
+          <polygon points="475,0 535,96 415,82" fill="#97f000"/>
+          <polygon points="600,0 600,160 535,96" fill="#9ff908"/>
+          <polygon points="0,160 55,90 130,160" fill="#a5f208"/>
+          <polygon points="55,90 165,85 130,160" fill="#8ff400"/>
+          <polygon points="165,85 290,95 250,160" fill="#beff1c"/>
+          <polygon points="165,85 250,160 130,160" fill="#97ec00"/>
+          <polygon points="290,95 415,82 375,160" fill="#8bf700"/>
+          <polygon points="290,95 375,160 250,160" fill="#aaf80e"/>
+          <polygon points="415,82 535,96 490,160" fill="#c7ff14"/>
+          <polygon points="415,82 490,160 375,160" fill="#95ee00"/>
+          <polygon points="535,96 600,160 490,160" fill="#82e600"/>
+        </svg>
+        <div class="absolute inset-0 flex items-center justify-center gap-3 px-4" style="background: linear-gradient(180deg, rgba(255,255,255,0.08) 0%, rgba(22,36,6,0.09) 100%);">
+          <svg viewBox="0 0 744.392 331.48" class="${logoH} w-auto shrink-0" style="filter: drop-shadow(0 2px 3px rgba(22,36,6,0.25));">
+            <g fill="#162406">
+              <path d="M119.142,116.218l44.143,79.238l-71.52,129.242l-3.757,6.782H0l10.802-19.528L119.142,116.218z M382.376,331.48h-88.008l-3.756-6.782l-65.864-119.04l-32.273-58.292l-1.286-2.324l-44.143-79.238l0.146-0.263l3.523-6.373l28.722-51.875L182.813,0h16.854l3.26,7.265l28.736,51.904l139.912,252.783L382.376,331.48z"/>
+              <path d="M501.167,202.238l43.617,59.096l-47.709,64.797l-3.932,5.35h-87.146l15.436-20.961L501.167,202.238z M744.392,331.48h-87.131l-3.947-5.364l-44.537-60.47l-33.545-45.561l-0.045,0.059l-0.043-0.045l-43.617-59.08l0.104-0.146L429.371,21.969L413.935,1.023h87.117l3.945,5.35l70.205,95.331l70.189-95.331l3.947-5.35h87.131l-15.436,20.961L618.761,160.873L728.957,310.52L744.392,331.48z"/>
+            </g>
+          </svg>
+          <div class="text-left leading-none">
+            <div class="display font-extrabold tracking-[0.14em] text-[#162406] ${compactText ? 'text-sm' : 'text-base'}">AIDA DSP</div>
+            <div class="text-[11px] font-bold tracking-[0.1em] text-[#243807] mt-0.5">AI CRAFTED TONE</div>
+          </div>
+        </div>
+      </div>`;
+    }
+
+    // Authentic Comp 3 standalone bat-handle toggle switch (`bat-switch-up.png` / `bat-switch-down.png`)
+    function batSwitchHtml({ topLabel, botLabel, isUp, dataAttr, size = 40, ariaLabel = "" }) {
+      const topActive = isUp;
+      const botActive = !isUp;
+      return `
+      <button type="button" ${dataAttr} aria-label="${ariaLabel || (topLabel + '/' + botLabel)}" aria-pressed="${isUp ? 'true' : 'false'}"
+        class="bat-switch-btn flex flex-col items-center justify-center gap-0 min-w-[44px] min-h-[44px] select-none shrink-0">
+        <span class="text-[11px] font-bold tracking-[0.06em] leading-none" style="color:${topActive ? '#a4f44d' : '#7e7a70'};">${topLabel}</span>
+        <img src="${isUp ? PLATES.batUp : PLATES.batDown}" alt="" style="width:${size}px;height:${size}px;object-fit:contain;filter:drop-shadow(0 3px 4px rgba(0,0,0,0.72));" draggable="false"/>
+        <span class="text-[11px] font-bold tracking-[0.06em] leading-none" style="color:${botActive ? '#cfc7b2' : '#7e7a70'};">${botLabel}</span>
+      </button>`;
+    }
+
+    // Format registry for in-place knob dragging without replacing DOM
+    const KNOB_FMT = {
+      input: fmtDb, output: fmtDb, param1: fmtNorm, param2: fmtNorm,
+      bass: fmtDb, mid: fmtDb, treble: fmtDb, depth: fmtDb, presence: fmtDb,
+      gThresh: fmtDb, gAttack: fmtMs, gHold: fmtMs, gRelease: fmtMs, gHpf: fmtHz,
+      dTimeMs: fmtMs, dFeedback: fmtPct, dMix: fmtPct, dDuck: fmtPct, dModDepth: fmtPct, dWidth: fmtPct,
+      rDecay: fmtSec, rMix: fmtPct, rPreDelay: fmtMs, rMod: fmtPct,
+    };
+
+    function isTickLit(i, norm, locked, globalByp) {
+      if (locked || globalByp) return false;
+      return norm > 0.004 && (i / 10) <= norm + 0.03;
+    }
+
+    // Authentic Comp 3 standalone rotary knob:
+    // 11 silkscreened radial ticks (`widgets.rs:draw_knob_silkscreen_scale`) + stationary dark anodized collar
+    // + rotating `knob-cream.png` plate + stationary world-space lighting arcs
+    function knobHtml({ key, label, min, max, step = 0.1, format, accent = "#a4f44d", warnAbove = null, size = 84, locked = false, keyRing = null, tight = false, scale = "auto" }) {
+      const val = state.p[key];
+      const norm = Math.max(0, Math.min(1, (val - min) / (max - min)));
+      const angle = -135 + norm * 270;
+      const cx = 50, cy = 50;
+      const litColor = (warnAbove !== null && val > warnAbove) ? "#f5a623" : accent;
+      const platePct = 70; // aligns nicely inside the 11 silkscreen ticks
+
+      // 11 radial ticks matching desktop standalone (`0..=10`, -135°..+135°)
+      let ticksSvg = "";
+      for (let i = 0; i <= 10; i++) {
+        const deg = -135 + (i / 10) * 270;
+        const rad = (deg - 90) * Math.PI / 180;
+        const isMajor = i % 5 === 0;
+        const rIn = 38.2;
+        const rOut = isMajor ? 45.2 : 42.6;
+        const x1 = (cx + Math.cos(rad) * rIn).toFixed(2);
+        const y1 = (cy + Math.sin(rad) * rIn).toFixed(2);
+        const x2 = (cx + Math.cos(rad) * rOut).toFixed(2);
+        const y2 = (cy + Math.sin(rad) * rOut).toFixed(2);
+        const lit = isTickLit(i, norm, locked, state.globalBypass);
+        const col = lit ? litColor : (isMajor ? "#cfc7b2" : "#8f8875");
+        const sw = isMajor ? 1.9 : 1.35;
+        ticksSvg += `<line data-tick="${i}" data-major="${isMajor ? 1 : 0}" x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="${col}" stroke-width="${sw}" stroke-linecap="round"/>`;
+      }
+
+      // Optional outer Gate sidechain key ring
+      let keyRingHtml = "";
+      if (keyRing !== null) {
+        const startRad = (-135 - 90) * Math.PI / 180;
+        const endRad = (-135 + Math.max(0, Math.min(1, keyRing)) * 270 - 90) * Math.PI / 180;
+        const kr = 48.2;
+        const sx = (cx + Math.cos(startRad) * kr).toFixed(1);
+        const sy = (cy + Math.sin(startRad) * kr).toFixed(1);
+        const ex = (cx + Math.cos(endRad) * kr).toFixed(1);
+        const ey = (cy + Math.sin(endRad) * kr).toFixed(1);
+        const kl = keyRing * 270 > 180 ? 1 : 0;
+        keyRingHtml = `<path d="M ${sx} ${sy} A ${kr} ${kr} 0 ${kl} 1 ${ex} ${ey}" fill="none" stroke="#8bf700" stroke-width="2" stroke-linecap="round" opacity="0.88"/>`;
+      }
+
+      const displayColor = locked ? "#7e7a70" : (warnAbove !== null && val > warnAbove ? "#f5a623" : "#dbd8ce");
+      const readoutText = locked ? "LOCKED" : (format ? format(val) : KNOB_FMT[key](val));
+      const padGap = tight ? "gap-0.5" : "gap-1";
+
+      return `
+      <div class="knob-wrap flex flex-col items-center ${padGap} select-none min-w-[74px] ${locked ? 'locked' : ''}"
+        tabindex="${locked ? -1 : 0}" role="slider" aria-label="${label}"
+        aria-valuemin="${min}" aria-valuemax="${max}" aria-valuenow="${val}"
+        aria-disabled="${locked ? 'true' : 'false'}"
+        data-knob="${key}" data-min="${min}" data-max="${max}" data-step="${step}"
+        data-accent="${accent}" data-warn="${warnAbove === null ? '' : warnAbove}" data-locked="${locked ? '1' : '0'}">
+        <div class="relative shrink-0" style="width:${size}px;height:${size}px;">
+          <!-- Stationary ticks, focus ring, studio drop shadow, dark anodized collar & rim light -->
+          <svg viewBox="0 0 100 100" class="absolute inset-0 w-full h-full pointer-events-none">
+            <circle class="knob-focus-ring" cx="${cx}" cy="${cy}" r="48.5" fill="none" stroke="#9ef902" stroke-width="1.6" stroke-dasharray="3 3" opacity="0"/>
+            ${keyRingHtml}
+            ${ticksSvg}
+            <!-- Downward studio shadow (never rotates) -->
+            <circle cx="${cx}" cy="${cy + 3.2}" r="33.8" fill="#000" opacity="${locked ? 0.42 : 0.72}"/>
+            <!-- Stationary dark anodized collar -->
+            <circle cx="${cx}" cy="${cy}" r="33.6" fill="#120f0a"/>
+            <!-- Stationary top-left highlight & bottom-right rim shade -->
+            <path d="M 18.6 41.2 A 32.6 32.6 0 0 1 79.4 36.2" fill="none" stroke="rgba(255,252,240,0.20)" stroke-width="1.2" stroke-linecap="round"/>
+            <path d="M 81.4 58.8 A 32.6 32.6 0 0 1 20.6 63.8" fill="none" stroke="rgba(0,0,0,0.55)" stroke-width="1.5" stroke-linecap="round"/>
+          </svg>
+          <!-- Rotating real standalone Bakelite cream knob plate -->
+          <div class="absolute flex items-center justify-center pointer-events-none"
+            style="inset:${(100 - platePct) / 2}%;">
+            <img class="knob-plate-img" data-knob-img src="${PLATES.knobCream}" alt="" draggable="false"
+              style="transform: rotate(${angle.toFixed(1)}deg);" />
+          </div>
+        </div>
+        <div class="text-center ${tight ? 'leading-[1.15]' : 'leading-tight'}">
+          <div class="text-[11px] font-bold tracking-[0.05em] ${locked ? 'text-[#7e7a70]' : 'text-[#cfc7b2]'}">${label}</div>
+          <div data-knob-val class="mono text-[11px] font-medium" style="color:${displayColor};">${readoutText}</div>
+        </div>
+      </div>`;
+    }
+
+    function updateKnobDom(el, val) {
+      const key = el.dataset.knob;
+      const min = Number(el.dataset.min);
+      const max = Number(el.dataset.max);
+      const accent = el.dataset.accent || "#a4f44d";
+      const warnRaw = el.dataset.warn;
+      const warnAbove = warnRaw === "" ? null : Number(warnRaw);
+      const norm = Math.max(0, Math.min(1, (val - min) / (max - min)));
+      const angle = -135 + norm * 270;
+      const isWarn = warnAbove !== null && val > warnAbove;
+      const litColor = isWarn ? "#f5a623" : accent;
+
+      const img = el.querySelector("[data-knob-img]");
+      if (img) img.style.transform = `rotate(${angle.toFixed(1)}deg)`;
+
+      el.querySelectorAll("[data-tick]").forEach(line => {
+        const i = Number(line.dataset.tick);
+        const major = line.dataset.major === "1";
+        const lit = isTickLit(i, norm, false, state.globalBypass);
+        line.setAttribute("stroke", lit ? litColor : (major ? "#cfc7b2" : "#8f8875"));
+      });
+
+      const valEl = el.querySelector("[data-knob-val]");
+      if (valEl && KNOB_FMT[key]) {
+        valEl.textContent = KNOB_FMT[key](val);
+        valEl.style.color = isWarn ? "#f5a623" : "#dbd8ce";
+      }
+      el.setAttribute("aria-valuenow", String(val));
+    }
+
+    function segButtons(key, options, activeColor = "#9ef902", activeFill = "#2a3911") {
+      return `<div class="inline-flex rounded-lg border border-[#3e3f39] bg-[#141411] p-0.5 gap-0.5">
+        ${options.map(opt => {
+          const val = typeof opt === "object" ? opt.value : opt;
+          const lbl = typeof opt === "object" ? opt.label : opt;
+          const active = state.p[key] === val;
+          return `<button data-set="${key}" data-val="${val}"
+            class="min-h-[36px] px-2.5 rounded-md text-[11px] font-bold tracking-wide transition"
+            style="${active ? `background:${activeFill};color:${activeColor};border:1px solid ${activeColor};` : `color:#a6a59c;border:1px solid transparent;`}">
+            ${lbl}
+          </button>`;
+        }).join("")}
+      </div>`;
+    }
+
+    function boolPill(key, label, activeAccent = "#9ef902", activeFill = "#2a3911") {
+      const on = !!state.p[key];
+      return `<button data-toggle="${key}"
+        class="min-h-[40px] px-3 rounded-lg text-[11px] font-bold tracking-wider transition flex items-center gap-1.5"
+        style="${on ? `background:${activeFill};color:${activeAccent};border:1px solid ${activeAccent};` : `background:#1a1a17;color:#a6a59c;border:1px solid #3e3f39;`}">
+        <span class="w-2 h-2 rounded-full" style="background:${on ? activeAccent : '#3e3f39'};"></span>
+        ${label}
+      </button>`;
+    }
+
+    // ==================== RENDER: SIGNAL CHAIN ====================
+    function renderSignalChain() {
+      const era = REVERB_ERAS[state.p.rEra];
+      const nodes = [
+        { id: "gate",   label: "GATE",   led: state.bypass.gate   ? "#363530" : "#9ef902", pulse: false },
+        { id: "amp",    label: "AMP",    led: state.bypass.amp    ? "#363530" : "#9ef902", pulse: false },
+        { id: "eq",     label: state.p.eqPos === "PRE" ? "PRE EQ" : "EQ", led: state.bypass.eq ? "#363530" : "#9ef902", pulse: false },
+        { id: "cab",    label: "CAB",    led: state.bypass.cab    ? "#363530" : "#9ef902", pulse: false },
+        { id: "delay",  label: "DELAY",  led: state.bypass.delay  ? "#363530" : "#9ef902", pulse: !state.bypass.delay && !state.globalBypass },
+        { id: "reverb", label: "REVERB", led: state.bypass.reverb ? "#363530" : (state.p.rFreeze ? "#7ce8ff" : era.accent), pulse: false },
+      ];
+      const strip = document.getElementById("signalChainStrip");
+      strip.innerHTML = nodes.map((n, idx) => {
+        const isFocused = state.focused === n.id;
+        const isByp = state.bypass[n.id] || state.globalBypass;
+        const activeBg = n.id === "reverb" && !isByp ? era.fill : "#2a3911";
+        const activeBorder = n.id === "reverb" && !isByp ? (state.p.rFreeze ? "#7ce8ff" : era.accent) : "#5e8414";
+        return `
+          <button data-node="${n.id}"
+            class="pill-node ${state.viewport === 'auv3' ? 'min-h-[38px] px-2' : 'min-h-[44px] px-2.5'} rounded-lg flex items-center gap-1.5 shrink-0 border ${isFocused ? 'pill-active-focus' : ''}"
+            style="background:${isByp ? '#171716' : activeBg}; border-color:${isFocused ? '#9ef902' : (isByp ? '#33322e' : activeBorder)}; color:${isByp ? '#808078' : '#dbd8ce'};">
+            <span data-bypass-led="${n.id}" title="Bypass umschalten"
+              class="w-3 h-3 rounded-full shrink-0 border border-black/40 ${n.pulse ? 'pulse-delay' : ''}"
+              style="background:${state.globalBypass ? '#363530' : n.led}; animation-duration:${(60 / state.bpm).toFixed(3)}s;"></span>
+            <span class="text-[11px] font-bold tracking-wider whitespace-nowrap">${n.label}</span>
+          </button>
+          ${idx < nodes.length - 1 ? `<span class="text-[#5e8414] text-xs font-bold shrink-0">›</span>` : ""}
+        `;
+      }).join("");
+    }
+
+    // ==================== RENDER: FOCUSED BLOCK ====================
+    function blockHeader(title, subtitle, nodeId, rightBadge = "", compact = false) {
+      const isByp = state.bypass[nodeId];
+      return `
+      <div class="flex items-center justify-between gap-2 ${compact ? 'pb-1.5' : 'pb-2'} border-b border-[#3a3629]/75 shrink-0">
+        <div class="min-w-0">
+          <div class="flex items-center gap-2">
+            <h2 class="display ${compact ? 'text-xs' : 'text-sm'} font-bold tracking-[0.1em] text-[#dbd8ce] leading-tight">${title}</h2>
+            ${rightBadge}
+          </div>
+          ${compact ? '' : `<p class="text-[11px] text-[#a6a59c] truncate leading-tight mt-0.5">${subtitle}</p>`}
+        </div>
+        <button data-bypass-toggle="${nodeId}"
+          class="${compact ? 'min-h-[30px] px-2.5' : 'min-h-[36px] px-3'} rounded-lg text-[11px] font-bold tracking-wider border shrink-0 transition"
+          style="${isByp ? 'background:#171716;border-color:#3e3f39;color:#a6a59c;' : 'background:#2a3911;border-color:#9ef902;color:#9ef902;'}">
+          ${isByp ? "BYPASSED" : "ACTIVE"}
+        </button>
+      </div>`;
+    }
+
+    function renderStage() {
+      const root = document.getElementById("stageContent");
+      const m = MODELS[state.modelIdx];
+      const isWide = state.viewport === "ipad";
+      const isAuv3 = state.viewport === "auv3";
+      const era = REVERB_ERAS[state.p.rEra];
+      const knobSize = isAuv3 ? 68 : (isWide ? 86 : 90);
+
+      // Lock AMP main view to zero vertical scroll across ALL viewports!
+      if (state.focused === "amp") {
+        root.className = `flex-1 stage-bg overflow-hidden no-scrollbar ${isAuv3 ? 'p-1.5' : 'p-2.5'} flex flex-col justify-center min-h-0`;
+      } else {
+        root.className = `flex-1 stage-bg overflow-y-auto no-scrollbar ${isAuv3 ? 'p-1.5' : 'p-2.5'} flex flex-col gap-2.5 min-h-0`;
+      }
+
+      if (state.focused === "amp") {
+        const p1Locked = state.modelInputs < 2;
+        const p2Locked = state.modelInputs < 3;
+        const baffleH = isAuv3 ? 52 : (isWide ? 82 : 90);
+        const ampKnobSize = isAuv3 ? 62 : (isWide ? 82 : 90);
+
+        if (isWide) {
+          // Authentic horizontal desktop Comp 3 amp-head proportion on iPad / Landscape (ZERO scroll)
+          root.innerHTML = `
+            <div class="baffle-frame rounded-2xl p-2 flex flex-col gap-1.5 h-full min-h-0 ${state.globalBypass ? 'opacity-65' : ''}">
+              ${baffleSvg(baffleH, false)}
+              <div class="flex items-center gap-1.5 bg-[#181816] border border-[#3a3934] rounded-lg px-2 py-0 shrink-0 h-8">
+                <button data-cycle-model="-1" aria-label="Vorheriges Modell" class="w-8 h-8 rounded-md hover:bg-white/5 text-[#cfc7b2] font-bold text-base leading-none">‹</button>
+                <button data-sheet="rigs" class="flex-1 min-w-0 flex items-center justify-center gap-2.5 px-1">
+                  <span class="mono text-xs text-[#dbd8ce] truncate">${m.name}</span>
+                  <span class="mono text-[11px] text-[#9ef902] shrink-0">${m.arch}</span>
+                </button>
+                <button data-cycle-model="1" aria-label="Nächstes Modell" class="w-8 h-8 rounded-md hover:bg-white/5 text-[#cfc7b2] font-bold text-base leading-none">›</button>
+              </div>
+              <div class="faceplate-bg rounded-xl px-4 py-2 flex-1 flex flex-col justify-between min-h-0">
+                <div class="flex items-center justify-around gap-3 my-auto">
+                  ${batSwitchHtml({ topLabel: "ON", botLabel: "BYP", isUp: !state.bypass.amp, dataAttr: 'data-bypass-toggle="amp"', size: 40, ariaLabel: "Amp Bypass" })}
+                  <div class="w-px h-20 bg-[#3c3422]/85"></div>
+                  ${knobHtml({ key: "input",  label: "INPUT",   min: -12, max: 12, step: 0.1, format: fmtDb, size: ampKnobSize, tight: true })}
+                  ${knobHtml({ key: "param1", label: "PARAM 1", min: 0, max: 1, step: 0.01, format: fmtNorm, size: ampKnobSize, locked: p1Locked, tight: true })}
+                  ${knobHtml({ key: "param2", label: "PARAM 2", min: 0, max: 1, step: 0.01, format: fmtNorm, size: ampKnobSize, locked: p2Locked, tight: true })}
+                  <div class="w-px h-20 bg-[#3c3422]/85"></div>
+                  ${knobHtml({ key: "output", label: "OUTPUT",  min: -15, max: 15, step: 0.1, format: fmtDb, size: ampKnobSize, tight: true })}
+                </div>
+                <div class="flex items-center justify-between pt-1.5 border-t border-[#3a3629]/65 shrink-0">
+                  <span class="mono text-[11px] text-[#a6a59c]">${state.modelInputs}-IN MODEL · Doppeltipp = Default</span>
+                  <button data-sheet="io" class="min-h-[28px] px-3 rounded-lg bg-[#1f201d] border border-[#3e3f39] text-[11px] font-bold text-[#cfc7b2]">
+                    FINE-TUNE &amp; I/O ›
+                  </button>
+                </div>
+              </div>
+            </div>`;
+        } else if (isAuv3) {
+          // AUv3 Compact (390×540) — stage inner ~338px, ZERO vertical scroll
+          root.innerHTML = `
+            <div class="baffle-frame rounded-2xl p-1.5 flex flex-col gap-1.5 h-full min-h-0 ${state.globalBypass ? 'opacity-65' : ''}">
+              ${baffleSvg(baffleH, true)}
+              <div class="flex items-center gap-1 bg-[#181816] border border-[#3a3934] rounded-lg px-1 h-8 shrink-0">
+                <button data-cycle-model="-1" aria-label="Vorheriges Modell" class="w-8 h-8 rounded-md hover:bg-white/5 text-[#cfc7b2] font-bold text-base leading-none shrink-0">‹</button>
+                <button data-sheet="rigs" class="flex-1 min-w-0 flex items-center justify-center gap-1.5 px-1">
+                  <span class="mono text-[11px] text-[#dbd8ce] truncate">${m.name}</span>
+                  <span class="mono text-[11px] text-[#9ef902] shrink-0 hidden">·</span>
+                </button>
+                <button data-cycle-model="1" aria-label="Nächstes Modell" class="w-8 h-8 rounded-md hover:bg-white/5 text-[#cfc7b2] font-bold text-base leading-none shrink-0">›</button>
+              </div>
+              <div class="faceplate-bg rounded-xl px-2 py-1.5 flex-1 flex flex-col justify-between min-h-0">
+                <div class="flex items-center justify-between gap-2 pb-1 border-b border-[#3a3629]/70 shrink-0">
+                  <div class="flex items-center gap-1.5 min-w-0">
+                    <span class="display text-[11px] font-bold tracking-[0.09em] text-[#dbd8ce]">NEURAL AMP</span>
+                    <span class="mono text-[11px] px-1 rounded bg-[#181816] border border-[#3a3934] text-[#cfc7b2] leading-tight">${state.modelInputs}-IN</span>
+                    <span class="mono text-[11px] text-[#9ef902] truncate">${m.arch.split("·")[0].trim()}</span>
+                  </div>
+                  <button data-bypass-toggle="amp" class="h-6 px-2 rounded-md text-[11px] font-bold tracking-wider border shrink-0 leading-none"
+                    style="${state.bypass.amp ? 'background:#171716;border-color:#3e3f39;color:#a6a59c;' : 'background:#2a3911;border-color:#9ef902;color:#9ef902;'}">${state.bypass.amp ? "BYP" : "ON"}</button>
+                </div>
+                <div class="grid grid-cols-2 gap-y-1 gap-x-2 justify-items-center items-center my-auto">
+                  ${knobHtml({ key: "input",  label: "INPUT",   min: -12, max: 12, step: 0.1, format: fmtDb, size: ampKnobSize, tight: true })}
+                  ${knobHtml({ key: "output", label: "OUTPUT",  min: -15, max: 15, step: 0.1, format: fmtDb, size: ampKnobSize, tight: true })}
+                  ${knobHtml({ key: "param1", label: "PARAM 1", min: 0, max: 1, step: 0.01, format: fmtNorm, size: ampKnobSize, locked: p1Locked, tight: true })}
+                  ${knobHtml({ key: "param2", label: "PARAM 2", min: 0, max: 1, step: 0.01, format: fmtNorm, size: ampKnobSize, locked: p2Locked, tight: true })}
+                </div>
+              </div>
+            </div>`;
+        } else {
+          // iPhone Portrait (390×812) — stage inner ~549px, ZERO vertical scroll, generous breathing room
+          root.innerHTML = `
+            <div class="baffle-frame rounded-2xl p-2 flex flex-col gap-2 h-full min-h-0 ${state.globalBypass ? 'opacity-65' : ''}">
+              ${baffleSvg(baffleH, false)}
+              <div class="flex items-center gap-1 bg-[#181816] border border-[#3a3934] rounded-lg px-1.5 py-0.5 shrink-0">
+                <button data-cycle-model="-1" aria-label="Vorheriges Modell" class="w-9 h-9 rounded-md hover:bg-white/5 text-[#cfc7b2] font-bold text-base shrink-0">‹</button>
+                <button data-sheet="rigs" class="flex-1 min-w-0 text-center px-1 leading-tight">
+                  <div class="mono text-[11px] text-[#dbd8ce] truncate">${m.name}</div>
+                  <div class="mono text-[11px] text-[#9ef902] leading-tight">${m.arch}</div>
+                </button>
+                <button data-cycle-model="1" aria-label="Nächstes Modell" class="w-9 h-9 rounded-md hover:bg-white/5 text-[#cfc7b2] font-bold text-base shrink-0">›</button>
+              </div>
+              <div class="faceplate-bg rounded-xl p-2.5 flex-1 flex flex-col justify-between min-h-0">
+                <div class="flex items-center justify-between gap-2 pb-1.5 border-b border-[#3a3629]/75 shrink-0">
+                  <div class="min-w-0">
+                    <div class="flex items-center gap-2">
+                      <h2 class="display text-sm font-bold tracking-[0.1em] text-[#dbd8ce] leading-tight">NEURAL AMP</h2>
+                      <span class="mono text-[11px] px-1.5 py-0.5 rounded bg-[#181816] border border-[#3a3934] text-[#cfc7b2] leading-none">${state.modelInputs}-IN</span>
+                    </div>
+                    <p class="text-[11px] text-[#a6a59c] truncate leading-tight mt-0.5">Front-Plate Gain &amp; Conditioning</p>
+                  </div>
+                  ${batSwitchHtml({ topLabel: "ON", botLabel: "BYP", isUp: !state.bypass.amp, dataAttr: 'data-bypass-toggle="amp"', size: 32, ariaLabel: "Amp Bypass" })}
+                </div>
+                <div class="grid grid-cols-2 gap-y-2 gap-x-2 justify-items-center items-center my-auto">
+                  ${knobHtml({ key: "input",  label: "INPUT",   min: -12, max: 12, step: 0.1, format: fmtDb, size: ampKnobSize, tight: true })}
+                  ${knobHtml({ key: "output", label: "OUTPUT",  min: -15, max: 15, step: 0.1, format: fmtDb, size: ampKnobSize, tight: true })}
+                  ${knobHtml({ key: "param1", label: "PARAM 1", min: 0, max: 1, step: 0.01, format: fmtNorm, size: ampKnobSize, locked: p1Locked, tight: true })}
+                  ${knobHtml({ key: "param2", label: "PARAM 2", min: 0, max: 1, step: 0.01, format: fmtNorm, size: ampKnobSize, locked: p2Locked, tight: true })}
+                </div>
+                <div class="flex items-center justify-between gap-2 pt-1.5 border-t border-[#3a3629]/60 shrink-0">
+                  <span class="text-[11px] text-[#a6a59c]">Doppeltipp = Default</span>
+                  <button data-sheet="io" class="min-h-[34px] px-3 rounded-lg bg-[#1f201d] border border-[#3e3f39] text-[11px] font-bold text-[#cfc7b2]">
+                    FINE-TUNE &amp; I/O ›
+                  </button>
+                </div>
+              </div>
+            </div>`;
+        }
+      } else if (state.focused === "eq") {
+        const eqSize = isAuv3 ? 66 : (isWide ? 82 : 84);
+        root.innerHTML = `
+          <div class="baffle-frame rounded-2xl p-2.5 flex flex-col gap-2.5">
+            <div class="faceplate-bg rounded-xl p-3 flex flex-col gap-3">
+              ${blockHeader("TONE STACK & EQ", `${state.p.eqPos} · ${state.p.midType} Mid Filter`, "eq", "", isAuv3)}
+              <div class="flex items-center justify-center gap-8 py-0.5">
+                ${batSwitchHtml({ topLabel: "PRE", botLabel: "POST", isUp: state.p.eqPos === "PRE", dataAttr: 'data-toggle-eq="eqPos"', size: isAuv3 ? 34 : 40, ariaLabel: "EQ Position PRE oder POST" })}
+                ${batSwitchHtml({ topLabel: "PEAK", botLabel: "BP", isUp: state.p.midType === "PEAK", dataAttr: 'data-toggle-eq="midType"', size: isAuv3 ? 34 : 40, ariaLabel: "Mid Filter Typ PEAK oder BANDPASS" })}
+              </div>
+              <div class="flex flex-wrap justify-center gap-y-3 gap-x-2 py-0.5">
+                ${knobHtml({ key: "bass",     label: "BASS",     min: -8, max: 8, step: 0.1, format: fmtDb, size: eqSize, tight: true })}
+                ${knobHtml({ key: "mid",      label: "MID",      min: -8, max: 8, step: 0.1, format: fmtDb, size: eqSize, tight: true })}
+                ${knobHtml({ key: "treble",   label: "TREBLE",   min: -8, max: 8, step: 0.1, format: fmtDb, size: eqSize, tight: true })}
+                ${knobHtml({ key: "depth",    label: "DEPTH",    min: -8, max: 8, step: 0.1, format: fmtDb, size: eqSize, tight: true })}
+                ${knobHtml({ key: "presence", label: "PRESENCE", min: -8, max: 8, step: 0.1, format: fmtDb, size: eqSize, tight: true })}
+              </div>
+              <button data-sheet="io" class="min-h-[38px] w-full rounded-lg bg-[#1f201d] border border-[#3e3f39] text-[11px] font-bold tracking-wider text-[#cfc7b2] whitespace-nowrap">
+                FINE-TUNE: ${state.p.bfreq} / ${state.p.mfreq} / ${state.p.tfreq} Hz ›
+              </button>
+            </div>
+          </div>`;
+      } else if (state.focused === "gate") {
+        root.innerHTML = `
+          <div class="baffle-frame rounded-2xl p-2.5 flex flex-col gap-2.5">
+            <div class="faceplate-bg rounded-xl p-3 flex flex-col gap-3">
+              ${blockHeader("NOISE GATE", "Raw-DI Key Sidechain · Hysteresis FSM", "gate",
+                state.p.gLookahead && !state.bypass.gate ? `<span class="mono text-[11px] px-1.5 py-0.5 rounded bg-[#142933] border border-[#7ce8ff] text-[#7ce8ff]">1.5 ms PDC</span>` : "", isAuv3)}
+              <div class="flex flex-col sm:flex-row items-center justify-around gap-3 py-1">
+                ${knobHtml({ key: "gThresh", label: "THRESHOLD", min: -80, max: 0, step: 0.5, format: fmtDb, size: isAuv3 ? 88 : 108, keyRing: state.bypass.gate ? null : 0.62, tight: true })}
+                <div class="w-full sm:w-44 flex flex-col gap-2">
+                  <div class="flex items-center justify-between text-[11px]">
+                    <span class="font-bold text-[#a6a59c] tracking-wider">GAIN RED.</span>
+                    <span id="gateGrText" class="mono text-[#f5a623]">${state.bypass.gate ? "0.0 dB" : "-14.2 dB"}</span>
+                  </div>
+                  <div class="h-3 rounded bg-[#10100e] border border-[#3a3934] overflow-hidden p-0.5">
+                    <div id="gateGrBar" class="h-full rounded-sm transition-all duration-100" style="width:${state.bypass.gate ? 0 : 38}%; background:linear-gradient(90deg, #f5a623, #e83b45);"></div>
+                  </div>
+                  <div class="flex flex-wrap gap-1.5 justify-center pt-1">
+                    ${segButtons("gPos", ["PRE", "POST", "DUAL"])}
+                  </div>
+                  <div class="flex flex-wrap gap-1.5 justify-center">
+                    ${segButtons("gMode", ["MANUAL", "ADAPTIVE"])}
+                    ${boolPill("gLookahead", "LOOKAHEAD", "#7ce8ff", "#142933")}
+                  </div>
+                </div>
+              </div>
+              <div class="grid grid-cols-4 gap-1 justify-items-center pt-2 border-t border-[#3a3629]/60">
+                ${knobHtml({ key: "gAttack",  label: "ATTACK",  min: 0.1, max: 10, step: 0.1, format: fmtMs, size: 64, tight: true })}
+                ${knobHtml({ key: "gHold",    label: "HOLD",    min: 0, max: 200, step: 1, format: fmtMs, size: 64, tight: true })}
+                ${knobHtml({ key: "gRelease", label: "RELEASE", min: 10, max: 500, step: 1, format: fmtMs, size: 64, tight: true })}
+                ${knobHtml({ key: "gHpf",     label: "KEY HPF", min: 40, max: 400, step: 5, format: fmtHz, size: 64, tight: true })}
+              </div>
+            </div>
+          </div>`;
+      } else if (state.focused === "cab") {
+        root.innerHTML = `
+          <div class="baffle-frame rounded-2xl p-2.5 flex flex-col gap-2.5">
+            <div class="faceplate-bg rounded-xl p-3 flex flex-col gap-3">
+              ${blockHeader("CABINET IR", "Zero-Latency Two-Stage FFT Convolver", "cab", "", isAuv3)}
+              <div class="rounded-xl border border-[#3a3934] bg-[#141411] p-3.5 flex flex-col items-center gap-3">
+                <div class="w-full h-16 rounded-lg bg-[#10100e] border border-[#2d2c27] flex items-center justify-center px-3 overflow-hidden">
+                  <svg viewBox="0 0 320 56" class="w-full h-12">
+                    <line x1="0" y1="28" x2="320" y2="28" stroke="#2c2b26" stroke-width="1"/>
+                    <path d="M0 28 L18 28 L22 6 L28 50 L36 12 L46 42 L58 18 L74 36 L96 22 L125 32 L160 25 L205 29 L260 28 L320 28"
+                      fill="none" stroke="${state.bypass.cab ? '#6e6d66' : '#a4f44d'}" stroke-width="2" stroke-linejoin="round"/>
+                  </svg>
+                </div>
+                <div class="w-full flex items-center gap-1.5 bg-[#181816] border border-[#3a3934] rounded-lg px-2 py-1">
+                  <button data-cycle-cab="-1" class="w-11 h-11 rounded-md hover:bg-white/5 text-[#cfc7b2] font-bold text-lg">‹</button>
+                  <div class="flex-1 min-w-0 text-center">
+                    <div class="mono text-xs text-[#dbd8ce] truncate">${CABS[state.cabIdx]}</div>
+                    <div class="mono text-[11px] text-[#a6a59c]">48 kHz · 8192 spl · 15 ms Crossfade</div>
+                  </div>
+                  <button data-cycle-cab="1" class="w-11 h-11 rounded-md hover:bg-white/5 text-[#cfc7b2] font-bold text-lg">›</button>
+                </div>
+                <button data-toast="UIDocumentPicker geöffnet (.wav / .flac)" class="min-h-[44px] w-full rounded-lg bg-[#2a3911] border border-[#9ef902] text-[#dbd8ce] text-xs font-bold tracking-wider">
+                  IR-Datei importieren (.wav / .flac)
+                </button>
+              </div>
+              <div class="rounded-lg border border-dashed border-[#3a3934] px-3 py-2 text-[11px] text-[#a6a59c]">
+                Hinweis: Spatial IR Grid (2-Mic-Blend &amp; <code>axis_mask</code>) ist in dieser kompakten iOS-v1 bewusst als separates Folge-Ticket ausgeklammert.
+              </div>
+            </div>
+          </div>`;
+      } else if (state.focused === "delay") {
+        const syncBadge = state.hostSync
+          ? `<span class="mono text-[11px] px-1.5 py-0.5 rounded bg-[#142933] border border-[#7ce8ff] text-[#7ce8ff]">HOST ${state.bpm} BPM</span>`
+          : `<span class="mono text-[11px] px-1.5 py-0.5 rounded bg-[#181816] border border-[#3a3934] text-[#cfc7b2]">${state.bpm} BPM</span>`;
+        root.innerHTML = `
+          <div class="baffle-frame rounded-2xl p-2.5 flex flex-col gap-2.5">
+            <div class="faceplate-bg rounded-xl p-3 flex flex-col gap-2.5">
+              ${blockHeader("STEREO DELAY", `${DELAY_MODES[state.p.dMode]} · Mono-to-Stereo FX Loop`, "delay", syncBadge, isAuv3)}
+              <div class="flex gap-1 overflow-x-auto no-scrollbar pb-0.5">
+                ${DELAY_MODES.map((mName, i) => `
+                  <button data-set="dMode" data-val="${i}"
+                    class="min-h-[36px] px-2.5 rounded-lg text-[11px] font-bold tracking-wider shrink-0 border transition"
+                    style="${state.p.dMode === i ? 'background:#2a3911;border-color:#9ef902;color:#9ef902;' : 'background:#171716;border-color:#33322e;color:#a6a59c;'}">
+                    ${mName}
+                  </button>`).join("")}
+              </div>
+              <div class="grid ${isWide ? 'grid-cols-4' : 'grid-cols-3'} gap-y-2.5 gap-x-1 justify-items-center py-0.5">
+                ${state.p.dSync
+                  ? `<div class="flex flex-col items-center justify-center gap-1 min-w-[82px]">
+                      <div class="text-[11px] font-bold tracking-[0.06em] text-[#cfc7b2]">SUBDIV</div>
+                      <div class="flex items-center gap-1">
+                        <button data-step-subdiv="-1" class="w-9 h-10 rounded-lg bg-[#1f201d] border border-[#3e3f39] text-[#dbd8ce] font-bold">−</button>
+                        <div class="mono text-xs font-bold text-[#9ef902] min-w-[42px] text-center">${SUBDIVS[state.p.dSubdiv]}</div>
+                        <button data-step-subdiv="1" class="w-9 h-10 rounded-lg bg-[#1f201d] border border-[#3e3f39] text-[#dbd8ce] font-bold">+</button>
+                      </div>
+                      <div class="mono text-[11px] text-[#a6a59c]">${Math.round(60000 / state.bpm * 0.75)} ms</div>
+                    </div>`
+                  : knobHtml({ key: "dTimeMs", label: "TIME", min: 1, max: 2500, step: 1, format: fmtMs, size: knobSize, tight: true })}
+                ${knobHtml({ key: "dFeedback", label: "FEEDBACK", min: 0, max: 110, step: 1, format: fmtPct, warnAbove: 100, size: knobSize, tight: true })}
+                ${knobHtml({ key: "dMix", label: "MIX", min: 0, max: 100, step: 1, format: fmtPct, size: knobSize, tight: true })}
+                ${isWide ? knobHtml({ key: "dDuck", label: "DUCKING", min: 0, max: 100, step: 1, format: fmtPct, size: knobSize, tight: true }) : ""}
+              </div>
+              <div class="flex flex-wrap items-center justify-center gap-2">
+                ${boolPill("dSync", "SYNC", state.hostSync ? "#7ce8ff" : "#9ef902", state.hostSync ? "#142933" : "#2a3911")}
+                ${boolPill("dTrails", "TRAILS", "#9ef902", "#2a3911")}
+                <button id="delayTapInline" class="min-h-[40px] px-3 rounded-lg bg-[#1f201d] border border-[#3e3f39] text-[11px] font-bold tracking-wider text-[#dbd8ce] active:border-[#9ef902]">TAP</button>
+              </div>
+              <div class="grid grid-cols-3 gap-2 justify-items-center pt-2 border-t border-[#3a3629]/60">
+                ${knobHtml({ key: "dDuck", label: "DUCK", min: 0, max: 100, step: 1, format: fmtPct, size: 64, tight: true })}
+                ${knobHtml({ key: "dModDepth", label: "MOD", min: 0, max: 100, step: 1, format: fmtPct, size: 64, tight: true })}
+                ${knobHtml({ key: "dWidth", label: "WIDTH", min: 0, max: 100, step: 1, format: fmtPct, size: 64, tight: true })}
+              </div>
+            </div>
+          </div>`;
+      } else if (state.focused === "reverb") {
+        const freezeActive = state.p.rFreeze;
+        const revAccent = freezeActive ? "#7ce8ff" : era.accent;
+        const revFill = freezeActive ? "#142933" : era.fill;
+        root.innerHTML = `
+          <div class="baffle-frame rounded-2xl p-2.5 flex flex-col gap-2.5">
+            <div class="faceplate-bg rounded-xl p-3 flex flex-col gap-2.5" style="border-color:${revAccent}55;">
+              ${blockHeader("VINTAGE REVERB", `${REVERB_MODES[state.p.rMode]} · ${era.id} Era`, "reverb",
+                `<span class="mono text-[11px] px-1.5 py-0.5 rounded font-bold" style="background:${revFill};border:1px solid ${revAccent};color:${revAccent};">${freezeActive ? "FREEZE" : era.id}</span>`, isAuv3)}
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <div class="inline-flex rounded-lg border border-[#3e3f39] bg-[#141411] p-0.5 gap-0.5">
+                  ${REVERB_ERAS.map((e, i) => `
+                    <button data-set="rEra" data-val="${i}"
+                      class="min-h-[36px] px-3 rounded-md text-[11px] font-bold tracking-wide transition"
+                      style="${state.p.rEra === i ? `background:${e.fill};color:${e.accent};border:1px solid ${e.accent};` : 'color:#a6a59c;border:1px solid transparent;'}">
+                      ${e.id}
+                    </button>`).join("")}
+                </div>
+                <select id="reverbModeSelect" class="min-h-[36px] rounded-lg bg-[#181816] border border-[#3a3934] px-2.5 text-xs font-semibold text-[#dbd8ce] outline-none">
+                  ${REVERB_MODES.map((nm, i) => `<option value="${i}" ${state.p.rMode === i ? "selected" : ""}>${nm}</option>`).join("")}
+                </select>
+              </div>
+              <div class="grid ${isWide ? 'grid-cols-4' : 'grid-cols-2'} gap-y-3 gap-x-2 justify-items-center py-0.5">
+                ${knobHtml({ key: "rDecay",    label: "DECAY",     min: 0.2, max: 20, step: 0.1, format: fmtSec, accent: revAccent, size: knobSize, tight: true })}
+                ${knobHtml({ key: "rMix",      label: "MIX",       min: 0,   max: 100, step: 1,  format: fmtPct, accent: revAccent, size: knobSize, tight: true })}
+                ${knobHtml({ key: "rPreDelay", label: "PRE-DELAY", min: 0,   max: 250, step: 1,  format: fmtMs,  accent: revAccent, size: knobSize, tight: true })}
+                ${knobHtml({ key: "rMod",      label: "MOD DEPTH", min: 0,   max: 100, step: 1,  format: fmtPct, accent: revAccent, size: knobSize, tight: true })}
+              </div>
+              <div class="flex items-center justify-center gap-2 pt-1.5 border-t border-[#3a3629]/60">
+                ${boolPill("rFreeze", "FREEZE", "#7ce8ff", "#142933")}
+                ${boolPill("rTrails", "TRAILS", revAccent, revFill)}
+              </div>
+            </div>
+          </div>`;
+      }
+
+      bindStageEvents();
+    }
+
+    // ==================== RENDER: OVERLAYS (Rigs / Tuner / I/O) ====================
+    function renderOverlay() {
+      const root = document.getElementById("overlayRoot");
+      if (!state.overlay) {
+        root.classList.add("hidden");
+        root.innerHTML = "";
+        return;
+      }
+      root.classList.remove("hidden");
+
+      if (state.overlay === "tuner") {
+        const tn = TUNER_NOTES[state.tunerNoteIdx];
+        const absCents = Math.abs(state.tunerCents);
+        const tint = absCents <= 2 ? "#53f700" : (absCents <= 15 ? "#f5a623" : "#e83b45");
+        const needleDeg = Math.max(-50, Math.min(50, state.tunerCents)) * 1.1;
+        root.innerHTML = `
+          <div class="absolute inset-0 stage-bg flex flex-col justify-between p-4">
+            <div class="flex items-center justify-between">
+              <div class="flex items-center gap-2">
+                <span class="display font-bold text-base tracking-[0.08em] text-[#dbd8ce]">TUNER</span>
+                <span class="mono text-xs px-2 py-0.5 rounded bg-[#181816] border border-[#3a3934] text-[#cfc7b2]">A4 = ${state.tunerRefA4} Hz</span>
+              </div>
+              <button data-close-overlay class="min-h-[44px] px-4 rounded-xl bg-[#2a3911] border border-[#9ef902] text-[#9ef902] text-xs font-bold">Done</button>
+            </div>
+
+            <div class="flex flex-col items-center gap-4">
+              <div class="inline-flex rounded-lg border border-[#3e3f39] bg-[#141411] p-0.5">
+                ${["Needle", "Strobe"].map(v => `
+                  <button data-tuner-view="${v}" class="min-h-[38px] px-4 rounded-md text-xs font-bold"
+                    style="${state.tunerView === v ? 'background:#2a3911;color:#9ef902;border:1px solid #9ef902;' : 'color:#a6a59c;border:1px solid transparent;'}">${v}</button>`).join("")}
+              </div>
+
+              <!-- Tuner Arc -->
+              <svg viewBox="0 0 280 140" class="w-full max-w-[300px]">
+                <path d="M 30 120 A 110 110 0 0 1 250 120" fill="none" stroke="#2c2b26" stroke-width="10" stroke-linecap="round"/>
+                <path d="M 134 10.5 A 110 110 0 0 1 146 10.5" fill="none" stroke="#53f700" stroke-width="10" stroke-linecap="round" opacity="0.45"/>
+                ${state.tunerView === "Needle" ? `
+                  <g transform="rotate(${needleDeg.toFixed(1)} 140 120)">
+                    <line x1="140" y1="120" x2="140" y2="22" stroke="${tint}" stroke-width="4" stroke-linecap="round"/>
+                  </g>
+                  <circle cx="140" cy="120" r="8" fill="#181816" stroke="${tint}" stroke-width="2.5"/>
+                ` : `
+                  <rect x="30" y="54" width="220" height="28" rx="8" fill="#141411" stroke="#3a3934"/>
+                  ${Array.from({ length: 12 }).map((_, i) => {
+                    const shift = (state.tunerCents * 0.45) % 18;
+                    const x = 36 + ((i * 18 + shift + 216) % 210);
+                    return `<rect x="${x.toFixed(1)}" y="58" width="9" height="20" rx="2" fill="${tint}" opacity="0.88"/>`;
+                  }).join("")}
+                `}
+                <text x="26" y="136" fill="#a6a59c" font-size="11" font-family="ui-monospace, monospace">-50</text>
+                <text x="136" y="136" fill="#53f700" font-size="11" font-family="ui-monospace, monospace">0</text>
+                <text x="234" y="136" fill="#a6a59c" font-size="11" font-family="ui-monospace, monospace">+50</text>
+              </svg>
+
+              <div class="text-center">
+                <div class="display font-extrabold text-6xl leading-none" style="color:${tint};">${tn.note}<span class="text-3xl align-baseline opacity-80">${tn.oct}</span></div>
+                <div class="mono text-sm mt-2" style="color:${tint};">${state.tunerCents >= 0 ? "+" : ""}${state.tunerCents.toFixed(1)} ct · ${(tn.freq * state.tunerRefA4 / 440).toFixed(2)} Hz ${absCents <= 2 ? "· IN TUNE" : ""}</div>
+              </div>
+
+              <div class="w-full max-w-[300px] flex flex-col gap-1.5">
+                <div class="flex justify-between text-[11px] text-[#a6a59c]"><span>Simulierte Abweichung</span><span class="mono">${state.tunerCents.toFixed(1)} ct</span></div>
+                <input id="tunerSimSlider" type="range" min="-45" max="45" step="0.2" value="${state.tunerCents}" class="comp-slider w-full"/>
+                <div class="grid grid-cols-6 gap-1 pt-1">
+                  ${TUNER_NOTES.map((n, i) => `
+                    <button data-tuner-note="${i}" class="min-h-[38px] rounded-lg mono text-xs font-bold border"
+                      style="${state.tunerNoteIdx === i ? 'background:#2a3911;border-color:#9ef902;color:#9ef902;' : 'background:#181816;border-color:#3a3934;color:#cfc7b2;'}">${n.note}${n.oct}</button>`).join("")}
+                </div>
+              </div>
+            </div>
+
+            <div class="flex items-center justify-between gap-2 pb-2">
+              <button id="tunerMuteBtn" class="flex-1 min-h-[48px] rounded-xl text-xs font-bold tracking-widest border transition"
+                style="${state.tunerMute ? 'background:#3b1618;border-color:#e83b45;color:#ff8a90;' : 'background:#1f201d;border-color:#3e3f39;color:#dbd8ce;'}">
+                ${state.tunerMute ? "OUTPUT MUTED" : "MUTE OUTPUT"}
+              </button>
+              <div class="inline-flex rounded-xl border border-[#3e3f39] bg-[#181816] p-1 gap-1">
+                ${[432, 440, 442].map(hz => `
+                  <button data-ref-a4="${hz}" class="min-h-[40px] px-2.5 rounded-lg mono text-xs font-bold"
+                    style="${state.tunerRefA4 === hz ? 'background:#2a3911;color:#9ef902;' : 'color:#a6a59c;'}">${hz}</button>`).join("")}
+              </div>
+            </div>
+          </div>`;
+      } else if (state.overlay === "rigs") {
+        root.innerHTML = `
+          <div class="sheet-backdrop absolute inset-0 flex flex-col justify-end">
+            <div class="bg-[#181816] border-t border-[#3e3f39] rounded-t-3xl p-4 max-h-[82%] flex flex-col gap-3 shadow-2xl">
+              <div class="w-10 h-1 rounded-full bg-white/25 mx-auto"></div>
+              <div class="flex items-center justify-between">
+                <div>
+                  <h3 class="display text-base font-bold text-[#dbd8ce]">Rigs &amp; Presets</h3>
+                  <p class="text-[11px] text-[#a6a59c]">Kemper-Stil Schnellzugriff · .aidax / .wav Import</p>
+                </div>
+                <button data-close-overlay class="min-h-[40px] px-3.5 rounded-lg bg-[#2a3911] border border-[#9ef902] text-[#9ef902] text-xs font-bold">Done</button>
+              </div>
+              <div class="overflow-y-auto no-scrollbar flex flex-col gap-2">
+                ${RIGS.map((r, i) => `
+                  <button data-pick-rig="${i}" class="w-full min-h-[54px] rounded-xl px-3 py-2 flex items-center justify-between border text-left transition"
+                    style="${state.activeRig === i ? 'background:#2a3911;border-color:#9ef902;' : 'background:#1f201d;border-color:#3a3934;'}">
+                    <div class="min-w-0">
+                      <div class="text-xs font-bold text-[#dbd8ce] truncate">${r.name}</div>
+                      <div class="mono text-[11px] text-[#a6a59c] truncate">${MODELS[r.model].arch} · ${CABS[r.cab].slice(0, 22)}</div>
+                    </div>
+                    <span class="text-sm ml-2" style="color:${r.fav ? '#9ef902' : '#57564e'};">★</span>
+                  </button>`).join("")}
+              </div>
+              <div class="grid grid-cols-2 gap-2 pt-1">
+                <button data-toast="Model-Picker (.aidax / .json)" class="min-h-[44px] rounded-xl bg-[#1f201d] border border-[#3e3f39] text-xs font-bold text-[#dbd8ce]">+ Amp (.aidax)</button>
+                <button data-toast="Cabinet-Picker (.wav / .flac)" class="min-h-[44px] rounded-xl bg-[#1f201d] border border-[#3e3f39] text-xs font-bold text-[#dbd8ce]">+ Cab (.wav/.flac)</button>
+              </div>
+            </div>
+          </div>`;
+      } else if (state.overlay === "io") {
+        root.innerHTML = `
+          <div class="sheet-backdrop absolute inset-0 flex flex-col justify-end">
+            <div class="bg-[#181816] border-t border-[#3e3f39] rounded-t-3xl p-4 max-h-[86%] flex flex-col gap-3 shadow-2xl overflow-y-auto no-scrollbar">
+              <div class="w-10 h-1 rounded-full bg-white/25 mx-auto"></div>
+              <div class="flex items-center justify-between">
+                <div>
+                  <h3 class="display text-base font-bold text-[#dbd8ce]">FINE-TUNE &amp; I/O</h3>
+                  <p class="text-[11px] text-[#a6a59c]">EQ-Frequenzen · AVAudioSession (Standalone)</p>
+                </div>
+                <button data-close-overlay class="min-h-[40px] px-3.5 rounded-lg bg-[#2a3911] border border-[#9ef902] text-[#9ef902] text-xs font-bold">Done</button>
+              </div>
+
+              <div class="rounded-xl bg-[#1f201d] border border-[#3a3934] p-3 flex flex-col gap-2.5">
+                <div class="flex items-center justify-between">
+                  <span class="text-[11px] font-bold tracking-wider text-[#cfc7b2]">EQ &amp; CONDITIONING</span>
+                  ${boolPill("dcBlocker", "DC 35 Hz", "#9ef902", "#2a3911")}
+                </div>
+                ${[
+                  ["bfreq", "BASS FREQ", 75, 600, 5, fmtHz],
+                  ["mfreq", "MID FREQ", 150, 5000, 10, fmtHz],
+                  ["midq", "MID Q", 0.2, 5.0, 0.05, v => v.toFixed(2)],
+                  ["tfreq", "TREBLE FREQ", 1000, 4000, 20, fmtHz],
+                  ["antialias", "ANTI-ALIAS", 0, 100, 1, fmtPct],
+                ].map(([k, lbl, mn, mx, st, fmt]) => `
+                  <div class="flex flex-col gap-1">
+                    <div class="flex justify-between text-[11px]"><span class="text-[#a6a59c] font-semibold">${lbl}</span><span class="mono text-[#dbd8ce]" id="io-${k}">${fmt(state.p[k])}</span></div>
+                    <input type="range" class="comp-slider w-full" data-slider="${k}" min="${mn}" max="${mx}" step="${st}" value="${state.p[k]}"/>
+                  </div>`).join("")}
+              </div>
+
+              <div class="rounded-xl bg-[#1f201d] border border-[#3a3934] p-3 flex flex-col gap-2 text-xs">
+                <div class="text-[11px] font-bold tracking-wider text-[#cfc7b2]">AUDIO INTERFACE (iOS)</div>
+                <div class="flex justify-between items-center py-1 border-b border-[#2e2d28]">
+                  <span class="text-[#a6a59c]">Input</span>
+                  <span class="mono text-[#9ef902]">${state.audioInput}</span>
+                </div>
+                <div class="flex justify-between items-center py-1 border-b border-[#2e2d28]">
+                  <span class="text-[#a6a59c]">Buffer Size</span>
+                  <span class="mono text-[#dbd8ce]">${state.bufferSize}</span>
+                </div>
+                <div class="flex justify-between items-center py-1">
+                  <span class="text-[#a6a59c]">Sample Rate</span>
+                  <span class="mono text-[#dbd8ce]">${state.sampleRate}</span>
+                </div>
+              </div>
+            </div>
+          </div>`;
+      }
+
+      bindOverlayEvents();
+    }
+
+    // ==================== EVENTS ====================
+    function renderAll() {
+      // Frame class
+      const frame = document.getElementById("deviceFrame");
+      frame.className = (state.viewport === "ipad" ? "ipad-frame" : (state.viewport === "auv3" ? "auv3-frame" : "iphone-frame")) + " flex flex-col text-[#dbd8ce]";
+      document.getElementById("dynamicIsland").classList.toggle("hidden", state.viewport === "auv3");
+      document.getElementById("auv3Header").classList.toggle("hidden", state.viewport !== "auv3");
+      document.getElementById("auv3Header").classList.toggle("flex", state.viewport === "auv3");
+      document.getElementById("homeIndicator").classList.toggle("hidden", state.viewport === "auv3");
+
+      // Header
+      const rig = RIGS[state.activeRig];
+      document.getElementById("headerRigName").textContent = rig.name;
+      document.getElementById("headerRigStar").style.color = rig.fav ? "#9ef902" : "#57564e";
+      document.getElementById("tapBpmReadout").textContent = Math.round(state.bpm);
+      document.getElementById("tunerMuteDot").classList.toggle("hidden", !state.tunerMute);
+
+      // Global bypass jewel (real standalone pilot-jewel plate)
+      const jewelImg = document.getElementById("globalJewelImg");
+      jewelImg.src = state.globalBypass ? PLATES.jewelOff : PLATES.jewelOn;
+      jewelImg.style.opacity = state.globalBypass ? "0.78" : "1";
+
+      // Hide Dynamic Island pill on iPad, keep slim status bar
+      document.getElementById("islandPill").classList.toggle("hidden", state.viewport === "ipad");
+      document.getElementById("dynamicIsland").classList.toggle("pt-2", state.viewport !== "ipad");
+      document.getElementById("dynamicIsland").classList.toggle("pt-1", state.viewport === "ipad");
+      document.getElementById("dynamicIsland").classList.toggle("pb-0.5", state.viewport === "ipad");
+
+      // Tighter AUv3 header & bottom nav chrome
+      const bn = document.getElementById("bottomNav");
+      bn.className = "system-material-bar px-2 shrink-0 " + (state.viewport === "auv3" ? "pt-1 pb-1" : "pt-1.5 pb-1.5");
+      document.querySelectorAll(".thumb-btn, #tapTempoBtn").forEach(el => {
+        el.classList.toggle("h-12", state.viewport !== "auv3");
+        el.classList.toggle("h-11", state.viewport === "auv3");
+      });
+      document.getElementById("utilityHeader").classList.toggle("py-1", state.viewport === "auv3");
+      document.getElementById("utilityHeader").classList.toggle("py-1.5", state.viewport !== "auv3");
+      document.getElementById("chainWrap").classList.toggle("py-1", state.viewport === "auv3");
+      document.getElementById("chainWrap").classList.toggle("py-1.5", state.viewport !== "auv3");
+
+      // Outer toolbar active states
+      document.querySelectorAll(".vp-btn").forEach(btn => {
+        const active = btn.dataset.viewport === state.viewport;
+        btn.style.background = active ? "#2a3911" : "transparent";
+        btn.style.color = active ? "#9ef902" : "";
+      });
+      document.getElementById("hostSyncLabel").textContent = state.hostSync ? "ON" : "OFF";
+      document.getElementById("modelInputsSelect").value = String(state.modelInputs);
+
+      renderSignalChain();
+      renderStage();
+      renderOverlay();
+    }
+
+    function bindStageEvents() {
+      // Bypass toggle button inside stage
+      document.querySelectorAll("[data-bypass-toggle]").forEach(btn => {
+        btn.onclick = () => {
+          const id = btn.dataset.bypassToggle;
+          state.bypass[id] = !state.bypass[id];
+          showToast(`${id.toUpperCase()} ${state.bypass[id] ? "Bypassed" : "Active"}`);
+          renderAll();
+        };
+      });
+      // Segmented & choice buttons
+      document.querySelectorAll("[data-set]").forEach(btn => {
+        btn.onclick = () => {
+          const k = btn.dataset.set;
+          const raw = btn.dataset.val;
+          state.p[k] = (k === "dMode" || k === "rEra" || k === "rMode") ? Number(raw) : raw;
+          renderAll();
+        };
+      });
+      // Bool pills
+      document.querySelectorAll("[data-toggle]").forEach(btn => {
+        btn.onclick = () => {
+          const k = btn.dataset.toggle;
+          state.p[k] = !state.p[k];
+          renderAll();
+        };
+      });
+      // Sheet openers inside stage
+      document.querySelectorAll("[data-sheet]").forEach(btn => {
+        btn.onclick = () => { state.overlay = btn.dataset.sheet; renderOverlay(); };
+      });
+      // Model / Cab cycling
+      document.querySelectorAll("[data-cycle-model]").forEach(btn => {
+        btn.onclick = () => {
+          state.modelIdx = (state.modelIdx + Number(btn.dataset.cycleModel) + MODELS.length) % MODELS.length;
+          state.modelInputs = MODELS[state.modelIdx].inputs;
+          showToast(`Amp: ${MODELS[state.modelIdx].arch}`);
+          renderAll();
+        };
+      });
+      document.querySelectorAll("[data-cycle-cab]").forEach(btn => {
+        btn.onclick = () => {
+          state.cabIdx = (state.cabIdx + Number(btn.dataset.cycleCab) + CABS.length) % CABS.length;
+          showToast(`IR gewechselt`);
+          renderAll();
+        };
+      });
+      document.querySelectorAll("[data-step-subdiv]").forEach(btn => {
+        btn.onclick = () => {
+          state.p.dSubdiv = (state.p.dSubdiv + Number(btn.dataset.stepSubdiv) + SUBDIVS.length) % SUBDIVS.length;
+          renderAll();
+        };
+      });
+      const revSel = document.getElementById("reverbModeSelect");
+      if (revSel) revSel.onchange = () => { state.p.rMode = Number(revSel.value); renderAll(); };
+      const inlineTap = document.getElementById("delayTapInline");
+      if (inlineTap) inlineTap.onclick = handleTapTempo;
+      document.querySelectorAll("[data-toast]").forEach(btn => {
+        btn.onclick = () => showToast(btn.dataset.toast);
+      });
+
+      // Bat-switch EQ toggles (PRE/POST, PEAK/BP)
+      document.querySelectorAll("[data-toggle-eq]").forEach(btn => {
+        btn.onclick = () => {
+          const k = btn.dataset.toggleEq;
+          if (k === "eqPos") {
+            state.p.eqPos = state.p.eqPos === "PRE" ? "POST" : "PRE";
+            showToast(`EQ: ${state.p.eqPos}`);
+          } else if (k === "midType") {
+            state.p.midType = state.p.midType === "PEAK" ? "BANDPASS" : "PEAK";
+            showToast(`Mid Filter: ${state.p.midType}`);
+          }
+          renderAll();
+        };
+      });
+
+      // Knob drag (smooth in-place updates — preserves pointer capture!) + double-tap reset + keyboard support
+      document.querySelectorAll("[data-knob]").forEach(el => {
+        if (el.dataset.locked === "1") return;
+        const key = el.dataset.knob;
+        const min = Number(el.dataset.min);
+        const max = Number(el.dataset.max);
+        const step = Number(el.dataset.step);
+
+        el.ondblclick = () => {
+          state.p[key] = DEFAULTS[key];
+          updateKnobDom(el, state.p[key]);
+          showToast(`${key.toUpperCase()} reset`);
+        };
+        el.onkeydown = (e) => {
+          const mult = e.shiftKey ? 0.2 : 1;
+          let delta = 0;
+          if (e.key === "ArrowUp" || e.key === "ArrowRight") delta = step * (e.shiftKey ? 1 : 4) * mult;
+          else if (e.key === "ArrowDown" || e.key === "ArrowLeft") delta = -step * (e.shiftKey ? 1 : 4) * mult;
+          else if (e.key === "Home") { state.p[key] = min; updateKnobDom(el, min); e.preventDefault(); return; }
+          else if (e.key === "End") { state.p[key] = max; updateKnobDom(el, max); e.preventDefault(); return; }
+          if (delta !== 0) {
+            e.preventDefault();
+            const next = Math.max(min, Math.min(max, state.p[key] + delta));
+            state.p[key] = Math.round(next / step) * step;
+            updateKnobDom(el, state.p[key]);
+          }
+        };
+        el.onpointerdown = (e) => {
+          e.preventDefault();
+          el.focus({ preventScroll: true });
+          const startY = e.clientY;
+          const startVal = state.p[key];
+          const range = max - min;
+          el.setPointerCapture(e.pointerId);
+          const onMove = (ev) => {
+            const dy = startY - ev.clientY;
+            const sensitivity = ev.shiftKey ? 360 : 135;
+            const next = Math.max(min, Math.min(max, startVal + (dy / sensitivity) * range));
+            state.p[key] = Math.round(next / step) * step;
+            updateKnobDom(el, state.p[key]);
+          };
+          const onUp = (ev) => {
+            el.releasePointerCapture(ev.pointerId);
+            el.removeEventListener("pointermove", onMove);
+            el.removeEventListener("pointerup", onUp);
+            el.removeEventListener("pointercancel", onUp);
+          };
+          el.addEventListener("pointermove", onMove);
+          el.addEventListener("pointerup", onUp);
+          el.addEventListener("pointercancel", onUp);
+        };
+      });
+    }
+
+    function bindOverlayEvents() {
+      document.querySelectorAll("[data-close-overlay]").forEach(b => b.onclick = () => { state.overlay = null; renderOverlay(); });
+      document.querySelectorAll("[data-pick-rig]").forEach(b => b.onclick = () => {
+        const i = Number(b.dataset.pickRig);
+        const r = RIGS[i];
+        state.activeRig = i;
+        state.modelIdx = r.model;
+        state.modelInputs = MODELS[r.model].inputs;
+        state.cabIdx = r.cab;
+        state.bypass.gate = r.gateByp;
+        state.bypass.delay = r.delayByp;
+        state.bypass.reverb = r.reverbByp;
+        state.p.rEra = r.revEra;
+        state.p.rMode = r.revMode;
+        state.p.dMode = r.delayMode;
+        state.overlay = null;
+        showToast(`Rig geladen: ${r.name}`);
+        renderAll();
+      });
+      document.querySelectorAll("[data-tuner-view]").forEach(b => b.onclick = () => { state.tunerView = b.dataset.tunerView; renderOverlay(); });
+      document.querySelectorAll("[data-tuner-note]").forEach(b => b.onclick = () => { state.tunerNoteIdx = Number(b.dataset.tunerNote); state.tunerCents = (Math.random() * 14 - 7); renderOverlay(); });
+      document.querySelectorAll("[data-ref-a4]").forEach(b => b.onclick = () => { state.tunerRefA4 = Number(b.dataset.refA4); renderOverlay(); });
+      const muteBtn = document.getElementById("tunerMuteBtn");
+      if (muteBtn) muteBtn.onclick = () => { state.tunerMute = !state.tunerMute; renderAll(); };
+      const tSlider = document.getElementById("tunerSimSlider");
+      if (tSlider) tSlider.oninput = () => { state.tunerCents = Number(tSlider.value); renderOverlay(); };
+      document.querySelectorAll("[data-slider]").forEach(sl => {
+        sl.oninput = () => {
+          const k = sl.dataset.slider;
+          state.p[k] = Number(sl.value);
+          const lbl = document.getElementById("io-" + k);
+          if (lbl) lbl.textContent = k === "antialias" ? fmtPct(state.p[k]) : (k === "midq" ? state.p[k].toFixed(2) : fmtHz(state.p[k]));
+        };
+      });
+      document.querySelectorAll("#overlayRoot [data-toggle]").forEach(btn => {
+        btn.onclick = () => { state.p[btn.dataset.toggle] = !state.p[btn.dataset.toggle]; renderOverlay(); };
+      });
+      document.querySelectorAll("#overlayRoot [data-toast]").forEach(btn => {
+        btn.onclick = () => showToast(btn.dataset.toast);
+      });
+    }
+
+    function handleTapTempo() {
+      const now = performance.now();
+      state.tapTimes = state.tapTimes.filter(t => now - t < 2500);
+      state.tapTimes.push(now);
+      if (state.tapTimes.length >= 2) {
+        const diffs = [];
+        for (let i = 1; i < state.tapTimes.length; i++) diffs.push(state.tapTimes[i] - state.tapTimes[i - 1]);
+        const avg = diffs.reduce((a, b) => a + b, 0) / diffs.length;
+        state.bpm = Math.max(40, Math.min(240, Math.round(60000 / avg)));
+        state.hostSync = false;
+      }
+      showToast(`Tap Tempo: ${state.bpm} BPM`);
+      renderAll();
+    }
+
+    // Signal chain tap (focus) vs LED tap / long-press (bypass)
+    document.getElementById("signalChainStrip").addEventListener("click", (e) => {
+      const led = e.target.closest("[data-bypass-led]");
+      if (led) {
+        const id = led.dataset.bypassLed;
+        state.bypass[id] = !state.bypass[id];
+        showToast(`${id.toUpperCase()} ${state.bypass[id] ? "Bypassed" : "Active"}`);
+        renderAll();
+        return;
+      }
+      const node = e.target.closest("[data-node]");
+      if (node) {
+        state.focused = node.dataset.node;
+        renderAll();
+      }
+    });
+
+    // Global static controls
+    document.getElementById("headerRigBtn").onclick = () => { state.overlay = "rigs"; renderOverlay(); };
+    document.getElementById("globalBypassBtn").onclick = () => {
+      state.globalBypass = !state.globalBypass;
+      showToast(state.globalBypass ? "GLOBAL BYPASS" : "PROCESSING");
+      renderAll();
+    };
+    document.getElementById("tapTempoBtn").onclick = handleTapTempo;
+    document.querySelectorAll(".thumb-btn").forEach(btn => {
+      btn.onclick = () => { state.overlay = btn.dataset.sheet; renderOverlay(); };
+    });
+    document.querySelectorAll(".vp-btn").forEach(btn => {
+      btn.onclick = () => { state.viewport = btn.dataset.viewport; renderAll(); };
+    });
+    document.getElementById("modelInputsSelect").onchange = (e) => {
+      state.modelInputs = Number(e.target.value);
+      state.focused = "amp";
+      renderAll();
+    };
+    document.getElementById("toggleHostSync").onclick = () => {
+      state.hostSync = !state.hostSync;
+      if (state.hostSync) state.bpm = 120;
+      renderAll();
+    };
+
+    // Animated meters (60fps simulation)
+    function updateMeters() {
+      const t = performance.now() / 1000;
+      const muted = state.tunerMute;
+      const byp = state.globalBypass;
+      const inLevel = Math.max(0.08, Math.min(0.95, 0.48 + Math.sin(t * 2.1) * 0.16 + Math.sin(t * 5.7) * 0.08));
+      const outGain = byp ? inLevel : (muted ? 0 : Math.max(0.05, Math.min(0.98, inLevel * 1.25 * Math.pow(10, (state.p.output + state.p.input * 0.25) / 40))));
+
+      const drawBar = (id, level) => {
+        const el = document.getElementById(id);
+        const cells = 12;
+        const lit = Math.round(level * cells);
+        let html = "";
+        for (let i = 0; i < cells; i++) {
+          const color = i >= 10 ? "#f44d50" : (i >= 8 ? "#f4f14d" : "#a4f44d");
+          html += `<span class="flex-1 rounded-[1px]" style="background:${i < lit ? color : '#252621'};"></span>`;
+        }
+        el.innerHTML = html;
+      };
+      drawBar("inMeterCells", inLevel);
+      drawBar("outMeterCells", outGain);
+      const inDb = (inLevel * 60 - 60);
+      const outDb = outGain <= 0.001 ? -99 : (outGain * 60 - 60);
+      document.getElementById("inMeterDb").textContent = inDb <= -59 ? "-inf" : inDb.toFixed(1);
+      document.getElementById("outMeterDb").textContent = outDb <= -59 ? "-inf" : outDb.toFixed(1);
+
+      const grBar = document.getElementById("gateGrBar");
+      const grTxt = document.getElementById("gateGrText");
+      if (grBar && grTxt && !state.bypass.gate && !byp) {
+        const gr = Math.max(0, Math.min(1, 0.32 + Math.sin(t * 3.3) * 0.2));
+        grBar.style.width = `${Math.round(gr * 100)}%`;
+        grTxt.textContent = `-${(gr * 36).toFixed(1)} dB`;
+      }
+      requestAnimationFrame(updateMeters);
+    }
+
+    renderAll();
+    requestAnimationFrame(updateMeters);
+  </script>
+</body>
+</html>
