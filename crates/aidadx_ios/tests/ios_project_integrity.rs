@@ -78,6 +78,26 @@ fn ios_xcodegen_plists_and_swift_sources_match_auv3_and_ffi_contracts() {
     assert!(session_swift.contains(".playAndRecord"));
     assert!(session_swift.contains("setPreferredIOBufferDuration"));
 
+    // 6. Compact iOS shell contracts (`TICKET-040`)
+    let shell_swift =
+        fs::read_to_string(ios_root.join("Shared/UI/AidaAmpHeadView.swift")).unwrap();
+    let theme_swift = fs::read_to_string(ios_root.join("Shared/UI/AidaTheme.swift")).unwrap();
+    let vm_swift = fs::read_to_string(ios_root.join("Shared/UI/AidaViewModel.swift")).unwrap();
+    assert!(shell_swift.contains("AidaSignalChainStrip"));
+    assert!(shell_swift.contains("AidaAxMonogramShape"));
+    assert!(shell_swift.contains("\"Rigs\""));
+    assert!(shell_swift.contains("\"Tuner\""));
+    assert!(shell_swift.contains("\"Tap\""));
+    assert!(shell_swift.contains("\"I/O\""));
+    assert!(shell_swift.contains("#Preview(\"iPhone Portrait"));
+    assert!(shell_swift.contains("#Preview(\"iPad Landscape"));
+    assert!(shell_swift.contains("#Preview(\"AUv3 Compact"));
+    assert!(!shell_swift.to_ascii_lowercase().contains("egui"));
+    assert!(theme_swift.contains("struct AidaAxMonogramShape"));
+    assert!(vm_swift.contains("enum AidaSignalBlock"));
+    assert!(vm_swift.contains("enum AidaExtParamAddr"));
+    assert!(vm_swift.contains("func handleTapTempo()"));
+
     assert!(repo_root.join("scripts/build-ios.sh").is_file());
     assert!(ios_root.join("project.yml").is_file());
 }
