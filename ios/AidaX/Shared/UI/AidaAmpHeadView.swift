@@ -306,18 +306,43 @@ public struct AidaAmpHeadView: View {
                     }
 
                     Spacer(minLength: 0)
-                    VStack(spacing: isAUv3Compact ? 4 : 10) {
-                        HStack(spacing: 12) {
-                            AidaTouchRotaryKnob(viewModel: viewModel, addr: .inLevel, label: "INPUT", scaleStyle: .zeroToTen, dialSize: knobSize)
-                                .frame(maxWidth: .infinity)
-                            AidaTouchRotaryKnob(viewModel: viewModel, addr: .outLevel, label: "OUTPUT", scaleStyle: .zeroToTen, dialSize: knobSize)
-                                .frame(maxWidth: .infinity)
+                    if viewModel.activeModelInputCount == 0 {
+                        VStack(spacing: 10) {
+                            Image(systemName: "waveform.badge.exclamationmark")
+                                .font(.system(size: 28))
+                                .foregroundStyle(AidaTheme.warnAmber)
+                            Text("No neural amp model loaded")
+                                .font(AidaTheme.silkscreenFont(12, weight: .bold))
+                                .foregroundStyle(AidaTheme.silkscreenIvory)
+                            Button {
+                                viewModel.activeDocumentPicker = .neuralModel
+                                AidaHaptics.lightTap()
+                            } label: {
+                                Label("Import Model (.aidax / .json)", systemImage: "plus.circle")
+                                    .font(AidaTheme.silkscreenFont(12, weight: .bold))
+                                    .foregroundStyle(AidaTheme.baffleDarkInk)
+                                    .padding(.horizontal, 16)
+                                    .frame(minHeight: 44)
+                                    .background(AidaTheme.acidLimeFocus, in: RoundedRectangle(cornerRadius: 8))
+                            }
+                            .buttonStyle(.plain)
                         }
-                        HStack(spacing: 12) {
-                            AidaTouchRotaryKnob(viewModel: viewModel, addr: .param1, label: "PARAM 1", dialSize: knobSize)
-                                .frame(maxWidth: .infinity)
-                            AidaTouchRotaryKnob(viewModel: viewModel, addr: .param2, label: "PARAM 2", dialSize: knobSize)
-                                .frame(maxWidth: .infinity)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, isAUv3Compact ? 8 : 16)
+                    } else {
+                        VStack(spacing: isAUv3Compact ? 4 : 10) {
+                            HStack(spacing: 12) {
+                                AidaTouchRotaryKnob(viewModel: viewModel, addr: .inLevel, label: "INPUT", scaleStyle: .zeroToTen, dialSize: knobSize)
+                                    .frame(maxWidth: .infinity)
+                                AidaTouchRotaryKnob(viewModel: viewModel, addr: .outLevel, label: "OUTPUT", scaleStyle: .zeroToTen, dialSize: knobSize)
+                                    .frame(maxWidth: .infinity)
+                            }
+                            HStack(spacing: 12) {
+                                AidaTouchRotaryKnob(viewModel: viewModel, addr: .param1, label: "PARAM 1", dialSize: knobSize)
+                                    .frame(maxWidth: .infinity)
+                                AidaTouchRotaryKnob(viewModel: viewModel, addr: .param2, label: "PARAM 2", dialSize: knobSize)
+                                    .frame(maxWidth: .infinity)
+                            }
                         }
                     }
                     Spacer(minLength: 0)
@@ -349,84 +374,25 @@ public struct AidaAmpHeadView: View {
         .opacity(viewModel.isGlobalBypassed ? 0.65 : 1.0)
     }
 
-    /// Clean focused shell view for non-AMP blocks (`TICKET-041` replaces each block with full boutique widgets).
+    /// Dedicated boutique Comp 3 stage views for all secondary signal-chain blocks (`TICKET-041`).
     private func secondaryBlockBridgeStage(block: AidaSignalBlock, isWide: Bool, isAUv3Compact: Bool) -> some View {
-        let knobSize: CGFloat = isAUv3Compact ? 54 : (isWide ? 64 : 62)
-
-        return VStack(spacing: 12) {
-            HStack {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(block.shortTitle)
-                        .font(AidaTheme.displayFont(15))
-                        .tracking(1.2)
-                        .foregroundStyle(AidaTheme.silkscreenIvory)
-                    Text(block.subtitle)
-                        .font(AidaTheme.silkscreenFont(11, weight: .regular))
-                        .foregroundStyle(AidaTheme.silkscreenMuted)
-                }
-                Spacer()
-                compactBlockToggleButton(block: block)
-            }
-            .padding(.bottom, 8)
-            .overlay(alignment: .bottom) {
-                Rectangle().fill(AidaTheme.faceplateBorder.opacity(0.75)).frame(height: 1)
-            }
-
+        Group {
             switch block {
+            case .gate:
+                AidaGateStageView(viewModel: viewModel, isWide: isWide, isCompact: isAUv3Compact)
             case .eq:
-                HStack(spacing: 32) {
-                    AidaChromeBatSwitch(viewModel: viewModel, addr: .eqPos, topLabel: "PRE", bottomLabel: "POST", invertUpPole: true, plateSize: 40)
-                    AidaChromeBatSwitch(viewModel: viewModel, addr: .mType, topLabel: "PEAK", bottomLabel: "BP", invertUpPole: false, plateSize: 40)
-                }
-                let cols = Array(repeating: GridItem(.flexible(), spacing: 8), count: isWide ? 5 : 3)
-                LazyVGrid(columns: cols, spacing: 12) {
-                    AidaTouchRotaryKnob(viewModel: viewModel, addr: .bass, label: "BASS", scaleStyle: .centerZero, dialSize: knobSize)
-                    AidaTouchRotaryKnob(viewModel: viewModel, addr: .mid, label: "MID", scaleStyle: .centerZero, dialSize: knobSize)
-                    AidaTouchRotaryKnob(viewModel: viewModel, addr: .treble, label: "TREBLE", scaleStyle: .centerZero, dialSize: knobSize)
-                    AidaTouchRotaryKnob(viewModel: viewModel, addr: .depth, label: "DEPTH", dialSize: knobSize)
-                    AidaTouchRotaryKnob(viewModel: viewModel, addr: .presence, label: "PRESENCE", dialSize: knobSize)
-                }
-                fineTuneShortcutButton(compact: false)
-                    .frame(maxWidth: .infinity)
-
+                AidaEqStageView(viewModel: viewModel, isWide: isWide, isCompact: isAUv3Compact)
             case .cab:
-                AidaTouchFileSlot(viewModel: viewModel, slot: .cabinetIR)
-                Button {
-                    viewModel.activeDocumentPicker = .cabinetIR
-                } label: {
-                    Text("Import Cabinet IR (.wav / .flac)")
-                        .font(AidaTheme.silkscreenFont(12, weight: .bold))
-                        .foregroundStyle(AidaTheme.silkscreenIvory)
-                        .frame(maxWidth: .infinity, minHeight: 44)
-                        .background(AidaTheme.pillActiveOlive, in: RoundedRectangle(cornerRadius: 8))
-                        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(AidaTheme.acidLime, lineWidth: 1))
-                }
-                .buttonStyle(.plain)
-
-            case .gate, .delay, .reverb:
-                VStack(spacing: 8) {
-                    Text(block == .gate ? "GR: \(String(format: "%.1f dB", viewModel.telemetrySnapshot.gate_gr_db))" :
-                            block == .delay ? "\(Int(viewModel.activeBpm.rounded())) BPM · \(viewModel.isHostTempoActive ? "HOST" : "TAP")" :
-                            (viewModel.isReverbFrozen ? "FREEZE ACTIVE" : "VINTAGE REVERB"))
-                        .font(AidaTheme.monoReadoutFont(13, weight: .bold))
-                        .foregroundStyle(block == .reverb ? viewModel.activeReverbEraColor : AidaTheme.acidLime)
-                    Text("Full \(block.shortTitle) stage controls land in TICKET-041.")
-                        .font(AidaTheme.silkscreenFont(11, weight: .regular))
-                        .foregroundStyle(AidaTheme.silkscreenMuted)
-                        .multilineTextAlignment(.center)
-                }
-                .frame(maxWidth: .infinity, minHeight: 140)
-                .background(AidaTheme.chainStripBg, in: RoundedRectangle(cornerRadius: 10))
-                .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(AidaTheme.slotBorder, lineWidth: 1))
-
+                AidaCabStageView(viewModel: viewModel, isCompact: isAUv3Compact)
+            case .delay:
+                AidaDelayStageView(viewModel: viewModel, isWide: isWide, isCompact: isAUv3Compact)
+            case .reverb:
+                AidaReverbStageView(viewModel: viewModel, isWide: isWide, isCompact: isAUv3Compact)
             case .amp:
                 EmptyView()
             }
         }
-        .padding(14)
-        .background(AidaTheme.faceplateBronze, in: RoundedRectangle(cornerRadius: 12))
-        .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(AidaTheme.faceplateBorder, lineWidth: 1))
-        .padding(8)
+        .padding(isAUv3Compact ? 6 : 8)
         .background(AidaTheme.stageCard, in: RoundedRectangle(cornerRadius: 16))
         .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(AidaTheme.barBorder, lineWidth: 1))
     }

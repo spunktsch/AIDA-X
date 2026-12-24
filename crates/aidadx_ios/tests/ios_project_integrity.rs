@@ -98,6 +98,24 @@ fn ios_xcodegen_plists_and_swift_sources_match_auv3_and_ffi_contracts() {
     assert!(vm_swift.contains("enum AidaExtParamAddr"));
     assert!(vm_swift.contains("func handleTapTempo()"));
 
+    // 7. Focused block stage views & enhanced touch widgets (`TICKET-041`)
+    assert!(widgets_swift.contains("accessibilityAdjustableAction"));
+    assert!(widgets_swift.contains("warnAbove"));
+    assert!(widgets_swift.contains("keyRingNormalized"));
+    for (file, needle) in [
+        ("Shared/UI/AidaGateStageView.swift", "1.5 ms PDC"),
+        ("Shared/UI/AidaEqStageView.swift", "FREQ / Q"),
+        ("Shared/UI/AidaCabStageView.swift", "Import Cabinet IR"),
+        ("Shared/UI/AidaDelayStageView.swift", "warnAbove: 100.0"),
+        ("Shared/UI/AidaReverbStageView.swift", "FREEZE"),
+    ] {
+        let src = fs::read_to_string(ios_root.join(file)).unwrap();
+        assert!(src.contains(needle), "{file} missing expected token '{needle}'");
+    }
+    assert!(shell_swift.contains("AidaGateStageView"));
+    assert!(shell_swift.contains("AidaDelayStageView"));
+    assert!(shell_swift.contains("AidaReverbStageView"));
+
     assert!(repo_root.join("scripts/build-ios.sh").is_file());
     assert!(ios_root.join("project.yml").is_file());
 }
