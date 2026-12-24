@@ -28,12 +28,21 @@ fn ios_xcodegen_plists_and_swift_sources_match_auv3_and_ffi_contracts() {
     assert!(auv3_plist.contains("<string>AIDA</string>"));
     assert!(auv3_plist.contains("<integer>66048</integer>"));
 
-    // 3. `AUParameterTree` builder uses single-source Rust introspection (`aidadx_ios_param_descriptor`).
+    // 3. `AUParameterTree` builder uses single-source Rust introspection (`0..=23` + `24..=75`).
     let tree_swift =
         fs::read_to_string(ios_root.join("Shared/Audio/AidaParameterTreeBuilder.swift")).unwrap();
     assert!(tree_swift.contains("aidadx_ios_param_count()"));
     assert!(tree_swift.contains("aidadx_ios_param_descriptor("));
+    assert!(tree_swift.contains("aidadx_ios_extended_param_count()"));
+    assert!(tree_swift.contains("aidadx_ios_extended_param_descriptor("));
     assert!(tree_swift.contains("AUParameterTree.createParameter("));
+    assert!(tree_swift.contains("AUParameterTree.createGroup("));
+
+    let au_swift = fs::read_to_string(ios_root.join("Shared/Audio/AidaAudioUnit.swift")).unwrap();
+    assert!(au_swift.contains("override var latency: TimeInterval"));
+    assert!(au_swift.contains("aidadx_ios_graph_latency_samples("));
+    assert!(au_swift.contains("aidadx_ios_graph_poll_telemetry("));
+    assert!(au_swift.contains("aidadx_ios_graph_set_manual_bpm("));
 
     // 4. Every `aidadx_ios_*` C-ABI call in Swift/ObjC sources is declared in `aidadx_ios.h`.
     for rel in [

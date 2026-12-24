@@ -1,5 +1,5 @@
 /*
- * Real-time C / Objective-C `AUInternalRenderBlock` factory (`TICKET-011`).
+ * Real-time C / Objective-C `AUInternalRenderBlock` factory (`TICKET-011`, `TICKET-039`).
  *
  * Keeps the CoreAudio real-time audio thread 100% free of Swift closures, Swift ARC retain/release
  * traffic, Objective-C message sends, mutexes, and heap allocations.
@@ -32,11 +32,14 @@ bool AidaRenderScratchInit(AidaRenderScratch *scratch, uint32_t max_frames);
 /// Frees `AidaRenderScratch` off the real-time thread (`deallocateRenderResources`).
 void AidaRenderScratchFree(AidaRenderScratch *scratch);
 
-/// Constructs a real-time safe `AUInternalRenderBlock` driving `aidadx_ios_graph_process_stereo`
-/// and applying `AURenderEventParameter` / `AURenderEventParameterRamp` events atomically.
+/// Constructs a real-time safe `AUInternalRenderBlock` driving `aidadx_ios_graph_process_stereo`,
+/// applying `AURenderEventParameter` / `AURenderEventParameterRamp` events atomically, and
+/// forwarding optional AUv3 host tempo/transport blocks wait-free via `aidadx_ios_graph_set_transport`.
 AUInternalRenderBlock _Nonnull AidaCreateInternalRenderBlock(
     AidaIosGraph * _Nonnull graph,
-    AidaRenderScratch * _Nonnull scratch);
+    AidaRenderScratch * _Nonnull scratch,
+    AUHostMusicalContextBlock _Nullable musicalContextBlock,
+    AUHostTransportStateBlock _Nullable transportStateBlock);
 
 #ifdef __cplusplus
 }

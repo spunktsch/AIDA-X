@@ -29,6 +29,7 @@ public final class AidaAudioUnit: AUAudioUnit {
     private var _inputBusses: AUAudioUnitBusArray!
     private var _outputBusses: AUAudioUnitBusArray!
     private var _parameterTree: AUParameterTree?
+    private var lastReportedLatencySamples: UInt32 = 0
     public private(set) var parameterSpecs: [AidaBridgedParamSpec] = []
 
     public override init(
@@ -66,7 +67,12 @@ public final class AidaAudioUnit: AUAudioUnit {
             busses: [outputBus]
         )
 
-        let built = AidaParameterTreeBuilder.buildParameterTree(graph: created)
+        let built = AidaParameterTreeBuilder.buildParameterTree(
+            graph: created,
+            onLatencyParamChanged: { [weak self] in
+                self?.refreshLatencyIfNeeded()
+            }
+        )
         self._parameterTree = built.tree
         self.parameterSpecs = built.specs
     }
@@ -86,6 +92,11 @@ public final class AidaAudioUnit: AUAudioUnit {
 
     public override var canProcessInPlace: Bool { true }
 
+    public override var latency: TimeInterval {
+        let samples = aidadx_ios_graph_latency_samples(graphPtr)
+        return Double(samples) / activeSampleRateHz()
+    }
+
     public override func allocateRenderResources() throws {
         try super.allocateRenderResources()
 
@@ -99,16 +110,23 @@ public final class AidaAudioUnit: AUAudioUnit {
             )
         }
         aidadx_ios_graph_prepare(graphPtr, outRate, maxFrames)
+        refreshLatencyIfNeeded()
     }
 
     public override func deallocateRenderResources() {
         aidadx_ios_graph_reset(graphPtr)
         AidaRenderScratchFree(&renderScratch)
+        refreshLatencyIfNeeded()
         super.deallocateRenderResources()
     }
 
     public override var internalRenderBlock: AUInternalRenderBlock {
-        AidaCreateInternalRenderBlock(graphPtr, &renderScratch)
+        AidaCreateInternalRenderBlock(
+            graphPtr,
+            &renderScratch,
+            self.musicalContextBlock,
+            self.transportStateBlock
+        )
     }
 
     // MARK: - State Persistence (`fullState`, backward-compatible `json` & `cabinet` keys)
@@ -137,6 +155,7 @@ public final class AidaAudioUnit: AUAudioUnit {
                 }
             }
             syncParameterTreeFromEngine()
+            refreshLatencyIfNeeded()
         }
     }
 
@@ -151,6 +170,23 @@ public final class AidaAudioUnit: AUAudioUnit {
         var snapshot = AidaIosMeterSnapshot()
         _ = aidadx_ios_graph_poll_meters(graphPtr, &snapshot)
         return snapshot
+    }
+
+    public func pollTelemetry() -> AidaIosTelemetrySnapshot {
+        var snapshot = AidaIosTelemetrySnapshot()
+        _ = aidadx_ios_graph_poll_telemetry(graphPtr, &snapshot)
+        if snapshot.latency_samples != lastReportedLatencySamples {
+            notifyLatencyChanged(snapshot.latency_samples)
+        }
+        return snapshot
+    }
+
+    public func setManualBpm(_ bpm: Double) -> Bool {
+        aidadx_ios_graph_set_manual_bpm(graphPtr, bpm)
+    }
+
+    public func latencySamples() -> UInt32 {
+        aidadx_ios_graph_latency_samples(graphPtr)
     }
 
     public func loadModel(pathOrDefault: String) -> Bool {
@@ -195,10 +231,27 @@ public final class AidaAudioUnit: AUAudioUnit {
             aidadx_ios_graph_load_state_json(graphPtr, cStr)
         }
         syncParameterTreeFromEngine()
+        refreshLatencyIfNeeded()
     }
 
     public func activeSampleRateHz() -> Double {
         outputBus.format.sampleRate > 0 ? outputBus.format.sampleRate : 48_000.0
+    }
+
+    private func refreshLatencyIfNeeded() {
+        let current = aidadx_ios_graph_latency_samples(graphPtr)
+        if current != lastReportedLatencySamples {
+            notifyLatencyChanged(current)
+        }
+    }
+
+    private func notifyLatencyChanged(_ nextSamples: UInt32) {
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self else { return }
+            self.willChangeValue(forKey: "latency")
+            self.lastReportedLatencySamples = nextSamples
+            self.didChangeValue(forKey: "latency")
+        }
     }
 
     private func syncParameterTreeFromEngine() {

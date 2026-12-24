@@ -9,16 +9,27 @@ use std::ptr;
 use std::time::{Duration, Instant};
 
 use aidadx_core::pipeline::test_models::lstm_json;
-use aidadx_core::pipeline::{ModelInputSize, ParameterIndex, PARAMETERS};
+use aidadx_core::pipeline::{
+    DelayMode, DelaySubdiv, GateMode, GatePosition, ModelInputSize, ParameterIndex, ReverbColor,
+    ReverbMode, TunerAccidentals, TunerDisplayMode, DELAY_BYPASS_ID, DELAY_FEEDBACK_ID,
+    DELAY_MIX_ID, DELAY_MODE_ID, DELAY_SUBDIV_ID, GATE_BYPASS_ID, GATE_LOOKAHEAD_ID, GATE_MODE_ID,
+    GATE_POS_ID, PARAMETERS, REVERB_BYPASS_ID, REVERB_COLOR_ID, REVERB_FREEZE_ID, REVERB_MODE_ID,
+    TUNER_ACCIDENTALS_ID, TUNER_ACTIVE_ID, TUNER_DISPLAY_ID, TUNER_MUTE_ID,
+};
 use aidadx_ios::{
-    aidadx_ios_format_param_value, aidadx_ios_graph_active_file_path, aidadx_ios_graph_create,
-    aidadx_ios_graph_destroy, aidadx_ios_graph_get_param, aidadx_ios_graph_load_cabinet,
+    aidadx_ios_extended_param_count, aidadx_ios_extended_param_descriptor,
+    aidadx_ios_extended_param_enum_label, aidadx_ios_format_param_value,
+    aidadx_ios_graph_active_file_path, aidadx_ios_graph_create, aidadx_ios_graph_destroy,
+    aidadx_ios_graph_get_param, aidadx_ios_graph_latency_samples, aidadx_ios_graph_load_cabinet,
     aidadx_ios_graph_load_model, aidadx_ios_graph_load_state_json,
-    aidadx_ios_graph_model_input_size, aidadx_ios_graph_poll_meters, aidadx_ios_graph_prepare,
-    aidadx_ios_graph_process_stereo, aidadx_ios_graph_reset, aidadx_ios_graph_save_state_json,
-    aidadx_ios_graph_set_param, aidadx_ios_normalized_to_plain, aidadx_ios_param_count,
-    aidadx_ios_param_descriptor, aidadx_ios_param_enum_label, aidadx_ios_plain_to_normalized,
-    AidaIosMeterSnapshot, AidaIosParamDescriptor,
+    aidadx_ios_graph_model_input_size, aidadx_ios_graph_poll_meters,
+    aidadx_ios_graph_poll_telemetry, aidadx_ios_graph_prepare, aidadx_ios_graph_process_stereo,
+    aidadx_ios_graph_reset, aidadx_ios_graph_save_state_json, aidadx_ios_graph_set_manual_bpm,
+    aidadx_ios_graph_set_param, aidadx_ios_graph_set_transport, aidadx_ios_normalized_to_plain,
+    aidadx_ios_param_count, aidadx_ios_param_descriptor, aidadx_ios_param_enum_label,
+    aidadx_ios_plain_to_normalized, AidaIosMeterSnapshot, AidaIosParamDescriptor,
+    AidaIosTelemetrySnapshot, EXTENDED_PARAM_COUNT, EXTENDED_PARAM_FIRST_ID,
+    EXTENDED_PARAM_LAST_ID,
 };
 
 fn c_buf_to_str(buf: &[c_char]) -> &str {
@@ -53,8 +64,11 @@ fn c_header_compiles_cleanly_under_strict_c11_and_cpp17() {
         "aidadx_ios_plate_png",
         "aidadx_ios_font_ttf",
         "aidadx_ios_param_count",
+        "aidadx_ios_extended_param_count",
         "aidadx_ios_param_descriptor",
+        "aidadx_ios_extended_param_descriptor",
         "aidadx_ios_param_enum_label",
+        "aidadx_ios_extended_param_enum_label",
         "aidadx_ios_format_param_value",
         "aidadx_ios_plain_to_normalized",
         "aidadx_ios_normalized_to_plain",
@@ -65,8 +79,12 @@ fn c_header_compiles_cleanly_under_strict_c11_and_cpp17() {
         "aidadx_ios_graph_process_stereo",
         "aidadx_ios_graph_set_param",
         "aidadx_ios_graph_get_param",
+        "aidadx_ios_graph_set_transport",
+        "aidadx_ios_graph_set_manual_bpm",
+        "aidadx_ios_graph_latency_samples",
         "aidadx_ios_graph_model_input_size",
         "aidadx_ios_graph_poll_meters",
+        "aidadx_ios_graph_poll_telemetry",
         "aidadx_ios_graph_load_model",
         "aidadx_ios_graph_load_cabinet",
         "aidadx_ios_graph_active_file_path",
@@ -325,6 +343,276 @@ fn ffi_stereo_render_custom_file_loading_meters_and_fullstate_json_round_trip() 
     unsafe {
         aidadx_ios_graph_reset(graph2);
         aidadx_ios_graph_destroy(graph2);
+        aidadx_ios_graph_destroy(graph);
+    }
+}
+
+#[test]
+fn extended_param_descriptors_enums_and_scaling_cover_ids_24_to_75() {
+    let ext_count = aidadx_ios_extended_param_count();
+    assert_eq!(ext_count as usize, EXTENDED_PARAM_COUNT);
+    assert_eq!(ext_count, EXTENDED_PARAM_LAST_ID - EXTENDED_PARAM_FIRST_ID + 1);
+
+    let mut c_desc = AidaIosParamDescriptor {
+        address: 0,
+        symbol: [0; 32],
+        name: [0; 32],
+        unit: [0; 16],
+        min_value: 0.0,
+        max_value: 0.0,
+        default_value: 0.0,
+        enum_count: 0,
+        is_output: false,
+        is_boolean: false,
+        is_integer: false,
+        is_bypass: false,
+        is_automatable: false,
+    };
+
+    for slot in 0..ext_count {
+        assert!(unsafe { aidadx_ios_extended_param_descriptor(slot, &mut c_desc) });
+        assert_eq!(c_desc.address, EXTENDED_PARAM_FIRST_ID + slot);
+        assert!(!c_buf_to_str(&c_desc.symbol).is_empty());
+        assert!(!c_buf_to_str(&c_desc.name).is_empty());
+        assert!(!c_desc.is_output);
+        assert!(!c_desc.is_bypass);
+        assert!(c_desc.is_automatable);
+
+        let norm = aidadx_ios_plain_to_normalized(c_desc.address, c_desc.default_value);
+        assert!((0.0..=1.0).contains(&norm));
+        let round_trip = aidadx_ios_normalized_to_plain(c_desc.address, norm);
+        let tol = ((c_desc.max_value - c_desc.min_value).abs() * 1e-3).max(1e-3);
+        if c_desc.is_boolean || c_desc.is_integer {
+            assert!((round_trip - c_desc.default_value).abs() <= 0.5 + 1e-4);
+        } else {
+            assert!(
+                (round_trip - c_desc.default_value).abs() <= tol,
+                "id {} round-trip mismatch: {} vs {}",
+                c_desc.address,
+                round_trip,
+                c_desc.default_value
+            );
+        }
+
+        let mut fmt_buf = [0 as c_char; 48];
+        let fmt_len = unsafe {
+            aidadx_ios_format_param_value(
+                c_desc.address,
+                c_desc.default_value,
+                fmt_buf.as_mut_ptr(),
+                fmt_buf.len(),
+            )
+        };
+        assert!(fmt_len > 1, "missing format string for id {}", c_desc.address);
+    }
+
+    assert!(!unsafe { aidadx_ios_extended_param_descriptor(ext_count, &mut c_desc) });
+    assert!(!unsafe { aidadx_ios_extended_param_descriptor(0, ptr::null_mut()) });
+
+    // Verify exact enum labels across all 4 extended modules.
+    let checks: &[(u32, &[&str])] = &[
+        (GATE_POS_ID, &["PRE", "POST", "DUAL"]),
+        (GATE_MODE_ID, &["MANUAL", "ADAPTIVE"]),
+        (
+            TUNER_DISPLAY_ID,
+            &[TunerDisplayMode::Needle.label(), TunerDisplayMode::Strobe.label()],
+        ),
+        (
+            TUNER_ACCIDENTALS_ID,
+            &[TunerAccidentals::Sharp.label(), TunerAccidentals::Flat.label()],
+        ),
+        (
+            DELAY_MODE_ID,
+            &[
+                DelayMode::ALL[0].label(),
+                DelayMode::ALL[1].label(),
+                DelayMode::ALL[2].label(),
+                DelayMode::ALL[3].label(),
+                DelayMode::ALL[4].label(),
+            ],
+        ),
+        (
+            REVERB_COLOR_ID,
+            &[
+                ReverbColor::ALL[0].label(),
+                ReverbColor::ALL[1].label(),
+                ReverbColor::ALL[2].label(),
+            ],
+        ),
+    ];
+    for &(addr, expected_labels) in checks {
+        for (idx, &expected) in expected_labels.iter().enumerate() {
+            let mut buf = [0 as c_char; 48];
+            let written = unsafe {
+                aidadx_ios_extended_param_enum_label(addr, idx as u32, buf.as_mut_ptr(), buf.len())
+            };
+            assert!(written > 1);
+            assert_eq!(c_buf_to_str(&buf), expected);
+        }
+    }
+    assert_eq!(GatePosition::ALL.len(), 3);
+    assert_eq!(GateMode::ALL.len(), 2);
+    assert_eq!(DelaySubdiv::COUNT, 18);
+    assert_eq!(ReverbMode::COUNT, 8);
+    for (idx, subdiv) in DelaySubdiv::ALL.iter().enumerate() {
+        let mut buf = [0 as c_char; 32];
+        let written = unsafe {
+            aidadx_ios_extended_param_enum_label(
+                DELAY_SUBDIV_ID,
+                idx as u32,
+                buf.as_mut_ptr(),
+                buf.len(),
+            )
+        };
+        assert!(written > 1);
+        assert_eq!(c_buf_to_str(&buf), subdiv.label());
+    }
+    for (idx, mode) in ReverbMode::ALL.iter().enumerate() {
+        let mut buf = [0 as c_char; 48];
+        let written = unsafe {
+            aidadx_ios_extended_param_enum_label(
+                REVERB_MODE_ID,
+                idx as u32,
+                buf.as_mut_ptr(),
+                buf.len(),
+            )
+        };
+        assert!(written > 1);
+        assert_eq!(c_buf_to_str(&buf), mode.label());
+    }
+}
+
+#[test]
+fn extended_params_transport_pdc_tuner_and_legacy_state_round_trip() {
+    let sample_rate = 48_000.0;
+    let graph = aidadx_ios_graph_create(sample_rate, 256);
+    assert!(!graph.is_null());
+
+    // 1. Atomic set/get + NaN rejection + clamping on extended params `24..=75`.
+    assert!(unsafe { aidadx_ios_graph_set_param(graph, DELAY_BYPASS_ID, 0.0) });
+    assert!(unsafe { aidadx_ios_graph_set_param(graph, DELAY_FEEDBACK_ID, 106.0) });
+    assert!(unsafe { aidadx_ios_graph_set_param(graph, DELAY_MIX_ID, 42.0) });
+    assert!(unsafe { aidadx_ios_graph_set_param(graph, REVERB_BYPASS_ID, 0.0) });
+    assert!(unsafe { aidadx_ios_graph_set_param(graph, REVERB_FREEZE_ID, 1.0) });
+    assert!(!unsafe { aidadx_ios_graph_set_param(graph, DELAY_MIX_ID, f32::NAN) });
+    assert!(!unsafe { aidadx_ios_graph_set_param(graph, 999, 1.0) });
+    assert!((unsafe { aidadx_ios_graph_get_param(graph, DELAY_FEEDBACK_ID) } - 106.0).abs() < 1e-4);
+    assert!((unsafe { aidadx_ios_graph_get_param(graph, REVERB_FREEZE_ID) } - 1.0).abs() < 1e-4);
+
+    // 2. Manual Tap-Tempo vs AUv3 Host transport precedence.
+    assert!(unsafe { aidadx_ios_graph_set_manual_bpm(graph, 138.0) });
+    let mut tel = AidaIosTelemetrySnapshot::default();
+    assert!(unsafe { aidadx_ios_graph_poll_telemetry(graph, &mut tel) });
+    assert!((tel.active_bpm - 138.0).abs() < 1e-6);
+    assert!(!tel.host_playing);
+
+    unsafe { aidadx_ios_graph_set_transport(graph, 92.5, true, true) };
+    assert!(unsafe { aidadx_ios_graph_poll_telemetry(graph, &mut tel) });
+    assert!((tel.active_bpm - 92.5).abs() < 1e-6);
+    assert!(tel.host_playing);
+
+    // Clearing host tempo falls back to manual Tap-Tempo BPM cleanly.
+    unsafe { aidadx_ios_graph_set_transport(graph, 0.0, false, false) };
+    assert!(unsafe { aidadx_ios_graph_poll_telemetry(graph, &mut tel) });
+    assert!((tel.active_bpm - 138.0).abs() < 1e-6);
+    assert!(!tel.host_playing);
+
+    // 3. Noise Gate lookahead PDC latency reporting (`1.5 ms` @ 48 kHz = 72 samples).
+    assert_eq!(unsafe { aidadx_ios_graph_latency_samples(graph) }, 0);
+    assert!(unsafe { aidadx_ios_graph_set_param(graph, GATE_BYPASS_ID, 0.0) });
+    assert!(unsafe { aidadx_ios_graph_set_param(graph, GATE_LOOKAHEAD_ID, 1.0) });
+    let silence = [0.0_f32; 128];
+    let mut out_l = [0.0_f32; 128];
+    let mut out_r = [0.0_f32; 128];
+    unsafe {
+        aidadx_ios_graph_process_stereo(
+            graph,
+            silence.as_ptr(),
+            out_l.as_mut_ptr(),
+            out_r.as_mut_ptr(),
+            128,
+        );
+    }
+    let pdc_on = unsafe { aidadx_ios_graph_latency_samples(graph) };
+    assert!(
+        (70..=74).contains(&pdc_on),
+        "expected ~72 samples Gate lookahead latency at 48 kHz, got {pdc_on}"
+    );
+    assert!(unsafe { aidadx_ios_graph_poll_telemetry(graph, &mut tel) });
+    assert_eq!(tel.latency_samples, pdc_on);
+
+    assert!(unsafe { aidadx_ios_graph_set_param(graph, GATE_LOOKAHEAD_ID, 0.0) });
+    unsafe {
+        aidadx_ios_graph_process_stereo(
+            graph,
+            silence.as_ptr(),
+            out_l.as_mut_ptr(),
+            out_r.as_mut_ptr(),
+            128,
+        );
+    }
+    assert_eq!(unsafe { aidadx_ios_graph_latency_samples(graph) }, 0);
+
+    // 4. Off-RT Tuner pitch detection (feed A2 = 110 Hz sine with Gate bypassed and Tuner active).
+    assert!(unsafe { aidadx_ios_graph_set_param(graph, GATE_BYPASS_ID, 1.0) });
+    assert!(unsafe { aidadx_ios_graph_set_param(graph, TUNER_ACTIVE_ID, 1.0) });
+    assert!(unsafe { aidadx_ios_graph_set_param(graph, TUNER_MUTE_ID, 1.0) });
+    let mut phase = 0.0_f64;
+    let inc = 2.0 * std::f64::consts::PI * 110.0 / sample_rate;
+    let mut locked = false;
+    for _ in 0..80 {
+        let mut block = [0.0_f32; 128];
+        for s in &mut block {
+            *s = (0.35 * phase.sin()) as f32;
+            phase += inc;
+        }
+        unsafe {
+            aidadx_ios_graph_process_stereo(
+                graph,
+                block.as_ptr(),
+                out_l.as_mut_ptr(),
+                out_r.as_mut_ptr(),
+                128,
+            );
+            assert!(aidadx_ios_graph_poll_telemetry(graph, &mut tel));
+        }
+        if tel.tuner_locked && tel.tuner_midi_note == 45 {
+            assert!((tel.tuner_freq_hz - 110.0).abs() < 2.0);
+            locked = true;
+            break;
+        }
+    }
+    assert!(locked, "expected tuner to lock A2 (MIDI 45), got {tel:?}");
+
+    // Turning Tuner off clears lock cleanly.
+    assert!(unsafe { aidadx_ios_graph_set_param(graph, TUNER_ACTIVE_ID, 0.0) });
+    assert!(unsafe { aidadx_ios_graph_poll_telemetry(graph, &mut tel) });
+    assert!(!tel.tuner_locked);
+    assert_eq!(tel.tuner_midi_note, -1);
+
+    // 5. Full extended state JSON round-trip & backward compatibility with legacy v1.x JSON.
+    let needed = unsafe { aidadx_ios_graph_save_state_json(graph, ptr::null_mut(), 0) };
+    let mut buf = vec![0 as c_char; needed];
+    unsafe { aidadx_ios_graph_save_state_json(graph, buf.as_mut_ptr(), buf.len()) };
+
+    let graph_restore = aidadx_ios_graph_create(48_000.0, 256);
+    assert!(unsafe { aidadx_ios_graph_load_state_json(graph_restore, buf.as_ptr()) });
+    assert!((unsafe { aidadx_ios_graph_get_param(graph_restore, DELAY_FEEDBACK_ID) } - 106.0).abs() < 1e-4);
+    assert!((unsafe { aidadx_ios_graph_get_param(graph_restore, REVERB_FREEZE_ID) } - 1.0).abs() < 1e-4);
+    assert!((unsafe { aidadx_ios_graph_get_param(graph_restore, DELAY_BYPASS_ID) } - 0.0).abs() < 1e-4);
+
+    // Legacy v1.x state (missing all extended keys) resets extended blocks to safe defaults.
+    let legacy_json =
+        CString::new(r#"{"version":1,"json":"default","cabinet":"default","params":{"PREGAIN":3.5}}"#)
+            .unwrap();
+    assert!(unsafe { aidadx_ios_graph_load_state_json(graph_restore, legacy_json.as_ptr()) });
+    assert!((unsafe { aidadx_ios_graph_get_param(graph_restore, ParameterIndex::INLEVEL as u32) } - 3.5).abs() < 1e-4);
+    assert!((unsafe { aidadx_ios_graph_get_param(graph_restore, DELAY_BYPASS_ID) } - 1.0).abs() < 1e-4);
+    assert!((unsafe { aidadx_ios_graph_get_param(graph_restore, REVERB_BYPASS_ID) } - 1.0).abs() < 1e-4);
+    assert!((unsafe { aidadx_ios_graph_get_param(graph_restore, GATE_BYPASS_ID) } - 1.0).abs() < 1e-4);
+
+    unsafe {
+        aidadx_ios_graph_destroy(graph_restore);
         aidadx_ios_graph_destroy(graph);
     }
 }
