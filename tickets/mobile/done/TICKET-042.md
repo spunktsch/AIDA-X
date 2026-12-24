@@ -1,6 +1,6 @@
 ---
 id: TICKET-042
-status: review
+status: done
 assignee: unassigned
 priority: medium
 created: 2026-12-24
@@ -57,4 +57,4 @@ Interactive mockup reference: [`docs/mockups/aidax_ios_compact_mockup.html`](../
 - [x] Tests written
 - [x] Self-review passed
 - [x] PR created
-- [ ] Merged
+- [x] Merged (PR #31, `c23c3c1`)

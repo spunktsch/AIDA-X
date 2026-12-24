@@ -1,6 +1,6 @@
 ---
 id: TICKET-039
-status: review
+status: done
 assignee: unassigned
 priority: high
 created: 2026-12-24
@@ -52,4 +52,4 @@ The existing iOS C-ABI in [`crates/aidadx_ios/src/ffi.rs`](../../../crates/aidad
 - [x] Tests written
 - [x] Self-review passed
 - [x] PR created
-- [ ] Merged
+- [x] Merged (PR #28, `1f5d617`)
