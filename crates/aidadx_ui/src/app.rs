@@ -536,6 +536,31 @@ fn draw_top_header_bar(
     };
     ui.painter()
         .rect_filled(drums_rect, Rounding::same(5.0), drums_fill);
+    // Independent per-half hover tint (Play half vs Bay half)
+    if play_resp.hovered() {
+        ui.painter().rect_filled(
+            drums_play_rect,
+            Rounding {
+                nw: 5.0,
+                sw: 5.0,
+                ne: 0.0,
+                se: 0.0,
+            },
+            Color32::from_rgba_unmultiplied(158, 249, 2, 26),
+        );
+    }
+    if bay_resp.hovered() {
+        ui.painter().rect_filled(
+            drums_bay_rect,
+            Rounding {
+                nw: 0.0,
+                sw: 0.0,
+                ne: 5.0,
+                se: 5.0,
+            },
+            Color32::from_rgba_unmultiplied(219, 216, 206, 16),
+        );
+    }
     ui.painter().rect_stroke(
         drums_rect,
         Rounding::same(5.0),
@@ -556,15 +581,23 @@ fn draw_top_header_bar(
         ],
         Stroke::new(1.0_f32, BAR_BORDER.to_color32()),
     );
-    if play_resp.has_focus() || bay_resp.has_focus() {
+    // Per-half keyboard focus ring
+    if play_resp.has_focus() {
         ui.painter().rect_stroke(
-            drums_rect.expand(1.5),
-            Rounding::same(6.0),
+            drums_play_rect.expand(1.5),
+            Rounding::same(5.5),
+            Stroke::new(1.5_f32, ACID_LIME_BRIGHT.to_color32()),
+        );
+    }
+    if bay_resp.has_focus() {
+        ui.painter().rect_stroke(
+            drums_bay_rect.expand(1.5),
+            Rounding::same(5.5),
             Stroke::new(1.5_f32, ACID_LIME_BRIGHT.to_color32()),
         );
     }
 
-    // Left target: pulsing Acid-Lime Beat LED + Play/Stop glyph
+    // Left target: pulsing Acid-Lime Beat LED (+ soft glow halo) + Play/Stop glyph
     let led_pos = Pos2::new(drums_play_rect.left() + 6.5, drums_play_rect.center().y);
     let led_flash = model.drums.beat_led_flash.clamp(0.0, 1.0);
     let led_col = if drums_playing {
@@ -576,6 +609,14 @@ fn draw_top_header_bar(
     } else {
         Color32::from_rgb(0x36, 0x35, 0x30)
     };
+    if drums_playing && led_flash > 0.05 {
+        let glow_alpha = (led_flash * 72.0).round().clamp(0.0, 255.0) as u8;
+        ui.painter().circle_filled(
+            led_pos,
+            4.5 + led_flash * 2.0,
+            Color32::from_rgba_unmultiplied(158, 249, 2, glow_alpha),
+        );
+    }
     ui.painter()
         .circle_filled(led_pos, if drums_playing { 2.6 + led_flash * 0.9 } else { 2.3 }, led_col);
     ui.painter().text(
@@ -590,7 +631,7 @@ fn draw_top_header_bar(
         },
     );
 
-    // Right target: DRUMS label + optional tabular BPM at >= 1120px
+    // Right target: DRUMS label + hairline divider + optional tabular BPM at >= 1120px
     let drums_label_col = if drums_open || drums_playing || bay_resp.hovered() {
         SILKSCREEN_IVORY.to_color32()
     } else {
@@ -603,6 +644,14 @@ fn draw_top_header_bar(
             "DRUMS",
             font_ui(layout.ui_font_px(0.0074)),
             drums_label_col,
+        );
+        let bpm_sep_x = (drums_bay_rect.right() - 32.0).max(drums_bay_rect.left() + 44.0);
+        ui.painter().line_segment(
+            [
+                Pos2::new(bpm_sep_x, drums_bay_rect.top() + 5.0),
+                Pos2::new(bpm_sep_x, drums_bay_rect.bottom() - 5.0),
+            ],
+            Stroke::new(1.0_f32, BAR_BORDER.to_color32()),
         );
         let bpm_txt = format!("{drum_bpm:.0}");
         ui.painter().text(
@@ -637,13 +686,20 @@ fn draw_top_header_bar(
         )
     };
     let sync_tag = if drum_host_sync { " (HOST)" } else { "" };
-    let play_tip = if drums_playing {
-        format!("Stop Drum Machine — {groove_name} @ {drum_bpm:.1} BPM{sync_tag}")
+    let rate_tag = if model.params.drums.rate_mult
+        != aidadx_core::pipeline::drums::DrumRateMult::Normal
+    {
+        format!(" [{}]", model.params.drums.rate_mult.label())
     } else {
-        format!("Start Drum Machine — {groove_name} @ {drum_bpm:.1} BPM{sync_tag}")
+        String::new()
+    };
+    let play_tip = if drums_playing {
+        format!("Stop Drum Machine — {groove_name} @ {drum_bpm:.1} BPM{rate_tag}{sync_tag}")
+    } else {
+        format!("Start Drum Machine — {groove_name} @ {drum_bpm:.1} BPM{rate_tag}{sync_tag}")
     };
     let bay_tip = format!(
-        "Open / close Rock & Metal Drum Sequencer Bay — {groove_name} @ {drum_bpm:.1} BPM{sync_tag}"
+        "Open / close Rock & Metal Drum Sequencer Bay — {groove_name} @ {drum_bpm:.1} BPM{rate_tag}{sync_tag}"
     );
     let play_resp = play_resp.on_hover_text(play_tip);
     let bay_resp = bay_resp.on_hover_text(bay_tip);

@@ -14,10 +14,10 @@ use aidadx_core::pipeline::{
     TUNER_PARAMETERS,
 };
 use aidadx_ui::model::{
-    drum_step_beat_group_alt, extended_param_descriptor, format_drum_param_value,
-    format_extended_param_value, DragPaintMode, DrumBayView, DrumPadScope, DrumStatusSeverity,
-    FileSlotKind, ParamEditSink, StandaloneAudioUiState, UiModel, DRUM_BUS_KNOBS,
-    DRUM_TAB_ORDER_ALL12, DRUM_TAB_ORDER_CORE8,
+    drum_beat_ruler_label, drum_step_beat_group_alt, extended_param_descriptor,
+    format_drum_param_value, format_extended_param_value, DragPaintMode, DrumBayView, DrumPadScope,
+    DrumStatusSeverity, FileSlotKind, ParamEditSink, StandaloneAudioUiState, UiModel,
+    DRUM_BUS_KNOBS, DRUM_TAB_ORDER_ALL12, DRUM_TAB_ORDER_CORE8,
 };
 use aidadx_ui::theme::{
     compute_top_bar_drum_geometry, StageLayout, ACID_LIME, COMPACT_STAGE_HEIGHT,
@@ -586,6 +586,192 @@ fn drum_bpm_clamped_clears_after_manual_bpm_preset_switch_and_reset_all() {
     assert!(!model.drum_bpm_clamped());
 }
 
+#[test]
+fn polish_restore_starter_kit_clears_custom_samples_ram_warning_and_emits_notice() {
+    let mut model = UiModel::default();
+    let mut sink = RecordingDrumSink::default();
+
+    model.drums.kit_name = "Custom Studio Kit".to_owned();
+    model.drums.config.pads[DrumPad::Kick.index()].custom_sample_path =
+        Some("/studio/samples/metal_kick_01.wav".to_owned());
+    model.drums.config.pads[DrumPad::Snare.index()].custom_sample_path =
+        Some("/studio/samples/black_beauty.flac".to_owned());
+    model.drums.set_kit_ram_bytes(DESKTOP_RAM_WARN_BYTES + 4096);
+    assert!(model.drums.kit_ram_warning);
+
+    model.restore_drum_starter_kit(&mut sink);
+
+    assert_eq!(model.drums.kit_name, "AIDA-X Metal Starter");
+    assert!(!model.drums.kit_ram_warning);
+    assert!(model.drums.kit_ram_bytes <= DESKTOP_RAM_WARN_BYTES);
+    assert!(model
+        .drums
+        .config
+        .pads
+        .iter()
+        .all(|p| p.custom_sample_path.is_none()));
+    assert_eq!(sink.loaded_kits.last().map(String::as_str), Some("default"));
+    assert!(!sink.configs_sent.is_empty());
+    let notice = model
+        .drums
+        .status_notice
+        .as_ref()
+        .expect("restore starter kit must emit Info notice");
+    assert_eq!(notice.severity, DrumStatusSeverity::Info);
+    assert!(notice.message.contains("Starter"));
+}
+
+#[test]
+fn polish_clear_drum_pad_sample_reverts_single_pad_and_noops_when_already_starter() {
+    let mut model = UiModel::default();
+    let mut sink = RecordingDrumSink::default();
+
+    // No-op when pad has no custom sample
+    model.clear_drum_pad_sample(DrumPad::Snare, &mut sink);
+    assert!(sink.loaded_samples.is_empty());
+    assert!(sink.configs_sent.is_empty());
+
+    // Set two custom pads, clear only Snare
+    model.drums.config.pads[DrumPad::Snare.index()].custom_sample_path =
+        Some("/samples/snare.wav".to_owned());
+    model.drums.config.pads[DrumPad::Kick.index()].custom_sample_path =
+        Some("/samples/kick.wav".to_owned());
+
+    model.clear_drum_pad_sample(DrumPad::Snare, &mut sink);
+    assert!(model.drums.config.pads[DrumPad::Snare.index()]
+        .custom_sample_path
+        .is_none());
+    assert!(model.drums.config.pads[DrumPad::Kick.index()]
+        .custom_sample_path
+        .is_some());
+    assert_eq!(
+        sink.loaded_samples.last(),
+        Some(&(DrumPad::Snare.index(), String::new()))
+    );
+    assert!(!sink.configs_sent.is_empty());
+    assert_eq!(
+        model.drums.status_notice.as_ref().map(|n| n.severity),
+        Some(DrumStatusSeverity::Info)
+    );
+}
+
+#[test]
+fn polish_set_drum_playback_source_guards_missing_midi_and_toggles_grid_midi() {
+    let mut model = UiModel::default();
+    let mut sink = RecordingDrumSink::default();
+
+    // Switching to Midi without a loaded MIDI groove is a safe no-op
+    assert_eq!(model.drums.config.playback_source, DrumPlaybackSource::Grid);
+    model.set_drum_playback_source(DrumPlaybackSource::Midi, &mut sink);
+    assert_eq!(model.drums.config.playback_source, DrumPlaybackSource::Grid);
+    assert!(sink.configs_sent.is_empty());
+
+    // Load a MIDI groove -> playback_source becomes Midi; can toggle Grid <-> Midi freely
+    let groove = CompiledGroove {
+        name: "riff.mid".to_owned(),
+        events: vec![GrooveEvent {
+            beat_pos: 0.0,
+            pad: DrumPad::Kick.index() as u8,
+            velocity: 120,
+        }],
+        loop_beats: 4.0,
+        initial_bpm: Some(150.0),
+        time_sig: TimeSignature::FourFour,
+        raw_note_count: 1,
+    };
+    model.drum_apply_loaded_midi("riff.mid", groove, &mut sink);
+    assert_eq!(model.drums.config.playback_source, DrumPlaybackSource::Midi);
+
+    model.set_drum_playback_source(DrumPlaybackSource::Grid, &mut sink);
+    assert_eq!(model.drums.config.playback_source, DrumPlaybackSource::Grid);
+
+    model.set_drum_playback_source(DrumPlaybackSource::Midi, &mut sink);
+    assert_eq!(model.drums.config.playback_source, DrumPlaybackSource::Midi);
+}
+
+#[test]
+fn polish_drum_beat_ruler_label_matches_musical_beats_across_all_five_meters() {
+    let collect = |m: TimeSignature| -> Vec<(usize, usize)> {
+        (0..m.steps_per_bar())
+            .filter_map(|s| drum_beat_ruler_label(m, s).map(|b| (s, b)))
+            .collect()
+    };
+
+    assert_eq!(
+        collect(TimeSignature::FourFour),
+        vec![(0, 1), (4, 2), (8, 3), (12, 4)]
+    );
+    assert_eq!(
+        collect(TimeSignature::ThreeFour),
+        vec![(0, 1), (4, 2), (8, 3)]
+    );
+    assert_eq!(
+        collect(TimeSignature::FiveFour),
+        vec![(0, 1), (4, 2), (8, 3), (12, 4), (16, 5)]
+    );
+    assert_eq!(collect(TimeSignature::SixEight), vec![(0, 1), (6, 2)]);
+    assert_eq!(
+        collect(TimeSignature::SevenEight),
+        vec![(0, 1), (4, 2), (8, 3)]
+    );
+    // Out-of-bounds step returns None
+    assert_eq!(drum_beat_ruler_label(TimeSignature::FourFour, 16), None);
+}
+
+#[test]
+fn polish_first_edit_emits_custom_notice_and_gt_4_bar_midi_quantize_notes_truncation() {
+    let mut model = UiModel::default();
+    let mut sink = RecordingDrumSink::default();
+
+    model.select_drum_preset(4, &mut sink);
+    model.drums.status_notice = None;
+    assert!(!model.drums.is_custom);
+
+    // First edit flips factory -> Custom and emits Info notice naming base preset
+    model.drum_toggle_step(DrumPad::Kick, 0, 1, &mut sink);
+    assert!(model.drums.is_custom);
+    let notice = model
+        .drums
+        .status_notice
+        .as_ref()
+        .expect("first edit must emit Custom Info notice");
+    assert_eq!(notice.severity, DrumStatusSeverity::Info);
+    assert!(notice.message.contains(factory_preset_name(4)));
+    assert!(notice.message.contains("Custom"));
+
+    // Subsequent edit in Custom does NOT spam a new notice
+    model.drums.status_notice = None;
+    model.drum_toggle_step(DrumPad::Kick, 0, 2, &mut sink);
+    assert!(model.drums.status_notice.is_none());
+
+    // Quantizing a 6-bar MIDI groove mentions "first 4 of 6 bars" truncation
+    let six_bar_groove = CompiledGroove {
+        name: "epic_prog.mid".to_owned(),
+        events: vec![GrooveEvent {
+            beat_pos: 0.0,
+            pad: DrumPad::Kick.index() as u8,
+            velocity: 120,
+        }],
+        loop_beats: 24.0, // 6 bars in 4/4
+        initial_bpm: Some(140.0),
+        time_sig: TimeSignature::FourFour,
+        raw_note_count: 1,
+    };
+    model.drum_apply_loaded_midi("epic_prog.mid", six_bar_groove, &mut sink);
+    assert!(model.drum_quantize_midi_to_grid(&mut sink));
+    let q_notice = model
+        .drums
+        .status_notice
+        .as_ref()
+        .expect("quantize must emit Info notice");
+    assert_eq!(q_notice.severity, DrumStatusSeverity::Info);
+    assert!(
+        q_notice.message.contains("4 of 6"),
+        "expected truncation note in '{}'",
+        q_notice.message
+    );
+}
+
 #[cfg(feature = "gpu")]
 mod gpu_drum_bay_smoke_tests {
     use super::*;
@@ -876,5 +1062,143 @@ mod gpu_drum_bay_smoke_tests {
             "Space in DAW mode with HOST SYNC ON must not start drum playback"
         );
         assert!(sink.ext_sets.is_empty());
+    }
+
+    #[test]
+    fn open_preset_popup_blocks_step_grid_click_through() {
+        let ctx = egui::Context::default();
+        let mut app = AidaUiApp::new();
+        app.ensure_initialized(&ctx)
+            .expect("install self-hosted fonts and plate textures");
+        let mut model = UiModel::default();
+        let mut sink = RecordingDrumSink::default();
+
+        model.drums.pattern = StepPattern::empty("PopupGuard", 1, TimeSignature::FourFour, 135.0);
+        model.drums.is_custom = false;
+        model.drums.view = DrumBayView::Grid;
+        model.drums.pad_scope = DrumPadScope::Core8;
+        model.set_drum_bay_open(true, &mut sink);
+
+        let screen = egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(DEFAULT_STAGE_WIDTH, DEFAULT_STAGE_HEIGHT),
+        );
+        let run_frame = |app: &mut AidaUiApp,
+                         model: &mut UiModel,
+                         sink: &mut RecordingDrumSink,
+                         events: Vec<egui::Event>| {
+            let raw = egui::RawInput {
+                screen_rect: Some(screen),
+                events,
+                ..Default::default()
+            };
+            let _ = ctx.run(raw, |ctx| {
+                app.draw(ctx, model, sink);
+            });
+        };
+
+        // Frame 1: register rects
+        run_frame(&mut app, &mut model, &mut sink, vec![]);
+        let cell_rect = ctx
+            .read_response(egui::Id::new(("drum_step", DrumPad::Ride.index(), 0usize, 0usize)))
+            .expect("Ride step 0 rect must exist")
+            .rect;
+
+        // Open preset popup directly in egui memory
+        ctx.memory_mut(|m| m.open_popup(egui::Id::new("drum_preset_popup")));
+        run_frame(&mut app, &mut model, &mut sink, vec![]);
+        assert!(ctx.memory(|m| m.any_popup_open()));
+
+        // Click over Ride step 0 while popup is open -> must NOT mutate step cell!
+        run_frame(
+            &mut app,
+            &mut model,
+            &mut sink,
+            vec![
+                egui::Event::PointerMoved(cell_rect.center()),
+                egui::Event::PointerButton {
+                    pos: cell_rect.center(),
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        assert!(
+            !model.drums.pattern.cell(DrumPad::Ride, 0, 0).is_active(),
+            "Clicking while a popup is open must not click through into Step Grid cells"
+        );
+    }
+
+    #[test]
+    fn polished_bay_renders_all_views_and_all12_cleanly_across_960_1120_1280() {
+        let ctx = egui::Context::default();
+        let mut app = AidaUiApp::new();
+        app.ensure_initialized(&ctx)
+            .expect("install self-hosted fonts and plate textures");
+        let mut model = UiModel::default();
+        let mut sink = RecordingDrumSink::default();
+
+        // Populate rich realistic state: playing, custom sample path, 6-bar MIDI groove, notice
+        model.set_drum_play(true, &mut sink);
+        model.set_drum_bay_open(true, &mut sink);
+        model.drums.config.pads[DrumPad::Snare.index()].custom_sample_path =
+            Some("/Users/studio/Samples/Metal/Very_Long_Ludwig_BlackBeauty_Snare_Close_RR3.wav".to_owned());
+        model.drums.set_notice(
+            DrumStatusSeverity::Info,
+            "Edited Double-Kick Metal -> Custom (click Reset to restore)",
+        );
+
+        let groove = CompiledGroove {
+            name: "very_long_metal_breakdown_groove_168bpm.mid".to_owned(),
+            events: vec![
+                GrooveEvent {
+                    beat_pos: 0.0,
+                    pad: DrumPad::Kick.index() as u8,
+                    velocity: 127,
+                },
+                GrooveEvent {
+                    beat_pos: 16.0,
+                    pad: DrumPad::China.index() as u8,
+                    velocity: 60,
+                },
+            ],
+            loop_beats: 16.0,
+            initial_bpm: Some(168.0),
+            time_sig: TimeSignature::FourFour,
+            raw_note_count: 2,
+        };
+        model.drum_apply_loaded_midi("very_long_metal_breakdown_groove_168bpm.mid", groove, &mut sink);
+
+        for (vw, vh) in [
+            (MIN_STAGE_WIDTH, MIN_STAGE_HEIGHT),
+            (COMPACT_STAGE_WIDTH, COMPACT_STAGE_HEIGHT),
+            (DEFAULT_STAGE_WIDTH, DEFAULT_STAGE_HEIGHT),
+        ] {
+            let layout = StageLayout::compute(vw, vh);
+            let chain_geom = compute_signal_chain_geometry(&layout, false);
+            assert_eq!(chain_geom.pill_rects.len(), 6, "Zone 2 must stay strictly 6 pills at {vw}x{vh}");
+
+            for (view, scope) in [
+                (DrumBayView::Grid, DrumPadScope::Core8),
+                (DrumBayView::Grid, DrumPadScope::All12),
+                (DrumBayView::Midi, DrumPadScope::Core8),
+                (DrumBayView::Mixer, DrumPadScope::All12),
+            ] {
+                model.drums.view = view;
+                model.drums.pad_scope = scope;
+                let raw = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(vw, vh),
+                    )),
+                    ..Default::default()
+                };
+                let out = ctx.run(raw, |ctx| {
+                    app.draw(ctx, &mut model, &mut sink);
+                });
+                assert!(!out.shapes.is_empty(), "view {view:?}/{scope:?} at {vw}x{vh}");
+            }
+        }
     }
 }

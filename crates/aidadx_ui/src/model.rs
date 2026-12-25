@@ -800,6 +800,41 @@ pub const fn drum_step_beat_group_alt(meter: TimeSignature, step_in_bar: usize) 
     }
 }
 
+/// Returns the 1-based musical beat number for `step_in_bar` when it starts a beat group:
+/// - `4/4`: `1..=4` at steps `0, 4, 8, 12`
+/// - `3/4`: `1..=3` at steps `0, 4, 8`
+/// - `5/4`: `1..=5` at steps `0, 4, 8, 12, 16`
+/// - `6/8`: `1..=2` at steps `0, 6`
+/// - `7/8`: `1..=3` at steps `0, 4, 8` (`4 + 4 + 6` grouping)
+#[inline]
+pub const fn drum_beat_ruler_label(meter: TimeSignature, step_in_bar: usize) -> Option<usize> {
+    if step_in_bar >= meter.steps_per_bar() {
+        return None;
+    }
+    match meter {
+        TimeSignature::FourFour | TimeSignature::ThreeFour | TimeSignature::FiveFour => {
+            if step_in_bar % 4 == 0 {
+                Some(step_in_bar / 4 + 1)
+            } else {
+                None
+            }
+        }
+        TimeSignature::SixEight => {
+            if step_in_bar % 6 == 0 {
+                Some(step_in_bar / 6 + 1)
+            } else {
+                None
+            }
+        }
+        TimeSignature::SevenEight => match step_in_bar {
+            0 => Some(1),
+            4 => Some(2),
+            8 => Some(3),
+            _ => None,
+        },
+    }
+}
+
 /// Headless UI state for the Comp 3 Rock & Metal Drum Sequencer (`TICKET-031`).
 #[derive(Debug, Clone)]
 pub struct DrumUiState {
@@ -1928,10 +1963,28 @@ impl UiModel {
         self.select_drum_preset(idx, sink);
     }
 
+    /// Switches the active Drum playback source (`Grid` vs `Midi`) and publishes config to `sink`.
+    /// Switching to `Midi` is ignored when no MIDI groove is loaded.
+    pub fn set_drum_playback_source(
+        &mut self,
+        source: DrumPlaybackSource,
+        sink: &mut dyn ParamEditSink,
+    ) {
+        if source == DrumPlaybackSource::Midi && self.drums.midi_groove.is_none() {
+            return;
+        }
+        if self.drums.config.playback_source != source {
+            self.drums.config.playback_source = source;
+            sink.set_drum_config(&self.drums.config);
+        }
+    }
+
     /// Internal helper: switches `DRUM_PATTERN_IDX` to `Custom` (`10`) on the first grid edit
     /// without mutating factory presets, and publishes the updated pattern to `sink`.
     fn commit_drum_pattern_edit(&mut self, sink: &mut dyn ParamEditSink) {
         if !self.drums.is_custom || self.params.drums.pattern_idx != DRUM_CUSTOM_PATTERN_IDX {
+            let was_custom = self.drums.is_custom;
+            let base_name = factory_preset_name(self.drums.last_factory_preset_idx as usize);
             self.drums.is_custom = true;
             self.drums.pattern.name = "Custom".to_owned();
             self.commit_extended_plain_edit(
@@ -1939,6 +1992,12 @@ impl UiModel {
                 DRUM_CUSTOM_PATTERN_IDX as f32,
                 sink,
             );
+            if !was_custom {
+                self.drums.set_notice(
+                    DrumStatusSeverity::Info,
+                    format!("Edited {base_name} -> Custom (click Reset to restore)"),
+                );
+            }
         }
         if self.drums.config.playback_source != DrumPlaybackSource::Grid {
             self.drums.config.playback_source = DrumPlaybackSource::Grid;
@@ -2214,7 +2273,8 @@ impl UiModel {
         let Some(groove) = self.drums.midi_groove.as_ref() else {
             return false;
         };
-        let quantized = quantize_to_grid(groove, groove.time_sig, groove.bars().min(4) as u8);
+        let orig_bars = groove.bars();
+        let quantized = quantize_to_grid(groove, groove.time_sig, orig_bars.min(4) as u8);
         self.drums.pattern = quantized;
         self.drums.active_bar = 0;
         self.drums.view = DrumBayView::Grid;
@@ -2227,11 +2287,43 @@ impl UiModel {
         );
         sink.set_drum_pattern(&self.drums.pattern);
         sink.set_drum_config(&self.drums.config);
+        let msg = if orig_bars > 4 {
+            format!("Quantized MIDI groove to Step Grid (first 4 of {orig_bars} bars, Custom)")
+        } else {
+            "Quantized MIDI groove to Step Grid (Custom)".to_owned()
+        };
+        self.drums.set_notice(DrumStatusSeverity::Info, msg);
+        true
+    }
+
+    /// Restores the bundled `"AIDA-X Metal Starter"` kit: clears all 12 per-pad custom sample paths,
+    /// resets kit name, RAM footprint, and RAM warning, notifies `sink`, and emits an Info notice.
+    pub fn restore_drum_starter_kit(&mut self, sink: &mut dyn ParamEditSink) {
+        for pad in &mut self.drums.config.pads {
+            pad.custom_sample_path = None;
+        }
+        self.drums.kit_name = "AIDA-X Metal Starter".to_owned();
+        self.drums.kit_ram_bytes = 16 * 1024 * 1024;
+        self.drums.kit_ram_warning = false;
+        sink.load_drum_kit("default");
+        sink.set_drum_config(&self.drums.config);
         self.drums.set_notice(
             DrumStatusSeverity::Info,
-            "Quantized MIDI groove to Step Grid (Custom)",
+            "Restored AIDA-X Metal Starter kit",
         );
-        true
+    }
+
+    /// Clears a single pad's custom `.wav`/`.flac` sample override, reverting it to the Starter kit sample.
+    pub fn clear_drum_pad_sample(&mut self, pad: DrumPad, sink: &mut dyn ParamEditSink) {
+        let idx = pad.index();
+        if self.drums.config.pads[idx].custom_sample_path.take().is_some() {
+            sink.load_drum_sample(idx, "");
+            sink.set_drum_config(&self.drums.config);
+            self.drums.set_notice(
+                DrumStatusSeverity::Info,
+                format!("Reverted {} to Starter sample", pad.short_name()),
+            );
+        }
     }
 
     /// Returns `true` when the bat switch for `param` should render in the UP position:

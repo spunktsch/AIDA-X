@@ -16,7 +16,7 @@
     --ivory: #dbd8ce;
     --ivory-warm: #cfc7b2;
     --muted: #a6a59c;
-    --dim: #73726a;
+    --dim: #8f8e85;
     --lime: #9ef902;
     --lime-hi: #cdff05;
     --olive-bg: #2a3911;
@@ -24,17 +24,21 @@
     --amber: #f5a623;
     --crimson: #e83b45;
     --cyan: #7ce8ff;
-    --font-ui: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    --font-ui: "Public Sans", "Lexend", system-ui, sans-serif;
     --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
   }
 
   * { box-sizing: border-box; user-select: none; -webkit-user-select: none; }
+  button:focus-visible, input:focus-visible, .step-cell:focus-visible, .drum-knob:focus-visible {
+    outline: 2px solid var(--lime-hi);
+    outline-offset: 1px;
+  }
   html, body {
     margin: 0; padding: 0;
     background: #0b0b0a;
     color: var(--ivory);
     font-family: var(--font-ui);
-    font-size: 12px;
+    font-size: 13px;
     min-height: 100vh;
     display: flex;
     flex-direction: column;
@@ -80,7 +84,7 @@
     font-size: 11px; color: var(--muted);
   }
   .hint-strip kbd {
-    background: #222220; border: 1px solid #3a3934; border-radius: 3px;
+    background: #222220; border: 1px solid #3a3934; border-radius: 4px;
     padding: 1px 5px; font-family: var(--font-mono); font-size: 11px; color: var(--ivory);
   }
 
@@ -686,8 +690,8 @@
   }
   .ratchet-tag {
     position: relative; z-index: 2;
-    font-family: var(--font-mono); font-size: 10px; font-weight: 800;
-    color: #121210; background: rgba(255,255,255,0.72);
+    font-family: var(--font-mono); font-size: 11px; font-weight: 800;
+    color: #121210; background: var(--ivory);
     border-radius: 2px; padding: 0 2px; line-height: 12px;
   }
 
@@ -729,9 +733,13 @@
   }
   .pr-hit.accent { background: var(--lime); }
   .pr-hit.ghost  { background: var(--olive-ghost); }
+  .pr-lanes-overlay {
+    position: absolute; top: 0; bottom: 0; left: 96px; right: 0;
+    pointer-events: none; z-index: 5;
+  }
   .pr-playhead {
     position: absolute; top: 0; bottom: 0; width: 2px;
-    background: var(--lime-hi); pointer-events: none; z-index: 5;
+    background: var(--lime-hi); pointer-events: none;
   }
 
   /* MIXER VIEW */
@@ -1806,7 +1814,7 @@ function applyCellVisual(cellEl, data) {
   const pct = Math.max(26, Math.round((data.vel / 127) * 100));
   fill.style.height = `${pct}%`;
   if (data.vel >= 120) cellEl.classList.add("vel-accent");
-  else if (data.vel <= 75) cellEl.classList.add("vel-ghost");
+  else if (data.vel < 70) cellEl.classList.add("vel-ghost");
   else cellEl.classList.add("vel-normal");
   if (data.ratchet) cellEl.classList.add("ratchet");
 }
@@ -1826,7 +1834,7 @@ function updatePlayheadUi() {
     const norm = state.playing && state.playStep >= 0
       ? ((state.playBar * m.steps + state.playStep) / (state.activeBars * m.steps))
       : 0;
-    ph.style.left = `calc(96px + ${(norm * 100).toFixed(2)}% * (1 - 96px / 100%))`;
+    ph.style.left = `${(norm * 100).toFixed(2)}%`;
     ph.style.display = state.playing ? "block" : "none";
   }
 }
@@ -1836,10 +1844,13 @@ function renderMidiView() {
   document.getElementById("useMidiBpmBtn").textContent = `Use MIDI BPM (${state.midiBpm})`;
   const pr = document.getElementById("pianoRoll");
   pr.innerHTML = "";
+  const overlay = document.createElement("div");
+  overlay.className = "pr-lanes-overlay";
   const ph = document.createElement("div");
   ph.className = "pr-playhead";
   ph.id = "prPlayhead";
-  pr.appendChild(ph);
+  overlay.appendChild(ph);
+  pr.appendChild(overlay);
 
   PADS.forEach(p => {
     const row = document.createElement("div");
@@ -1851,7 +1862,7 @@ function renderMidiView() {
     lane.className = "pr-lane";
     state.midiHits.filter(h => h.pad === p.id).forEach(h => {
       const dot = document.createElement("div");
-      dot.className = "pr-hit" + (h.vel >= 120 ? " accent" : h.vel <= 75 ? " ghost" : "");
+      dot.className = "pr-hit" + (h.vel >= 120 ? " accent" : h.vel < 70 ? " ghost" : "");
       dot.style.left = `${(h.pos * 100).toFixed(2)}%`;
       lane.appendChild(dot);
     });
@@ -1879,6 +1890,7 @@ function renderMixer() {
     fader.type = "range"; fader.min = -36; fader.max = 6; fader.step = 1;
     fader.value = state.padVol[p.id];
     fader.className = "mix-fader";
+    fader.setAttribute("aria-label", `${p.name} Volume`);
     const valLbl = document.createElement("div");
     valLbl.className = "mix-val";
     valLbl.textContent = `${state.padVol[p.id] > 0 ? "+" : ""}${state.padVol[p.id]} dB`;
@@ -1893,6 +1905,7 @@ function renderMixer() {
     pan.value = Math.round(state.padPan[p.id] * 100);
     pan.className = "mix-pan";
     pan.title = "Pan";
+    pan.setAttribute("aria-label", `${p.name} Pan`);
     pan.addEventListener("input", () => { state.padPan[p.id] = parseInt(pan.value, 10) / 100; });
 
     const ms = document.createElement("div");
@@ -2110,16 +2123,17 @@ document.getElementById("followBtn").addEventListener("click", () => {
 });
 
 document.getElementById("copyBarBtn").addEventListener("click", () => {
-  const nextBar = (state.viewBar + 1) % 4;
+  const srcBar = state.viewBar;
+  const nextBar = (srcBar + 1) % 4;
   PADS.forEach(p => {
-    state.grid[p.id][nextBar] = state.grid[p.id][state.viewBar].map(c => ({ vel: c.vel, ratchet: c.ratchet }));
+    state.grid[p.id][nextBar] = state.grid[p.id][srcBar].map(c => ({ vel: c.vel, ratchet: c.ratchet }));
   });
   if (nextBar + 1 > state.activeBars) state.activeBars = nextBar + 1;
   state.viewBar = nextBar;
   markCustom();
   renderBarButtons();
   renderGrid();
-  showToast(`Takt ${state.viewBar} → Takt ${nextBar + 1} kopiert`);
+  showToast(`Takt ${srcBar + 1} → Takt ${nextBar + 1} kopiert`);
 });
 
 document.querySelectorAll("#padScopeGroup .seg-btn").forEach(b => {
