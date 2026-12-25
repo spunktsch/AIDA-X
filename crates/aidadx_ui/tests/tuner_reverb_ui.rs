@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use aidadx_core::pipeline::{
     EngineOutputs, ParameterIndex, ReverbColor, ReverbMode, ReverbParamId, TunerAccidentals,
-    TunerDisplayMode, TunerTelemetrySnapshot, DELAY_PARAMETERS, GATE_PARAMETERS, REVERB_BYPASS_ID,
+    TunerDisplayMode, TunerTelemetrySnapshot, DELAY_PARAMETERS, DRUM_PARAMETERS, GATE_PARAMETERS, REVERB_BYPASS_ID,
     REVERB_COLOR_ID, REVERB_DECAY_ID, REVERB_FREEZE_ID, REVERB_MODE_ID, REVERB_PARAMETERS,
     REVERB_TRAILS_ID, TUNER_ACCIDENTALS_ID, TUNER_ACTIVE_ID, TUNER_DISPLAY_ID, TUNER_MUTE_ID,
     TUNER_PARAMETERS, TUNER_REF_A4_ID,
@@ -319,6 +319,7 @@ fn ui_model_extended_edit_sink_dispatch_and_reset_all() {
             + TUNER_PARAMETERS.len()
             + DELAY_PARAMETERS.len()
             + REVERB_PARAMETERS.len()
+            + DRUM_PARAMETERS.len()
     );
 }
 

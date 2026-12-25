@@ -6,7 +6,7 @@ use aidadx_core::pipeline::{
     DelayMode, DelayParamId, DelaySubdiv, EngineOutputs, ParameterIndex, DELAY_BYPASS_ID,
     DELAY_FEEDBACK_ID, DELAY_HICUT_ID, DELAY_LOCUT_ID, DELAY_MODE_ID, DELAY_MOD_RATE_ID,
     DELAY_PARAMETERS, DELAY_RATIO_ID, DELAY_SUBDIV_ID, DELAY_SYNC_ID, DELAY_TIME_MS_ID,
-    DELAY_TRAILS_ID, GATE_PARAMETERS, REVERB_PARAMETERS, TUNER_PARAMETERS,
+    DELAY_TRAILS_ID, DRUM_PARAMETERS, GATE_PARAMETERS, REVERB_PARAMETERS, TUNER_PARAMETERS,
 };
 use aidadx_ui::model::{
     advance_delay_beat_phase, delay_led_pulse, delay_tail_glow_norm, extended_normalized_to_plain,
@@ -313,6 +313,7 @@ fn ui_model_delay_methods_tap_host_override_and_reset_preserves_bypass() {
             + TUNER_PARAMETERS.len()
             + DELAY_PARAMETERS.len()
             + REVERB_PARAMETERS.len()
+            + DRUM_PARAMETERS.len()
     );
 }
 

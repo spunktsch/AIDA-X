@@ -317,14 +317,15 @@ mod gpu_widget_event_tests {
         );
         assert!(model.params.eq_bypass);
 
-        // 6. Click top-bar Neural Model `LOAD` folder button (right end of `0.188..0.425` slot)
-        //    and Cabinet IR `>` next-preset button (in `0.505..0.740` slot).
+        // 6. Click top-bar Neural Model `LOAD` folder button and Cabinet IR `>` next-preset button
+        //    using the canonical `compute_top_bar_drum_geometry` layout (`0.188..0.400`, `0.448..0.660`).
         let top_cy = layout.top_bar.y + layout.top_bar.h * 0.5;
-        let model_load_pos = Pos2::new(1280.0 * (0.188 + 0.237) - 10.0, top_cy);
+        let top_geom = aidadx_ui::theme::compute_top_bar_drum_geometry(layout.top_bar, 24.0, 100.0);
+        let model_load_pos = Pos2::new(top_geom.model_slot.right() - 10.0, top_cy);
         click_at(&ctx, &mut app, &mut model, &mut sink, model_load_pos);
         assert!(sink.dialogs.contains(&FileSlotKind::NeuralModel));
 
-        let cab_next_pos = Pos2::new(1280.0 * (0.505 + 0.235) - 36.0, top_cy);
+        let cab_next_pos = Pos2::new(top_geom.cab_slot.right() - 36.0, top_cy);
         click_at(&ctx, &mut app, &mut model, &mut sink, cab_next_pos);
         assert_eq!(model.selected_cabinet, 1);
         assert_eq!(

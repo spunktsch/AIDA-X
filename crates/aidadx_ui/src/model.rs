@@ -8,6 +8,14 @@ use std::f32::consts::PI;
 use std::sync::Arc;
 
 use aidadx_core::pipeline::{
+    drums::{
+        factory_preset, factory_preset_bpm, factory_preset_name, quantize_to_grid, CompiledGroove,
+        DrumPad, DrumParamId, DrumPlaybackSource, DrumRateMult, DrumRuntimeConfig,
+        DrumTelemetrySnapshot, MidiMapPreset, StepCell, StepPattern, TimeSignature,
+        DESKTOP_RAM_WARN_BYTES, DRUM_BPM_ID, DRUM_BPM_MAX, DRUM_BPM_MIN, DRUM_CUSTOM_PATTERN_IDX,
+        DRUM_HOST_SYNC_ID, DRUM_PARAMETERS, DRUM_PATTERN_IDX_ID, DRUM_PLAY_ID, DRUM_RATE_MULT_ID,
+        FACTORY_PRESET_COUNT, NUM_DRUM_PADS,
+    },
     DelayMode, DelayParamId, DelaySubdiv, EngineOutputs, EqPosition, ExtendedParamDescriptor,
     GateMode, GateParamId, GatePosition, GateState, MeterBallistics, MeterColor, MeterReading,
     MidType, ModelInputSize, ParamDescriptor, ParamSnapshot, ParameterIndex, ReverbColor,
@@ -20,13 +28,19 @@ use aidadx_core::pipeline::{
     TUNER_REF_A4_ID, TUNER_REF_A4_MAX, TUNER_REF_A4_MIN,
 };
 
-/// Identifies which top-bar file-loader slot triggered a file dialog or preset step.
+/// Identifies which file-loader slot triggered a file dialog or preset step.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum FileSlotKind {
     /// `.json` RTNeural / NAM model selector slot (`STATE_KEY_MODEL` = `"json"`).
     NeuralModel,
     /// `.wav` / `.flac` cabinet impulse response selector slot (`STATE_KEY_CABINET` = `"cabinet"`).
     CabinetIr,
+    /// `.mid` Standard MIDI File drum groove loader (`STATE_KEY_DRUM_MIDI`).
+    DrumMidi,
+    /// `.wav` / `.flac` single-pad custom drum sample loader (`0..12` pad index).
+    DrumSample(u8),
+    /// `.aidax-kit.json` custom drum kit manifest loader (`STATE_KEY_DRUM_KIT`).
+    DrumKit,
 }
 
 /// Canonical window title for the desktop standalone target (`TICKET-010`).
@@ -153,14 +167,26 @@ pub trait ParamEditSink {
     fn select_buffer_size(&mut self, _buffer_size: u32) {}
     /// Standalone only: re-enumerates host audio input/output devices.
     fn refresh_audio_devices(&mut self) {}
-    /// Begins an automation gesture for an extended parameter (`24..=34` Gate, `35..=39` Tuner, `40..=55` Delay, `56..=75` Reverb).
+    /// Begins an automation gesture for an extended parameter (`24..=34` Gate, `35..=39` Tuner, `40..=55` Delay, `56..=75` Reverb, `77..=86` Drums).
     fn begin_extended_edit(&mut self, _id: u32) {}
-    /// Sets an extended parameter (`24..=34` Gate, `35..=39` Tuner, `40..=55` Delay, `56..=75` Reverb) to `value` in plain units.
+    /// Sets an extended parameter (`24..=34` Gate, `35..=39` Tuner, `40..=55` Delay, `56..=75` Reverb, `77..=86` Drums) to `value` in plain units.
     fn set_extended_parameter(&mut self, _id: u32, _value: f32) {}
-    /// Ends an automation gesture for an extended parameter (`24..=34` Gate, `35..=39` Tuner, `40..=55` Delay, `56..=75` Reverb).
+    /// Ends an automation gesture for an extended parameter (`24..=34` Gate, `35..=39` Tuner, `40..=55` Delay, `56..=75` Reverb, `77..=86` Drums).
     fn end_extended_edit(&mut self, _id: u32) {}
     /// Updates the internal/standalone BPM (e.g. from the Comp 3 `TAP` tempo button).
     fn set_internal_bpm(&mut self, _bpm: f64) {}
+    /// Requests loading an external Standard MIDI File (`.mid`) drum groove.
+    fn load_drum_midi(&mut self, _path: &str) {}
+    /// Requests loading a custom `.wav`/`.flac` drum sample into `pad` (`0..12`).
+    fn load_drum_sample(&mut self, _pad: usize, _path: &str) {}
+    /// Requests loading a custom `.aidax-kit.json` drum kit manifest (or `"default"` for starter kit).
+    fn load_drum_kit(&mut self, _path: &str) {}
+    /// Triggers a single lock-free pad audition hit (`pad: 0..12`, `velocity: 1..=127`).
+    fn audition_drum_pad(&mut self, _pad: usize, _velocity: u8) {}
+    /// Publishes an updated Step Sequencer [`StepPattern`] to the RT drum engine.
+    fn set_drum_pattern(&mut self, _pattern: &StepPattern) {}
+    /// Publishes an updated [`DrumRuntimeConfig`] (count-in, MIDI map, per-pad mixer) to the RT drum engine.
+    fn set_drum_config(&mut self, _config: &DrumRuntimeConfig) {}
 }
 
 /// No-op [`ParamEditSink`] useful for read-only rendering passes and headless layout snapshots.
@@ -631,6 +657,286 @@ pub struct FilePresetEntry {
     pub state_value: String,
 }
 
+/// Active center-canvas view inside the Comp 3 `AidaDrumBay` (`TICKET-031`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum DrumBayView {
+    /// Bar-paged Guitar-Tab Step Sequencer (`BAR 1..4`).
+    #[default]
+    Grid,
+    /// Unquantized `.mid` mini piano roll & remapper (`GM / GGD / EZD` + `→ To Grid`).
+    Midi,
+    /// Full-width 12-channel per-pad mixer (`Vol`, `Pan`, `Pitch`, `M/S`, `Trim Silence`).
+    Mixer,
+}
+
+impl DrumBayView {
+    /// Uppercase switcher label.
+    #[inline]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Grid => "GRID",
+            Self::Midi => "MIDI",
+            Self::Mixer => "MIXER",
+        }
+    }
+}
+
+/// Vertical pad display scope inside `AidaDrumBay` `GRID` view (`TICKET-031`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum DrumPadScope {
+    /// Compact 8 core pads (`Ride, Crash L, HH Open, HH Closed, Tom 1, Floor Tom, Snare, Kick`).
+    #[default]
+    Core8,
+    /// All 12 GM kit pads in Guitar-Tab vertical order (scrollable at `960x540`).
+    All12,
+}
+
+/// Drag-to-paint latch direction locked to the initial clicked step cell.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum DragPaintMode {
+    /// Painting new active hits (`vel = 115`).
+    Paint,
+    /// Erasing existing hits (`vel = 0`).
+    Erase,
+}
+
+/// Severity level for inline status notices inside `AidaDrumBay`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum DrumStatusSeverity {
+    /// Informational status (e.g. loaded kit/MIDI/sample).
+    Info,
+    /// Non-fatal amber warning (e.g. Kit RAM > 256 MB).
+    RamWarning,
+    /// Crimson load/format error (existing kit/pattern stays intact).
+    Error,
+}
+
+/// Inline status banner shown inside `AidaDrumBay` without blocking playback.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DrumStatusNotice {
+    pub severity: DrumStatusSeverity,
+    pub message: String,
+}
+
+/// Static layout & parameter binding for one rotary knob in the pinned Drum Bus footer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DrumKnobSpec {
+    pub param: DrumParamId,
+    pub label: &'static str,
+}
+
+/// Five pinned Comp 3 Drum Bus rotary controls (`LEVEL`, `SMASH`, `ROOM`, `SWING`, `HUMANIZE`).
+pub const DRUM_BUS_KNOBS: [DrumKnobSpec; 5] = [
+    DrumKnobSpec {
+        param: DrumParamId::Level,
+        label: "LEVEL",
+    },
+    DrumKnobSpec {
+        param: DrumParamId::Smash,
+        label: "SMASH",
+    },
+    DrumKnobSpec {
+        param: DrumParamId::Room,
+        label: "ROOM",
+    },
+    DrumKnobSpec {
+        param: DrumParamId::Swing,
+        label: "SWING",
+    },
+    DrumKnobSpec {
+        param: DrumParamId::Humanize,
+        label: "HUMANIZE",
+    },
+];
+
+/// Guitar-Tab vertical pad order for `All 12` (Cymbals top -> Shells -> Kick bottom).
+pub const DRUM_TAB_ORDER_ALL12: [DrumPad; NUM_DRUM_PADS] = [
+    DrumPad::China,
+    DrumPad::Ride,
+    DrumPad::CrashR,
+    DrumPad::CrashL,
+    DrumPad::HiHatOpen,
+    DrumPad::HiHatClosed,
+    DrumPad::RackTom1,
+    DrumPad::RackTom2,
+    DrumPad::FloorTom,
+    DrumPad::Sidestick,
+    DrumPad::Snare,
+    DrumPad::Kick,
+];
+
+/// Guitar-Tab vertical pad order for `Core 8` (`Ride, Crash L, HH Open, HH Closed, Tom 1, Floor Tom, Snare, Kick`).
+pub const DRUM_TAB_ORDER_CORE8: [DrumPad; 8] = [
+    DrumPad::Ride,
+    DrumPad::CrashL,
+    DrumPad::HiHatOpen,
+    DrumPad::HiHatClosed,
+    DrumPad::RackTom1,
+    DrumPad::FloorTom,
+    DrumPad::Snare,
+    DrumPad::Kick,
+];
+
+/// The 4 pads hidden in `Core 8` mode (checked for the `All 12` active-hit indicator badge).
+pub const DRUM_HIDDEN_IN_CORE8: [DrumPad; 4] = [
+    DrumPad::China,
+    DrumPad::CrashR,
+    DrumPad::RackTom2,
+    DrumPad::Sidestick,
+];
+
+/// Returns `true` for alternating meter-aware beat-group shading on `step_in_bar`:
+/// - `4/4`: `4x4`, `3/4`: `3x4`, `5/4`: `5x4`
+/// - `6/8`: `2x6`
+/// - `7/8`: asymmetric `4 + 4 + 6`
+#[inline]
+pub const fn drum_step_beat_group_alt(meter: TimeSignature, step_in_bar: usize) -> bool {
+    match meter {
+        TimeSignature::FourFour | TimeSignature::ThreeFour | TimeSignature::FiveFour => {
+            (step_in_bar / 4) % 2 == 1
+        }
+        TimeSignature::SixEight => (step_in_bar / 6) % 2 == 1,
+        TimeSignature::SevenEight => step_in_bar >= 4 && step_in_bar < 8,
+    }
+}
+
+/// Headless UI state for the Comp 3 Rock & Metal Drum Sequencer (`TICKET-031`).
+#[derive(Debug, Clone)]
+pub struct DrumUiState {
+    /// Active center-canvas mode (`Grid`, `Midi`, `Mixer`).
+    pub view: DrumBayView,
+    /// Vertical pad display scope (`Core8` default, `All12` scrollable).
+    pub pad_scope: DrumPadScope,
+    /// Currently displayed bar page (`0..pattern.bars`).
+    pub active_bar: u8,
+    /// Whether the displayed bar automatically follows `telemetry.current_bar` while playing.
+    pub follow_playhead: bool,
+    /// Editable Step Sequencer pattern mirror (initialized to factory preset `4` Double-Kick Metal).
+    pub pattern: StepPattern,
+    /// Last selected factory preset index (`0..=9`), used by `Reset` when in `Custom` mode.
+    pub last_factory_preset_idx: u8,
+    /// `true` once the user edits a factory preset (auto-switches `DRUM_PATTERN_IDX` to `10`).
+    pub is_custom: bool,
+    /// Non-automatable runtime & per-pad mixer configuration (`STATE_KEY_DRUM_CONFIG`).
+    pub config: DrumRuntimeConfig,
+    /// Latest lock-free telemetry polled from `EngineOutputs::drums()`.
+    pub telemetry: DrumTelemetrySnapshot,
+    /// Previous `beat_pulse_counter` for detecting new beat pulses in Zone 1 Beat LED.
+    pub last_beat_pulse_counter: u32,
+    /// Decaying `[0.0..1.0]` flash envelope for Zone 1 Beat LED.
+    pub beat_led_flash: f32,
+    /// Per-pad decaying `[0.0..1.0]` hit flash envelopes for gutter & mixer visual feedback.
+    pub pad_flash: [f32; NUM_DRUM_PADS],
+    /// Currently selected pad index (`0..12`, used as fallback drop target for `.wav`/`.flac`).
+    pub selected_pad: usize,
+    /// Active horizontal drag-to-paint/erase latch (cleared when pointer released).
+    pub drag_paint: Option<DragPaintMode>,
+    /// Active kit display name (`"AIDA-X Metal Starter"` or loaded `.aidax-kit.json` name).
+    pub kit_name: String,
+    /// Approximate loaded kit RAM footprint in bytes.
+    pub kit_ram_bytes: usize,
+    /// `true` when `kit_ram_bytes > DESKTOP_RAM_WARN_BYTES` (`256 MB`).
+    pub kit_ram_warning: bool,
+    /// Loaded `.mid` groove display filename, if any.
+    pub midi_filename: Option<String>,
+    /// Loaded compiled MIDI groove preview for the `MIDI` mini piano roll and `→ To Grid`.
+    pub midi_groove: Option<CompiledGroove>,
+    /// Optional inline status/warning/error message.
+    pub status_notice: Option<DrumStatusNotice>,
+}
+
+impl Default for DrumUiState {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl DrumUiState {
+    /// Creates a new [`DrumUiState`] initialized to Preset `4` (`Double-Kick Metal`) and starter kit.
+    pub fn new() -> Self {
+        Self {
+            view: DrumBayView::Grid,
+            pad_scope: DrumPadScope::Core8,
+            active_bar: 0,
+            follow_playhead: true,
+            pattern: factory_preset(4),
+            last_factory_preset_idx: 4,
+            is_custom: false,
+            config: DrumRuntimeConfig::default(),
+            telemetry: DrumTelemetrySnapshot::default(),
+            last_beat_pulse_counter: 0,
+            beat_led_flash: 0.0,
+            pad_flash: [0.0; NUM_DRUM_PADS],
+            selected_pad: DrumPad::Kick.index(),
+            drag_paint: None,
+            kit_name: "AIDA-X Metal Starter".to_owned(),
+            kit_ram_bytes: 16 * 1024 * 1024,
+            kit_ram_warning: false,
+            midi_filename: None,
+            midi_groove: None,
+            status_notice: None,
+        }
+    }
+
+    /// Returns the slice of pads currently visible in `GRID` view (Guitar-Tab vertical order).
+    pub const fn visible_pads(&self) -> &'static [DrumPad] {
+        match self.pad_scope {
+            DrumPadScope::Core8 => &DRUM_TAB_ORDER_CORE8,
+            DrumPadScope::All12 => &DRUM_TAB_ORDER_ALL12,
+        }
+    }
+
+    /// Returns `true` when any pad hidden in `Core 8` (`China`, `Crash R`, `Tom 2`, `Sidestick`)
+    /// has at least one active step in the active pattern or loaded MIDI groove.
+    pub fn hidden_pads_have_active_hits(&self) -> bool {
+        let total = self.pattern.total_steps();
+        for &pad in &DRUM_HIDDEN_IN_CORE8 {
+            let pidx = pad.index();
+            for step in 0..total {
+                if self.pattern.cell_global(pidx, step).is_active() {
+                    return true;
+                }
+            }
+        }
+        if let Some(groove) = &self.midi_groove {
+            for ev in &groove.events {
+                if DRUM_HIDDEN_IN_CORE8
+                    .iter()
+                    .any(|p| p.index() == ev.pad as usize)
+                {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    /// Approximate loaded kit RAM footprint in megabytes.
+    pub fn kit_ram_mb(&self) -> f32 {
+        self.kit_ram_bytes as f32 / (1024.0 * 1024.0)
+    }
+
+    /// Updates `kit_ram_bytes` and sets `kit_ram_warning` + inline warning if `> 256 MB`.
+    pub fn set_kit_ram_bytes(&mut self, bytes: usize) {
+        self.kit_ram_bytes = bytes;
+        self.kit_ram_warning = bytes > DESKTOP_RAM_WARN_BYTES;
+        if self.kit_ram_warning {
+            self.status_notice = Some(DrumStatusNotice {
+                severity: DrumStatusSeverity::RamWarning,
+                message: format!("Kit RAM {:.0} MB exceeds 256 MB soft cap", self.kit_ram_mb()),
+            });
+        }
+    }
+
+    /// Sets an inline status/error notice.
+    pub fn set_notice(&mut self, severity: DrumStatusSeverity, message: impl Into<String>) {
+        self.status_notice = Some(DrumStatusNotice {
+            severity,
+            message: message.into(),
+        });
+    }
+}
+
 /// Complete Comp 3 UI state & telemetry view-model backed by `aidadx_core::pipeline`.
 #[derive(Debug, Clone)]
 pub struct UiModel {
@@ -695,6 +1001,10 @@ pub struct UiModel {
     pub delay_host_tempo_active: bool,
     /// Zero-allocation tap-tempo interval tracker (`40..=300 BPM`, resets after `2.5 s` pause).
     pub tap_tempo: TapTempoTracker,
+    /// Whether the Comp 3 Rock & Metal Drum Sequencer overlay (`AidaDrumBay`) is open (`TICKET-031`).
+    pub drum_bay_open: bool,
+    /// Headless view-model state for `AidaDrumBay` and Zone 1 `DRUMS` split-button (`TICKET-031`).
+    pub drums: DrumUiState,
 }
 
 impl Default for UiModel {
@@ -749,6 +1059,8 @@ impl UiModel {
             delay_effective_bpm: 120.0,
             delay_host_tempo_active: false,
             tap_tempo: TapTempoTracker::new(),
+            drum_bay_open: false,
+            drums: DrumUiState::new(),
         }
     }
 
@@ -849,6 +1161,25 @@ impl UiModel {
             };
             self.gate_state = g.state;
         }
+        let drum_snap = self.outputs.drums().take_snapshot();
+        if drum_snap.beat_pulse_counter != self.drums.last_beat_pulse_counter {
+            self.drums.last_beat_pulse_counter = drum_snap.beat_pulse_counter;
+            self.drums.beat_led_flash = 1.0;
+        } else {
+            self.drums.beat_led_flash = (self.drums.beat_led_flash * 0.84).max(0.0);
+        }
+        for (pad_idx, flash) in self.drums.pad_flash.iter_mut().enumerate() {
+            if (drum_snap.pad_hit_mask & (1u32 << pad_idx)) != 0 {
+                *flash = 1.0;
+            } else {
+                *flash = (*flash * 0.82).max(0.0);
+            }
+        }
+        if drum_snap.playing && self.drums.follow_playhead {
+            let max_bar = self.drums.pattern.bars.saturating_sub(1);
+            self.drums.active_bar = (drum_snap.current_bar as u8).min(max_bar);
+        }
+        self.drums.telemetry = drum_snap;
     }
 
     /// Returns the active [`ModelInputSize`] reported by [`EngineOutputs`].
@@ -964,6 +1295,17 @@ impl UiModel {
             sink.set_extended_parameter(desc.id, desc.default);
             sink.end_extended_edit(desc.id);
         }
+        for desc in &DRUM_PARAMETERS {
+            sink.begin_extended_edit(desc.id);
+            sink.set_extended_parameter(desc.id, desc.default);
+            sink.end_extended_edit(desc.id);
+        }
+        self.tap_tempo.reset();
+        self.drums.pattern = factory_preset(4);
+        self.drums.last_factory_preset_idx = 4;
+        self.drums.is_custom = false;
+        self.drums.active_bar = 0;
+        sink.set_drum_pattern(&self.drums.pattern);
     }
 
     // ==================== EXTENDED PARAMETERS (GATE 24..=34, TUNER 35..=39, DELAY 40..=55, REVERB 56..=75) ====================
@@ -1068,6 +1410,7 @@ impl UiModel {
             self.gate_bay_open = false;
             self.delay_bay_open = false;
             self.reverb_bay_open = false;
+            self.drum_bay_open = false;
             if let Some(audio) = &mut self.standalone_audio {
                 audio.settings_open = false;
             }
@@ -1146,6 +1489,7 @@ impl UiModel {
         if open {
             self.delay_bay_open = false;
             self.reverb_bay_open = false;
+            self.drum_bay_open = false;
             if self.params.tuner.active {
                 self.set_tuner_active(false, sink);
             }
@@ -1320,12 +1664,59 @@ impl UiModel {
         if open {
             self.gate_bay_open = false;
             self.reverb_bay_open = false;
+            self.drum_bay_open = false;
             if self.params.tuner.active {
                 self.set_tuner_active(false, sink);
             }
             if let Some(audio) = &mut self.standalone_audio {
                 audio.settings_open = false;
             }
+        }
+    }
+
+    /// Closes all mutually exclusive overlays (Tuner, Gate, Delay, Reverb, Drums, Standalone Settings).
+    pub fn close_all_overlays(&mut self, sink: &mut dyn ParamEditSink) {
+        self.gate_bay_open = false;
+        self.delay_bay_open = false;
+        self.reverb_bay_open = false;
+        self.drum_bay_open = false;
+        if self.params.tuner.active {
+            self.set_tuner_active(false, sink);
+        }
+        if let Some(audio) = &mut self.standalone_audio {
+            audio.settings_open = false;
+        }
+    }
+
+    /// Opens or closes `AidaReverbBay`. Opening closes mutually exclusive overlays.
+    pub fn set_reverb_bay_open(&mut self, open: bool, sink: &mut dyn ParamEditSink) {
+        if open {
+            self.close_all_overlays(sink);
+            self.reverb_bay_open = true;
+        } else {
+            self.reverb_bay_open = false;
+        }
+    }
+
+    /// Opens or closes `AidaDrumBay`. Opening closes mutually exclusive overlays; closing keeps drums playing.
+    pub fn set_drum_bay_open(&mut self, open: bool, sink: &mut dyn ParamEditSink) {
+        if open {
+            self.close_all_overlays(sink);
+            self.drum_bay_open = true;
+        } else {
+            self.drum_bay_open = false;
+        }
+    }
+
+    /// Opens or closes the Standalone Audio & I/O Settings modal. Opening closes mutually exclusive overlays.
+    pub fn set_standalone_settings_open(&mut self, open: bool, sink: &mut dyn ParamEditSink) {
+        if open {
+            self.close_all_overlays(sink);
+            if let Some(audio) = &mut self.standalone_audio {
+                audio.settings_open = true;
+            }
+        } else if let Some(audio) = &mut self.standalone_audio {
+            audio.settings_open = false;
         }
     }
 
@@ -1344,6 +1735,503 @@ impl UiModel {
         self.delay_beat_phase = 0.0;
         sink.set_internal_bpm(bpm);
         Some(bpm)
+    }
+
+    // ==================== DRUM MACHINE & STEP SEQUENCER (77..=86, TICKET-031) ====================
+
+    /// Returns `true` when `HOST SYNC` is genuinely active (DAW plugin with active host clock;
+    /// Standalone automatically falls back to internal clock).
+    pub fn drum_host_sync_effective(&self) -> bool {
+        self.params.drums.host_sync
+            && self.standalone_audio.is_none()
+            && self.delay_host_tempo_active
+    }
+
+    /// Returns `true` when meter-aware `1B` Count-In is active (automatically bypassed when
+    /// `HOST SYNC` is effective so Bar 1 stays phase-locked to DAW pre-roll).
+    pub fn drum_count_in_effective(&self) -> bool {
+        self.drums.config.count_in && !self.drum_host_sync_effective()
+    }
+
+    /// Returns `(effective_drum_bpm, is_host_synced)`, clamped cleanly to `40.0..=260.0 BPM`.
+    pub fn drum_effective_bpm(&self) -> (f64, bool) {
+        let host_sync = self.drum_host_sync_effective();
+        let raw = if host_sync {
+            self.delay_effective_bpm
+        } else {
+            f64::from(self.params.drums.bpm)
+        };
+        let safe = if raw.is_finite() { raw } else { 135.0 };
+        (
+            safe.clamp(f64::from(DRUM_BPM_MIN), f64::from(DRUM_BPM_MAX)),
+            host_sync,
+        )
+    }
+
+    /// Returns `true` when host or tapped BPM exceeds `DRUM_BPM_MAX` (`260.0 BPM`) and is clamped.
+    pub fn drum_bpm_clamped(&self) -> bool {
+        if self.drum_host_sync_effective() {
+            self.delay_effective_bpm.is_finite()
+                && self.delay_effective_bpm > f64::from(DRUM_BPM_MAX) + 1e-6
+        } else {
+            self.params.drums.bpm >= DRUM_BPM_MAX - 1e-4
+                && self
+                    .tap_tempo
+                    .last_bpm()
+                    .is_some_and(|b| b.is_finite() && b > f64::from(DRUM_BPM_MAX) + 1e-6)
+        }
+    }
+
+    /// Returns `true` when pressing `Space` (with no focused widget/text input) is allowed to
+    /// toggle `DRUM_PLAY`: always in Standalone, or in DAW plugins ONLY when `drum_bay_open` and
+    /// `HOST SYNC` is OFF (`!params.drums.host_sync`, otherwise `Space` passes through to the DAW).
+    pub fn can_space_toggle_drums(&self) -> bool {
+        self.standalone_audio.is_some() || (self.drum_bay_open && !self.params.drums.host_sync)
+    }
+
+    /// Reads the normalized `[0.0..1.0]` position of a Drum parameter (`77..=86`).
+    pub fn drum_normalized_value(&self, param: DrumParamId) -> f32 {
+        self.extended_normalized_value(param.id())
+    }
+
+    /// Sets a Drum parameter from a normalized `[0.0..1.0]` drag value (no begin/end wrapper).
+    pub fn set_drum_normalized(
+        &mut self,
+        param: DrumParamId,
+        normalized: f32,
+        sink: &mut dyn ParamEditSink,
+    ) {
+        self.set_extended_normalized(param.id(), normalized, sink);
+    }
+
+    /// Commits a Drum parameter edit in plain units (`begin` / `set` / `end`).
+    pub fn commit_drum_plain(
+        &mut self,
+        param: DrumParamId,
+        plain: f32,
+        sink: &mut dyn ParamEditSink,
+    ) {
+        self.commit_extended_plain_edit(param.id(), plain, sink);
+    }
+
+    /// Resets a single Drum parameter to its canonical default.
+    pub fn reset_drum_param(&mut self, param: DrumParamId, sink: &mut dyn ParamEditSink) {
+        self.reset_extended_parameter(param.id(), sink);
+    }
+
+    /// Toggles `DRUM_PLAY` (ID `77`).
+    pub fn toggle_drum_play(&mut self, sink: &mut dyn ParamEditSink) {
+        self.toggle_extended_boolean(DRUM_PLAY_ID, sink);
+    }
+
+    /// Sets `DRUM_PLAY` (ID `77`) explicitly.
+    pub fn set_drum_play(&mut self, playing: bool, sink: &mut dyn ParamEditSink) {
+        self.commit_extended_plain_edit(DRUM_PLAY_ID, if playing { 1.0 } else { 0.0 }, sink);
+    }
+
+    /// Toggles `DRUM_HOST_SYNC` (ID `78`).
+    pub fn toggle_drum_host_sync(&mut self, sink: &mut dyn ParamEditSink) {
+        self.toggle_extended_boolean(DRUM_HOST_SYNC_ID, sink);
+    }
+
+    /// Sets `DRUM_RATE_MULT` (ID `85`: `0.5x`, `1x`, `2x`).
+    pub fn set_drum_rate_mult(&mut self, rate: DrumRateMult, sink: &mut dyn ParamEditSink) {
+        self.commit_extended_plain_edit(DRUM_RATE_MULT_ID, rate.value(), sink);
+    }
+
+    /// Sets `DRUM_BPM` (ID `79`, clamped `40.0..=260.0`) and syncs internal BPM when not host-synced.
+    pub fn set_drum_bpm(&mut self, bpm: f32, sink: &mut dyn ParamEditSink) {
+        if !bpm.is_finite() {
+            return;
+        }
+        self.tap_tempo.reset();
+        let clamped = bpm.clamp(DRUM_BPM_MIN, DRUM_BPM_MAX);
+        self.commit_extended_plain_edit(DRUM_BPM_ID, clamped, sink);
+        if !self.delay_host_tempo_active {
+            self.delay_effective_bpm = f64::from(clamped);
+            sink.set_internal_bpm(f64::from(clamped));
+        }
+    }
+
+    /// Records a tap-tempo click from `AidaDrumBay`, sharing `TapTempoTracker` and clamping
+    /// `DRUM_BPM` cleanly to `40.0..=260.0 BPM`.
+    pub fn register_drum_tap_tempo(
+        &mut self,
+        now_sec: f64,
+        sink: &mut dyn ParamEditSink,
+    ) -> Option<f64> {
+        let raw_bpm = self.register_tap_tempo(now_sec, sink)?;
+        let clamped = raw_bpm.clamp(f64::from(DRUM_BPM_MIN), f64::from(DRUM_BPM_MAX));
+        if !self.drum_host_sync_effective() {
+            self.commit_extended_plain_edit(DRUM_BPM_ID, clamped as f32, sink);
+        }
+        Some(clamped)
+    }
+
+    /// Toggles `1B` Count-In in `DrumRuntimeConfig` and publishes config to `sink`.
+    pub fn toggle_drum_count_in(&mut self, sink: &mut dyn ParamEditSink) {
+        self.drums.config.count_in = !self.drums.config.count_in;
+        sink.set_drum_config(&self.drums.config);
+    }
+
+    /// Toggles Standalone BPM Lock in `DrumRuntimeConfig` and publishes config to `sink`.
+    pub fn toggle_drum_bpm_lock(&mut self, sink: &mut dyn ParamEditSink) {
+        self.drums.config.bpm_locked = !self.drums.config.bpm_locked;
+        sink.set_drum_config(&self.drums.config);
+    }
+
+    /// Toggles `< -60 dBFS` leading-silence trim in `DrumRuntimeConfig` and publishes to `sink`.
+    pub fn toggle_drum_trim_silence(&mut self, sink: &mut dyn ParamEditSink) {
+        self.drums.config.trim_silence = !self.drums.config.trim_silence;
+        sink.set_drum_config(&self.drums.config);
+    }
+
+    /// Sets the MIDI note remapper preset (`GM` / `GGD` / `EZD`) and publishes config to `sink`.
+    pub fn set_drum_midi_map(&mut self, map: MidiMapPreset, sink: &mut dyn ParamEditSink) {
+        self.drums.config.midi_map = map;
+        sink.set_drum_config(&self.drums.config);
+    }
+
+    /// Toggles `Use MIDI BPM` in `DrumRuntimeConfig` and publishes config to `sink`.
+    pub fn toggle_drum_use_midi_bpm(&mut self, sink: &mut dyn ParamEditSink) {
+        self.drums.config.use_midi_bpm = !self.drums.config.use_midi_bpm;
+        sink.set_drum_config(&self.drums.config);
+    }
+
+    /// Selects a factory Rock/Metal preset (`0..=9`).
+    ///
+    /// Auto-loads the preset's recommended BPM when in Standalone or when `HOST SYNC` is not
+    /// effective, **unless `bpm_locked == true`**.
+    pub fn select_drum_preset(&mut self, idx: u8, sink: &mut dyn ParamEditSink) {
+        let clamped_idx = idx.min((FACTORY_PRESET_COUNT - 1) as u8);
+        let pattern = factory_preset(clamped_idx as usize);
+        let preset_bpm = factory_preset_bpm(clamped_idx as usize);
+        self.tap_tempo.reset();
+        self.drums.pattern = pattern;
+        self.drums.last_factory_preset_idx = clamped_idx;
+        self.drums.is_custom = false;
+        self.drums.active_bar = 0;
+        self.drums.config.playback_source = DrumPlaybackSource::Grid;
+        self.commit_extended_plain_edit(DRUM_PATTERN_IDX_ID, clamped_idx as f32, sink);
+        if (self.standalone_audio.is_some() || !self.drum_host_sync_effective())
+            && !self.drums.config.bpm_locked
+        {
+            self.set_drum_bpm(preset_bpm, sink);
+        }
+        sink.set_drum_pattern(&self.drums.pattern);
+        sink.set_drum_config(&self.drums.config);
+    }
+
+    /// Restores the last selected factory preset (`0..=9`), discarding edits in `Custom` (`10`).
+    pub fn reset_drum_to_factory_preset(&mut self, sink: &mut dyn ParamEditSink) {
+        let idx = self.drums.last_factory_preset_idx;
+        self.select_drum_preset(idx, sink);
+    }
+
+    /// Internal helper: switches `DRUM_PATTERN_IDX` to `Custom` (`10`) on the first grid edit
+    /// without mutating factory presets, and publishes the updated pattern to `sink`.
+    fn commit_drum_pattern_edit(&mut self, sink: &mut dyn ParamEditSink) {
+        if !self.drums.is_custom || self.params.drums.pattern_idx != DRUM_CUSTOM_PATTERN_IDX {
+            self.drums.is_custom = true;
+            self.drums.pattern.name = "Custom".to_owned();
+            self.commit_extended_plain_edit(
+                DRUM_PATTERN_IDX_ID,
+                DRUM_CUSTOM_PATTERN_IDX as f32,
+                sink,
+            );
+        }
+        if self.drums.config.playback_source != DrumPlaybackSource::Grid {
+            self.drums.config.playback_source = DrumPlaybackSource::Grid;
+            sink.set_drum_config(&self.drums.config);
+        }
+        sink.set_drum_pattern(&self.drums.pattern);
+    }
+
+    /// Validates that `(pad, bar, step_in_bar)` is within the active pattern's dimensions.
+    fn is_valid_drum_step(&self, pad: DrumPad, bar: usize, step_in_bar: usize) -> bool {
+        pad.index() < NUM_DRUM_PADS
+            && bar < usize::from(self.drums.pattern.bars)
+            && step_in_bar < self.drums.pattern.meter.steps_per_bar()
+    }
+
+    /// Left-click toggle on `(pad, bar, step_in_bar)`: `0 -> 115`, `>0 -> 0`.
+    /// Returns the [`DragPaintMode`] latch for subsequent drag-over cells.
+    pub fn drum_toggle_step(
+        &mut self,
+        pad: DrumPad,
+        bar: usize,
+        step_in_bar: usize,
+        sink: &mut dyn ParamEditSink,
+    ) -> DragPaintMode {
+        if !self.is_valid_drum_step(pad, bar, step_in_bar) {
+            return DragPaintMode::Paint;
+        }
+        let cur = self.drums.pattern.cell(pad, bar, step_in_bar);
+        let (mode, next_cell) = if cur.is_active() {
+            (DragPaintMode::Erase, StepCell::OFF)
+        } else {
+            (DragPaintMode::Paint, StepCell::hit(115))
+        };
+        self.drums.pattern.set_cell(pad, bar, step_in_bar, next_cell);
+        self.drums.drag_paint = Some(mode);
+        self.commit_drum_pattern_edit(sink);
+        mode
+    }
+
+    /// Applies an active [`DragPaintMode`] to `(pad, bar, step_in_bar)` without redundant commits.
+    pub fn drum_paint_step(
+        &mut self,
+        pad: DrumPad,
+        bar: usize,
+        step_in_bar: usize,
+        mode: DragPaintMode,
+        sink: &mut dyn ParamEditSink,
+    ) {
+        if !self.is_valid_drum_step(pad, bar, step_in_bar) {
+            return;
+        }
+        let cur = self.drums.pattern.cell(pad, bar, step_in_bar);
+        let next_cell = match mode {
+            DragPaintMode::Paint => {
+                if cur.is_active() {
+                    return;
+                }
+                StepCell::hit(115)
+            }
+            DragPaintMode::Erase => {
+                if !cur.is_active() {
+                    return;
+                }
+                StepCell::OFF
+            }
+        };
+        self.drums.pattern.set_cell(pad, bar, step_in_bar, next_cell);
+        self.commit_drum_pattern_edit(sink);
+    }
+
+    /// Right-click velocity cycle: `Normal (115) -> Accent (127) -> Ghost (60) -> Normal (115)`.
+    /// Clicking an inactive cell activates it at `115`.
+    pub fn drum_cycle_step_velocity(
+        &mut self,
+        pad: DrumPad,
+        bar: usize,
+        step_in_bar: usize,
+        sink: &mut dyn ParamEditSink,
+    ) -> u8 {
+        if !self.is_valid_drum_step(pad, bar, step_in_bar) {
+            return 0;
+        }
+        let mut cell = self.drums.pattern.cell(pad, bar, step_in_bar);
+        let next_vel = if cell.velocity == 0 {
+            115
+        } else if cell.velocity >= 120 {
+            60
+        } else if cell.velocity < 70 {
+            115
+        } else {
+            127
+        };
+        cell.velocity = next_vel;
+        self.drums.pattern.set_cell(pad, bar, step_in_bar, cell);
+        self.commit_drum_pattern_edit(sink);
+        next_vel
+    }
+
+    /// Sets fine velocity (`1..=127`) on `(pad, bar, step_in_bar)` (e.g. vertical drag).
+    pub fn drum_set_step_velocity(
+        &mut self,
+        pad: DrumPad,
+        bar: usize,
+        step_in_bar: usize,
+        velocity: u8,
+        sink: &mut dyn ParamEditSink,
+    ) {
+        if !self.is_valid_drum_step(pad, bar, step_in_bar) {
+            return;
+        }
+        let mut cell = self.drums.pattern.cell(pad, bar, step_in_bar);
+        let clamped = velocity.clamp(1, 127);
+        if cell.velocity == clamped {
+            return;
+        }
+        cell.velocity = clamped;
+        self.drums.pattern.set_cell(pad, bar, step_in_bar, cell);
+        self.commit_drum_pattern_edit(sink);
+    }
+
+    /// `Alt`-click toggles `2x` ratchet (`1 <-> 2`) on `(pad, bar, step_in_bar)`.
+    /// If the cell was inactive, activates it at `vel = 115, ratchet = 2`.
+    pub fn drum_toggle_step_ratchet(
+        &mut self,
+        pad: DrumPad,
+        bar: usize,
+        step_in_bar: usize,
+        sink: &mut dyn ParamEditSink,
+    ) -> u8 {
+        if !self.is_valid_drum_step(pad, bar, step_in_bar) {
+            return 0;
+        }
+        let mut cell = self.drums.pattern.cell(pad, bar, step_in_bar);
+        if !cell.is_active() {
+            cell.velocity = 115;
+            cell.ratchet = 2;
+        } else {
+            cell.ratchet = if cell.ratchet >= 2 { 1 } else { 2 };
+        }
+        self.drums.pattern.set_cell(pad, bar, step_in_bar, cell);
+        self.commit_drum_pattern_edit(sink);
+        cell.ratchet
+    }
+
+    /// Changes the active Step Sequencer time signature (`4/4`, `3/4`, `6/8`, `5/4`, `7/8`).
+    pub fn drum_set_meter(&mut self, meter: TimeSignature, sink: &mut dyn ParamEditSink) {
+        if self.drums.pattern.meter == meter {
+            return;
+        }
+        self.drums.pattern.meter = meter;
+        self.commit_drum_pattern_edit(sink);
+    }
+
+    /// Changes the Step Sequencer bar count (`1`, `2`, or `4`), clamping `active_bar`.
+    pub fn drum_set_bars(&mut self, bars: u8, sink: &mut dyn ParamEditSink) {
+        let sanitized = aidadx_core::pipeline::drums::sanitize_bars(bars);
+        if self.drums.pattern.bars == sanitized {
+            return;
+        }
+        self.drums.pattern.bars = sanitized;
+        if self.drums.active_bar >= sanitized {
+            self.drums.active_bar = sanitized.saturating_sub(1);
+        }
+        self.commit_drum_pattern_edit(sink);
+    }
+
+    /// Copies the currently displayed bar to the next bar (extending `1 -> 2` or `2 -> 4` if needed)
+    /// and advances `active_bar` to the destination bar.
+    pub fn drum_copy_bar_to_next(&mut self, sink: &mut dyn ParamEditSink) {
+        let src = self.drums.active_bar as usize;
+        let mut dst = src + 1;
+        if dst >= self.drums.pattern.bars as usize {
+            if self.drums.pattern.bars < 4 {
+                let next_bars = if self.drums.pattern.bars < 2 { 2 } else { 4 };
+                self.drums.pattern.bars = next_bars;
+            } else {
+                dst = 0;
+            }
+        }
+        self.drums.pattern.copy_bar(src, dst);
+        self.drums.active_bar = dst as u8;
+        self.commit_drum_pattern_edit(sink);
+    }
+
+    /// Triggers a single pad audition hit and selects the pad as the active sample-drop target.
+    pub fn drum_audition_pad(&mut self, pad: DrumPad, velocity: u8, sink: &mut dyn ParamEditSink) {
+        let idx = pad.index();
+        self.drums.selected_pad = idx;
+        self.drums.pad_flash[idx] = 1.0;
+        sink.audition_drum_pad(idx, velocity.clamp(1, 127));
+    }
+
+    /// Sets per-pad mixer volume (`-60.0..=+6.0 dB`) and publishes config to `sink`.
+    pub fn drum_set_pad_vol(&mut self, pad: DrumPad, vol_db: f32, sink: &mut dyn ParamEditSink) {
+        if !vol_db.is_finite() {
+            return;
+        }
+        self.drums.config.pads[pad.index()].vol_db = vol_db.clamp(-60.0, 6.0);
+        sink.set_drum_config(&self.drums.config);
+    }
+
+    /// Sets per-pad mixer stereo pan (`-1.0..=+1.0`) and publishes config to `sink`.
+    pub fn drum_set_pad_pan(&mut self, pad: DrumPad, pan: f32, sink: &mut dyn ParamEditSink) {
+        if !pan.is_finite() {
+            return;
+        }
+        self.drums.config.pads[pad.index()].pan = pan.clamp(-1.0, 1.0);
+        sink.set_drum_config(&self.drums.config);
+    }
+
+    /// Sets per-pad pitch shift (`-12.0..=+12.0` semitones) and publishes config to `sink`.
+    pub fn drum_set_pad_pitch(
+        &mut self,
+        pad: DrumPad,
+        pitch_st: f32,
+        sink: &mut dyn ParamEditSink,
+    ) {
+        if !pitch_st.is_finite() {
+            return;
+        }
+        self.drums.config.pads[pad.index()].pitch_st = pitch_st.clamp(-12.0, 12.0);
+        sink.set_drum_config(&self.drums.config);
+    }
+
+    /// Toggles per-pad mute (`M`) and publishes config to `sink`.
+    pub fn drum_toggle_pad_mute(&mut self, pad: DrumPad, sink: &mut dyn ParamEditSink) {
+        let cfg = &mut self.drums.config.pads[pad.index()];
+        cfg.mute = !cfg.mute;
+        sink.set_drum_config(&self.drums.config);
+    }
+
+    /// Toggles per-pad solo (`S`) and publishes config to `sink`.
+    pub fn drum_toggle_pad_solo(&mut self, pad: DrumPad, sink: &mut dyn ParamEditSink) {
+        let cfg = &mut self.drums.config.pads[pad.index()];
+        cfg.solo = !cfg.solo;
+        sink.set_drum_config(&self.drums.config);
+    }
+
+    /// Applies a loaded [`CompiledGroove`] to the UI model, switches `AidaDrumBay` to `MIDI` mode,
+    /// activates `DrumPlaybackSource::Midi`, and optionally applies the MIDI file's embedded BPM.
+    pub fn drum_apply_loaded_midi(
+        &mut self,
+        filename: impl Into<String>,
+        groove: CompiledGroove,
+        sink: &mut dyn ParamEditSink,
+    ) {
+        let fname = filename.into();
+        let midi_bpm = groove.initial_bpm;
+        let bars = groove.bars();
+        self.drums.midi_filename = Some(fname.clone());
+        self.drums.midi_groove = Some(groove);
+        self.drums.view = DrumBayView::Midi;
+        self.drums.config.playback_source = DrumPlaybackSource::Midi;
+        if self.drums.config.use_midi_bpm
+            && !self.drums.config.bpm_locked
+            && !self.drum_host_sync_effective()
+        {
+            if let Some(bpm) = midi_bpm {
+                self.set_drum_bpm(bpm as f32, sink);
+            }
+        }
+        self.drums.set_notice(
+            DrumStatusSeverity::Info,
+            format!("Loaded MIDI: {fname} ({bars} bar{})", if bars == 1 { "" } else { "s" }),
+        );
+        sink.set_drum_config(&self.drums.config);
+    }
+
+    /// Quantizes the loaded `.mid` [`CompiledGroove`] into `self.drums.pattern` (`→ To Grid`),
+    /// switches `DRUM_PATTERN_IDX` to `Custom` (`10`), switches the view to `GRID`, and publishes
+    /// both the pattern and updated config to `sink`. Returns `true` if a groove was quantized.
+    pub fn drum_quantize_midi_to_grid(&mut self, sink: &mut dyn ParamEditSink) -> bool {
+        let Some(groove) = self.drums.midi_groove.as_ref() else {
+            return false;
+        };
+        let quantized = quantize_to_grid(groove, groove.time_sig, groove.bars().min(4) as u8);
+        self.drums.pattern = quantized;
+        self.drums.active_bar = 0;
+        self.drums.view = DrumBayView::Grid;
+        self.drums.config.playback_source = DrumPlaybackSource::Grid;
+        self.drums.is_custom = true;
+        self.commit_extended_plain_edit(
+            DRUM_PATTERN_IDX_ID,
+            DRUM_CUSTOM_PATTERN_IDX as f32,
+            sink,
+        );
+        sink.set_drum_pattern(&self.drums.pattern);
+        sink.set_drum_config(&self.drums.config);
+        self.drums.set_notice(
+            DrumStatusSeverity::Info,
+            "Quantized MIDI groove to Step Grid (Custom)",
+        );
+        true
     }
 
     /// Returns `true` when the bat switch for `param` should render in the UP position:
@@ -1485,7 +2373,7 @@ pub const TUNER_IN_TUNE_CENTS: f32 = 2.0;
 pub const TUNER_REF_A4_STEP_HZ: f32 = 0.5;
 
 /// Looks up the static [`ExtendedParamDescriptor`] for a Gate (`24..=34`), Tuner (`35..=39`),
-/// Delay (`40..=55`), or Reverb (`56..=75`) ID.
+/// Delay (`40..=55`), Reverb (`56..=75`), or Drum (`77..=86`) ID (slot `76` is unassigned).
 pub fn extended_param_descriptor(id: u32) -> Option<&'static ExtendedParamDescriptor> {
     if let Some(g) = GateParamId::from_id(id) {
         return Some(g.descriptor());
@@ -1498,6 +2386,9 @@ pub fn extended_param_descriptor(id: u32) -> Option<&'static ExtendedParamDescri
     }
     if let Some(r) = ReverbParamId::from_id(id) {
         return Some(r.descriptor());
+    }
+    if let Some(dr) = DrumParamId::from_id(id) {
+        return Some(dr.descriptor());
     }
     None
 }
@@ -1732,8 +2623,47 @@ pub fn format_delay_param_value(param: DelayParamId, val: f32) -> String {
     }
 }
 
-/// Formats any extended parameter (`24..=34` Gate, `35..=39` Tuner, `40..=55` Delay, `56..=75` Reverb)
-/// in canonical Comp 3 units.
+/// Formats a Drum Machine parameter value (`77..=86`) in canonical Comp 3 units
+/// (`"ON"`/`"OFF"`, `"135.0 BPM"`, `"-6.0 dB"`, `"35%"`, `"0.5x"`/`"1x"`/`"2x"`, preset name or `"Custom"`).
+pub fn format_drum_param_value(param: DrumParamId, val: f32) -> String {
+    let desc = param.descriptor();
+    let v = if val.is_finite() {
+        val.clamp(desc.min, desc.max)
+    } else {
+        desc.default
+    };
+    let v = if v == 0.0 { 0.0 } else { v };
+    match param {
+        DrumParamId::Play | DrumParamId::HostSync => if v > 0.5 { "ON" } else { "OFF" }.to_owned(),
+        DrumParamId::Bpm => format!("{v:.1} BPM"),
+        DrumParamId::Level => {
+            if v <= -59.95 {
+                "-60.0 dB".to_owned()
+            } else if v.abs() < 0.05 {
+                "0.0 dB".to_owned()
+            } else if v > 0.0 {
+                format!("+{v:.1} dB")
+            } else {
+                format!("{v:.1} dB")
+            }
+        }
+        DrumParamId::Smash | DrumParamId::Room | DrumParamId::Swing | DrumParamId::Humanize => {
+            format!("{v:.0}%")
+        }
+        DrumParamId::RateMult => DrumRateMult::from_value(v).label().to_owned(),
+        DrumParamId::PatternIdx => {
+            let idx = (v.round() as i32).clamp(0, DRUM_CUSTOM_PATTERN_IDX as i32) as usize;
+            if idx >= FACTORY_PRESET_COUNT {
+                "Custom".to_owned()
+            } else {
+                factory_preset_name(idx).to_owned()
+            }
+        }
+    }
+}
+
+/// Formats any extended parameter (`24..=34` Gate, `35..=39` Tuner, `40..=55` Delay, `56..=75` Reverb,
+/// `77..=86` Drums) in canonical Comp 3 units.
 pub fn format_extended_param_value(id: u32, val: f32) -> String {
     if GateParamId::from_id(id).is_some() {
         return format_gate_param_value(id, val);
@@ -1743,6 +2673,9 @@ pub fn format_extended_param_value(id: u32, val: f32) -> String {
     }
     if let Some(reverb) = ReverbParamId::from_id(id) {
         return format_reverb_param_value(reverb, val);
+    }
+    if let Some(drum) = DrumParamId::from_id(id) {
+        return format_drum_param_value(drum, val);
     }
     if let Some(tuner) = TunerParamId::from_id(id) {
         let desc = tuner.descriptor();
