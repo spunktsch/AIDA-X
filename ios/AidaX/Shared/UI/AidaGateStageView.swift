@@ -14,7 +14,7 @@ public struct AidaGateStageView: View {
 
     public var body: some View {
         let lookaheadOn = viewModel.gateLookaheadEnabled && !viewModel.isBlockBypassed(.gate)
-        let keyNorm = min(max(Double((viewModel.telemetrySnapshot.gate_key_db + 80.0) / 80.0), 0.0), 1.0)
+        let keyNorm = viewModel.gateKeyLevelNormalized
         let grNorm = viewModel.isBlockBypassed(.gate) ? 0.0 : viewModel.gateGainReductionNormalized
         let knobSize: CGFloat = isCompact ? 50 : 56
 
@@ -43,12 +43,12 @@ public struct AidaGateStageView: View {
 
             let columns = Array(repeating: GridItem(.flexible(), spacing: 6), count: isWide ? 6 : 3)
             LazyVGrid(columns: columns, spacing: 10) {
-                AidaTouchRotaryKnob(viewModel: viewModel, address: AidaExtParamAddr.gateAttack, label: "ATTACK", dialSize: knobSize)
-                AidaTouchRotaryKnob(viewModel: viewModel, address: AidaExtParamAddr.gateHold, label: "HOLD", dialSize: knobSize)
                 AidaTouchRotaryKnob(viewModel: viewModel, address: AidaExtParamAddr.gateRelease, label: "RELEASE", dialSize: knobSize)
-                AidaTouchRotaryKnob(viewModel: viewModel, address: AidaExtParamAddr.gateScHpf, label: "KEY HPF", dialSize: knobSize)
-                AidaTouchRotaryKnob(viewModel: viewModel, address: AidaExtParamAddr.gateHyst, label: "HYST", dialSize: knobSize)
-                AidaTouchRotaryKnob(viewModel: viewModel, address: AidaExtParamAddr.gateRange, label: "RANGE", dialSize: knobSize)
+                AidaTouchRotaryKnob(viewModel: viewModel, address: AidaExtParamAddr.gateHold, label: "HOLD", dialSize: knobSize)
+                AidaTouchRotaryKnob(viewModel: viewModel, address: AidaExtParamAddr.gateRange, label: "FLOOR", dialSize: knobSize)
+                AidaTouchRotaryKnob(viewModel: viewModel, address: AidaExtParamAddr.gateAttack, label: "ATTACK", dialSize: knobSize)
+                AidaTouchRotaryKnob(viewModel: viewModel, address: AidaExtParamAddr.gateHyst, label: "HYSTERESIS", dialSize: knobSize)
+                AidaTouchRotaryKnob(viewModel: viewModel, address: AidaExtParamAddr.gateScHpf, label: "SC HPF", dialSize: knobSize)
             }
             .padding(.top, 8)
             .overlay(alignment: .top) {

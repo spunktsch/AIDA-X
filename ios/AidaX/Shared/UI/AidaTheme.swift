@@ -3,25 +3,29 @@ import CoreText
 import SwiftUI
 import UIKit
 
-/// Normative Comp 3 Design System tokens, canonical vector marks, haptics & asset loader
-/// (`DESIGN.md` — *"The Acid-Lime Boutique Head"*).
+/// Normative Comp 3 Design System tokens, `16:9` proportional `AidaStageLayout`,
+/// canonical vector marks, haptics & asset loader (`DESIGN.md` — *"The Acid-Lime Boutique Head"*).
 ///
 /// Enforces:
 /// - **The No-Purple-Frame Rule** (obsidian `#121210` stage, charcoal `#222220`/`#171716` bars)
-/// - **The 11pt Silkscreen Floor Rule** (no functional label below `11pt`)
-/// - **Touch Ergonomics** (`>= 44x44pt` minimum hit target on all interactive controls).
+/// - **The 11pt Silkscreen Floor Rule** (no functional label below `11pt` on standard viewports)
+/// - **Touch Ergonomics** (`>= 44x44pt` minimum hit target on interactive touch controls).
 public enum AidaTheme {
     // MARK: - Surfaces & Chrome
     public static let stageObsidian = Color(red: 0x12 / 255.0, green: 0x12 / 255.0, blue: 0x10 / 255.0)
+    public static let stageRadialCenter = Color(red: 0x1F / 255.0, green: 0x1F / 255.0, blue: 0x1C / 255.0)
     public static let stageCard = Color(red: 0x18 / 255.0, green: 0x17 / 255.0, blue: 0x14 / 255.0)
     public static let chainStripBg = Color(red: 0x18 / 255.0, green: 0x18 / 255.0, blue: 0x16 / 255.0)
     public static let faceplateBronze = Color(red: 0x22 / 255.0, green: 0x1D / 255.0, blue: 0x14 / 255.0)
+    public static let faceplateBronzeDark = Color(red: 0x1C / 255.0, green: 0x17 / 255.0, blue: 0x0C / 255.0)
+    public static let faceplateBronzeWarm = Color(red: 0x2A / 255.0, green: 0x22 / 255.0, blue: 0x0F / 255.0)
     public static let faceplateBorder = Color(red: 0x3C / 255.0, green: 0x34 / 255.0, blue: 0x22 / 255.0)
     public static let headerCharcoal = Color(red: 0x22 / 255.0, green: 0x22 / 255.0, blue: 0x20 / 255.0)
     public static let footerCharcoal = Color(red: 0x17 / 255.0, green: 0x17 / 255.0, blue: 0x16 / 255.0)
     public static let barBorder = Color(red: 0x33 / 255.0, green: 0x32 / 255.0, blue: 0x2E / 255.0)
     public static let slotRecess = Color(red: 0x18 / 255.0, green: 0x18 / 255.0, blue: 0x16 / 255.0)
     public static let slotBorder = Color(red: 0x3A / 255.0, green: 0x39 / 255.0, blue: 0x34 / 255.0)
+    public static let slotBorderHover = Color(red: 0x57 / 255.0, green: 0x56 / 255.0, blue: 0x4E / 255.0)
     public static let pillSurface = Color(red: 0x1F / 255.0, green: 0x20 / 255.0, blue: 0x1D / 255.0)
     public static let pillBorder = Color(red: 0x3E / 255.0, green: 0x3F / 255.0, blue: 0x39 / 255.0)
     public static let pillActiveOlive = Color(red: 0x2A / 255.0, green: 0x39 / 255.0, blue: 0x11 / 255.0)
@@ -32,14 +36,16 @@ public enum AidaTheme {
     // MARK: - Acid-Lime Brand & Meter Semantics
     public static let acidLime = Color(red: 0xA4 / 255.0, green: 0xF4 / 255.0, blue: 0x4D / 255.0)
     public static let acidLimeFocus = Color(red: 0x9E / 255.0, green: 0xF9 / 255.0, blue: 0x02 / 255.0)
-    public static let acidLimeBright = Color(red: 0xB7 / 255.0, green: 0xFF / 255.0, blue: 0x5E / 255.0)
+    public static let acidLimeBright = Color(red: 0xCD / 255.0, green: 0xFF / 255.0, blue: 0x05 / 255.0)
+    public static let acidLimeDeep = Color(red: 0x8B / 255.0, green: 0xF7 / 255.0, blue: 0x00 / 255.0)
+    public static let signalWireOlive = Color(red: 0x5E / 255.0, green: 0x84 / 255.0, blue: 0x14 / 255.0)
     public static let baffleDarkInk = Color(red: 0x16 / 255.0, green: 0x24 / 255.0, blue: 0x06 / 255.0)
     public static let baffleSubInk = Color(red: 0x24 / 255.0, green: 0x38 / 255.0, blue: 0x07 / 255.0)
     public static let meterGreen = Color(red: 0xA4 / 255.0, green: 0xF4 / 255.0, blue: 0x4D / 255.0)
     public static let meterYellow = Color(red: 0xF4 / 255.0, green: 0xF1 / 255.0, blue: 0x4D / 255.0)
     public static let meterRed = Color(red: 0xF4 / 255.0, green: 0x4D / 255.0, blue: 0x50 / 255.0)
-    public static let meterUnlit = Color(red: 0x26 / 255.0, green: 0x27 / 255.0, blue: 0x22 / 255.0)
-    public static let meterWell = Color(red: 0x12 / 255.0, green: 0x13 / 255.0, blue: 0x10 / 255.0)
+    public static let meterUnlit = Color(red: 0x25 / 255.0, green: 0x26 / 255.0, blue: 0x21 / 255.0)
+    public static let meterWell = Color(red: 0x10 / 255.0, green: 0x10 / 255.0, blue: 0x0E / 255.0)
 
     // MARK: - FX & Status Semantic Accents (`GATE`, `TUNER`, `DELAY`, `REVERB`)
     public static let freezeCyan = Color(red: 0x7C / 255.0, green: 0xE8 / 255.0, blue: 0xFF / 255.0)
@@ -52,12 +58,49 @@ public enum AidaTheme {
     public static let era1980sAccent = Color(red: 0x6E / 255.0, green: 0xC4 / 255.0, blue: 0xD8 / 255.0)
     public static let era1980sFill = Color(red: 0x16 / 255.0, green: 0x27 / 255.0, blue: 0x2E / 255.0)
 
+    public static let tunerInTune = Color(red: 0x53 / 255.0, green: 0xF7 / 255.0, blue: 0x00 / 255.0)
+    public static let tunerAmber = warnAmber
+    public static let tunerCrimson = muteRed
+    public static let tunerHoldDim = Color(red: 0x6E / 255.0, green: 0x6D / 255.0, blue: 0x66 / 255.0)
+    public static let tunerMuteCrimsonBg = muteFill
+
+    public static let gateLedOpen = acidLimeFocus
+    public static let gateLedHold = warnAmber
+    public static let gateLedClosed = Color(red: 0x50 / 255.0, green: 0x56 / 255.0, blue: 0x5E / 255.0)
+    public static let gateLedOff = pillBypassedLed
+    public static let gateGrFillStart = warnAmber
+    public static let gateGrFillDeep = muteRed
+    public static let gateKeyRing = acidLimeDeep
+    public static let gateThreshMarker = acidLimeBright
+    public static let gateLookaheadAccent = freezeCyan
+    public static let gateLookaheadFill = freezeFill
+
+    public static let delayPulseCore = acidLimeBright
+    public static let delayLedOn = acidLimeFocus
+    public static let delayLedOff = pillBypassedLed
+    public static let delaySelfOscWarn = warnAmber
+    public static let delayHostSyncAccent = freezeCyan
+    public static let delayHostSyncFill = freezeFill
+    public static let delayActiveFill = pillActiveOlive
+
+    // MARK: - Drum Sequencer Comp 3 Tokens (`TICKET-031`)
+    public static let drumStepAccent = Color(red: 0x9E / 255.0, green: 0xF9 / 255.0, blue: 0x02 / 255.0)
+    public static let drumStepNormal = Color(red: 0xF5 / 255.0, green: 0xA6 / 255.0, blue: 0x23 / 255.0)
+    public static let drumStepGhost = Color(red: 0x4D / 255.0, green: 0x60 / 255.0, blue: 0x01 / 255.0)
+    public static let drumStepGhostBg = Color(red: 0x2A / 255.0, green: 0x39 / 255.0, blue: 0x11 / 255.0)
+    public static let drumMuteRed = Color(red: 0xE8 / 255.0, green: 0x3B / 255.0, blue: 0x45 / 255.0)
+    public static let drumSoloAmber = Color(red: 0xF5 / 255.0, green: 0xA6 / 255.0, blue: 0x23 / 255.0)
+    public static let drumHostSyncAccent = Color(red: 0x7C / 255.0, green: 0xE8 / 255.0, blue: 0xFF / 255.0)
+    public static let drumHostSyncFill = Color(red: 0x14 / 255.0, green: 0x29 / 255.0, blue: 0x33 / 255.0)
+
     // MARK: - Silkscreen Lettering
     public static let silkscreenIvory = Color(red: 0xDB / 255.0, green: 0xD8 / 255.0, blue: 0xCE / 255.0)
     public static let silkscreenBrass = Color(red: 0xCF / 255.0, green: 0xC7 / 255.0, blue: 0xB2 / 255.0)
     public static let silkscreenMuted = Color(red: 0xA6 / 255.0, green: 0xA5 / 255.0, blue: 0x9C / 255.0)
     public static let silkscreenDim = Color(red: 0x80 / 255.0, green: 0x80 / 255.0, blue: 0x78 / 255.0)
     public static let dialTickMinor = Color(red: 0x8F / 255.0, green: 0x88 / 255.0, blue: 0x75 / 255.0)
+    public static let dialNumeralStroke = Color(red: 0xB5 / 255.0, green: 0xAD / 255.0, blue: 0x98 / 255.0)
+    public static let cabinetBadgeInk = Color(red: 0xA7 / 255.0, green: 0xA2 / 255.0, blue: 0x95 / 255.0)
     public static let knobLocked = Color(red: 0x7E / 255.0, green: 0x7A / 255.0, blue: 0x70 / 255.0)
 
     // MARK: - 7 Comp 3 Hardware Plate Identifiers (`PlateAssetId` indices `0..6`)
@@ -83,8 +126,23 @@ public enum AidaTheme {
         }
     }
 
-    private static var cachedPlates: [HardwarePlate: UIImage] = [:]
-    private static var fontsRegistered = false
+    public enum BundledFont: UInt8, CaseIterable {
+        case lexendDisplay = 0
+        case publicSansUi = 1
+        case barlowCondensedBold = 2
+        case barlowCondensedExtraBold = 3
+        case jetBrainsMonoMedium = 4
+    }
+
+    private static let fontLock = NSLock()
+    nonisolated(unsafe) private static var cachedPlates: [HardwarePlate: UIImage] = [:]
+    nonisolated(unsafe) private static var fontsRegistered = false
+    nonisolated(unsafe) private static var registeredFontPostScriptNames: [UInt8: String] = [:]
+
+    /// Returns the bundled Asset Catalog image name for a Comp 3 hardware plate.
+    public static func bundledAssetName(for plate: HardwarePlate) -> String {
+        plate.assetCatalogName
+    }
 
     /// Loads one of the 7 Comp 3 HiDPI hardware plates from `Assets.xcassets` or directly from the
     /// embedded Rust `aidadx_ios_plate_png` slice (works identically in Standalone & AUv3 hosts).
@@ -98,6 +156,10 @@ public enum AidaTheme {
             cachedPlates[plate] = img
             return img
         }
+        if let mainImg = UIImage(named: plate.assetCatalogName, in: .main, compatibleWith: nil) {
+            cachedPlates[plate] = mainImg
+            return mainImg
+        }
         var ptr: UnsafePointer<UInt8>?
         var len: Int = 0
         if aidadx_ios_plate_png(plate.rawValue, &ptr, &len), let ptr, len > 0 {
@@ -110,39 +172,581 @@ public enum AidaTheme {
         return UIImage()
     }
 
-    /// Registers all 5 embedded TrueType fonts (`Lexend`, `Public Sans`, `Barlow Condensed`,
-    /// `JetBrains Mono`) into process-scoped CoreText so both Standalone and AUv3 `.appex` can use them.
+    /// Registers all 5 embedded TrueType fonts (`Lexend`, `Public Sans`, `Barlow Condensed`
+    /// Bold & ExtraBold, `JetBrains Mono`) into process-scoped CoreText and captures their exact
+    /// PostScript names (`kCTFontNameAttribute` / `CTFontCopyPostScriptName`) so `Font.custom(...)`
+    /// works identically in Standalone, AUv3 `.appex`, and XCTest hosts.
     @MainActor
     public static func registerBundledFontsIfNeeded() {
-        guard !fontsRegistered else { return }
-        fontsRegistered = true
+        fontLock.lock()
+        let already = fontsRegistered
+        fontLock.unlock()
+        guard !already else { return }
+
+        var captured: [UInt8: String] = [:]
 
         for idx in 0..<UInt8(5) {
             var ptr: UnsafePointer<UInt8>?
             var len: Int = 0
             guard aidadx_ios_font_ttf(idx, &ptr, &len), let ptr, len > 0 else { continue }
-            let cfData = CFDataCreate(kCFAllocatorDefault, ptr, len)
-            if let cfData {
-                let maybeDescriptors: CFArray? = CTFontManagerCreateFontDescriptorsFromData(cfData)
-                if let descriptors = maybeDescriptors {
-                    CTFontManagerRegisterFontDescriptors(descriptors, .process, true, nil)
-                }
+            guard let cfData = CFDataCreate(kCFAllocatorDefault, ptr, len),
+                  let descriptors = CTFontManagerCreateFontDescriptorsFromData(cfData) as? [CTFontDescriptor],
+                  let first = descriptors.first
+            else {
+                continue
             }
+
+            if let psName = extractPostScriptName(from: first), !psName.isEmpty {
+                captured[idx] = psName
+            }
+            CTFontManagerRegisterFontDescriptors(descriptors as CFArray, .process, true, nil)
         }
+
+        fontLock.lock()
+        if !fontsRegistered {
+            registeredFontPostScriptNames = captured
+            fontsRegistered = true
+        }
+        fontLock.unlock()
     }
 
-    // MARK: - Typography (`>= 11pt` floor + Dynamic Type friendly semantic scaling)
+    private static func extractPostScriptName(from descriptor: CTFontDescriptor) -> String? {
+        if let attr = CTFontDescriptorCopyAttribute(descriptor, kCTFontNameAttribute) as? String,
+           !attr.isEmpty {
+            return attr
+        }
+        let ctFont = CTFontCreateWithFontDescriptor(descriptor, 0.0, nil)
+        let ps = CTFontCopyPostScriptName(ctFont) as String
+        return ps.isEmpty ? nil : ps
+    }
+
+    /// Returns the captured CoreText PostScript name for a bundled font face, if registered.
+    public static func postScriptName(for font: BundledFont) -> String? {
+        fontLock.lock()
+        defer { fontLock.unlock() }
+        return registeredFontPostScriptNames[font.rawValue]
+    }
+
+    // MARK: - Typography (`>= 11pt` floor + registered TTF PostScript faces with `.system` fallback)
+
     public static func displayFont(_ size: CGFloat) -> Font {
-        Font.system(size: max(size, 11.0), weight: .bold, design: .default)
+        let clamped = max(size, 11.0)
+        if let psName = postScriptName(for: .lexendDisplay) {
+            return Font.custom(psName, size: clamped)
+        }
+        return Font.system(size: clamped, weight: .bold, design: .default)
     }
 
     public static func silkscreenFont(_ size: CGFloat, weight: Font.Weight = .semibold) -> Font {
-        Font.system(size: max(size, 11.0), weight: weight, design: .default)
+        let clamped = max(size, 11.0)
+        if let psName = postScriptName(for: .publicSansUi) {
+            return Font.custom(psName, size: clamped).weight(weight)
+        }
+        return Font.system(size: clamped, weight: weight, design: .default)
+    }
+
+    public static func condensedFont(_ size: CGFloat, extraBold: Bool = false) -> Font {
+        let clamped = max(size, 11.0)
+        let target: BundledFont = extraBold ? .barlowCondensedExtraBold : .barlowCondensedBold
+        if let psName = postScriptName(for: target) {
+            return Font.custom(psName, size: clamped)
+        }
+        return Font.system(size: clamped, weight: extraBold ? .heavy : .bold, design: .default)
     }
 
     public static func monoReadoutFont(_ size: CGFloat, weight: Font.Weight = .medium) -> Font {
-        Font.system(size: max(size, 11.0), weight: weight, design: .monospaced)
+        let clamped = max(size, 11.0)
+        if let psName = postScriptName(for: .jetBrainsMonoMedium) {
+            return Font.custom(psName, size: clamped).monospacedDigit()
+        }
+        return Font.system(size: clamped, weight: weight, design: .monospaced)
             .monospacedDigit()
+    }
+
+    /// Compact-landscape helper allowing proportional scaling below `11pt` only for ultra-dense
+    /// sub-960pt iPhone Landscape controls when explicitly requested, while keeping registered TTF faces.
+    public static func compactSilkscreenFont(_ size: CGFloat, weight: Font.Weight = .semibold) -> Font {
+        let clamped = max(size, 6.5)
+        if let psName = postScriptName(for: .publicSansUi) {
+            return Font.custom(psName, size: clamped).weight(weight)
+        }
+        return Font.system(size: clamped, weight: weight, design: .default)
+    }
+
+    public static func compactMonoFont(_ size: CGFloat, weight: Font.Weight = .medium) -> Font {
+        let clamped = max(size, 6.5)
+        if let psName = postScriptName(for: .jetBrainsMonoMedium) {
+            return Font.custom(psName, size: clamped).monospacedDigit()
+        }
+        return Font.system(size: clamped, weight: weight, design: .monospaced)
+            .monospacedDigit()
+    }
+}
+
+// MARK: - Comp 3 4-Zone Proportional Stage Geometry (`crates/aidadx_ui/src/theme.rs::StageLayout`)
+
+/// Dial scale style matching `aidadx_ui::model::DialScaleStyle`.
+public enum AidaDialScaleStyle: Equatable, Hashable {
+    case zeroToTen
+    case centerZero
+    case ticksOnly
+}
+
+/// Faceplate rotary knob layout specification matching `FACEPLATE_KNOBS`.
+public struct AidaFaceplateKnobSpec: Identifiable, Equatable {
+    public let address: UInt32
+    public let label: String
+    public let xFrac: CGFloat
+    public let scale: AidaDialScaleStyle
+    public let minModelInputDim: Int?
+
+    public var id: UInt32 { address }
+}
+
+/// Faceplate chrome bat switch specification matching `FACEPLATE_SWITCHES`.
+public struct AidaFaceplateSwitchSpec: Identifiable, Equatable {
+    public let address: UInt32
+    public let topPoleLabel: String
+    public let bottomPoleLabel: String
+    public let xFrac: CGFloat
+    /// Matches `AidaChromeBatSwitch` polarity (`true` when `plain > 0.5` points UP).
+    public let invertUpPole: Bool
+
+    public var id: UInt32 { address }
+}
+
+/// Faceplate section header specification matching `FACEPLATE_HEADERS`.
+public struct AidaFaceplateHeaderSpec: Identifiable, Equatable {
+    public let title: String
+    public let xFrac: CGFloat
+    public var id: String { title }
+}
+
+/// Zone 4 `FINE-TUNE` trim slider specification matching `FINETUNE_TRIMS`.
+public struct AidaFineTuneTrimSpec: Identifiable, Equatable {
+    public let address: UInt32
+    public let label: String
+    public var id: UInt32 { address }
+}
+
+/// Zone 1 `topBar` computed non-overlapping geometry matching `compute_top_bar_drum_geometry`.
+public struct AidaTopBarGeometry: Equatable {
+    public let compactHeader: Bool
+    public let ultraCompact: Bool
+    public let showSubtitle: Bool
+    public let showDrumsBpm: Bool
+    public let showRigsButton: Bool
+    public let showFullHostStatus: Bool
+    public let modelSlot: CGRect
+    public let cabSlot: CGRect
+    public let tunerRect: CGRect
+    public let drumsRect: CGRect
+    public let drumsPlayRect: CGRect
+    public let drumsBayRect: CGRect
+    public let rigsRect: CGRect?
+    public let hostRight: CGFloat
+    public let cpuLabelLeft: CGFloat
+    public let cpuBarRect: CGRect
+    public let resetRect: CGRect
+}
+
+/// Zone 2 `signalChainStrip` computed geometry matching `compute_signal_chain_geometry`.
+public struct AidaSignalChainGeometry: Equatable {
+    public let compactMode: Bool
+    public let standaloneArmRect: CGRect?
+    public let inMeterRect: CGRect
+    public let outMeterRect: CGRect
+    public let pillRects: [CGRect]
+    public let chevronXs: [CGFloat]
+    public let wireLeft: CGFloat
+    public let wireRight: CGFloat
+    public let wireY: CGFloat
+}
+
+/// Computed `16:9` 4-zone Comp 3 stage geometry fitted inside an arbitrary iOS viewport,
+/// matching `crates/aidadx_ui/src/theme.rs::StageLayout` with responsive scaling down to
+/// `560 pt` compact landscape (`~656x369 pt` iPhone Landscape).
+public struct AidaStageLayout: Equatable {
+    public static let defaultStageWidth: CGFloat = 1280.0
+    public static let defaultStageHeight: CGFloat = 720.0
+    public static let compactDesktopWidth: CGFloat = 1120.0
+    public static let standardMinWidth: CGFloat = 960.0
+    public static let compactLandscapeFloorWidth: CGFloat = 560.0
+    public static let stageAspectRatio: CGFloat = 16.0 / 9.0
+    public static let minUiFontPt: CGFloat = 11.0
+
+    // UV splits matching `crates/aidadx_ui/src/theme.rs`
+    public static let chassisBaffleTopUV: CGFloat = 0.12718
+    public static let chassisFaceplateTopUV: CGFloat = 0.62892
+    public static let baffleTopBevelStartUV: CGFloat = 0.048
+    public static let baffleTopBevelEndUV: CGFloat = 0.108
+    public static let baffleInnerTopUV: CGFloat = 0.180
+    public static let baffleInnerBotUV: CGFloat = 0.820
+    public static let baffleBotBevelStartUV: CGFloat = 0.950
+
+    public static let sectionHeaders: [AidaFaceplateHeaderSpec] = [
+        AidaFaceplateHeaderSpec(title: "POWER & INPUT", xFrac: 0.1466),
+        AidaFaceplateHeaderSpec(title: "NEURAL", xFrac: 0.3422),
+        AidaFaceplateHeaderSpec(title: "TONE STACK", xFrac: 0.5526),
+        AidaFaceplateHeaderSpec(title: "POWER AMP", xFrac: 0.7393),
+        AidaFaceplateHeaderSpec(title: "MASTER", xFrac: 0.8818),
+    ]
+
+    public static let faceplateKnobs: [AidaFaceplateKnobSpec] = [
+        AidaFaceplateKnobSpec(address: 1, label: "INPUT", xFrac: 0.2016, scale: .centerZero, minModelInputDim: nil),
+        AidaFaceplateKnobSpec(address: 18, label: "PARAM 1", xFrac: 0.3050, scale: .ticksOnly, minModelInputDim: 2),
+        AidaFaceplateKnobSpec(address: 19, label: "PARAM 2", xFrac: 0.3850, scale: .ticksOnly, minModelInputDim: 3),
+        AidaFaceplateKnobSpec(address: 5, label: "BASS", xFrac: 0.5020, scale: .centerZero, minModelInputDim: nil),
+        AidaFaceplateKnobSpec(address: 7, label: "MID", xFrac: 0.5529, scale: .centerZero, minModelInputDim: nil),
+        AidaFaceplateKnobSpec(address: 11, label: "TREBLE", xFrac: 0.6349, scale: .centerZero, minModelInputDim: nil),
+        AidaFaceplateKnobSpec(address: 13, label: "DEPTH", xFrac: 0.7047, scale: .ticksOnly, minModelInputDim: nil),
+        AidaFaceplateKnobSpec(address: 14, label: "PRESENCE", xFrac: 0.7734, scale: .ticksOnly, minModelInputDim: nil),
+        AidaFaceplateKnobSpec(address: 15, label: "OUTPUT", xFrac: 0.8818, scale: .centerZero, minModelInputDim: nil),
+    ]
+
+    public static let faceplateSwitches: [AidaFaceplateSwitchSpec] = [
+        AidaFaceplateSwitchSpec(address: 17, topPoleLabel: "ON", bottomPoleLabel: "BYP", xFrac: 0.1391, invertUpPole: false),
+        AidaFaceplateSwitchSpec(address: 4, topPoleLabel: "PRE", bottomPoleLabel: "POST", xFrac: 0.4602, invertUpPole: true),
+        AidaFaceplateSwitchSpec(address: 10, topPoleLabel: "PEAK", bottomPoleLabel: "BP", xFrac: 0.5939, invertUpPole: false),
+    ]
+
+    public static let fineTuneTrims: [AidaFineTuneTrimSpec] = [
+        AidaFineTuneTrimSpec(address: 6, label: "BFREQ"),
+        AidaFineTuneTrimSpec(address: 8, label: "MFREQ"),
+        AidaFineTuneTrimSpec(address: 9, label: "MID Q"),
+        AidaFineTuneTrimSpec(address: 12, label: "TFREQ"),
+        AidaFineTuneTrimSpec(address: 0, label: "ANTI-ALIAS"),
+    ]
+
+    public let viewport: CGRect
+    public let stage: CGRect
+    public let scale: CGFloat
+    public let isCompactLandscape: Bool
+    public let topBar: CGRect
+    public let signalChainStrip: CGRect
+    public let ampHeadUnit: CGRect
+    public let baffleStage: CGRect
+    public let faceplateBand: CGRect
+    public let pilotJewel: CGRect
+    public let bottomBar: CGRect
+
+    /// Computes a `16:9` fitted stage inside `viewportSize`, supporting compact landscape viewports
+    /// down to `560 pt` width (`~656x369 pt` iPhone Landscape) cleanly without clipping Zone 1 or Zone 4.
+    public static func compute(viewportSize: CGSize) -> AidaStageLayout {
+        let vw = max(viewportSize.width, compactLandscapeFloorWidth)
+        let vh = max(viewportSize.height, compactLandscapeFloorWidth / stageAspectRatio)
+        let viewport = CGRect(x: 0, y: 0, width: vw, height: vh)
+        let stage = fit16_9(in: viewport)
+        let scale = stage.width / defaultStageWidth
+        let isCompactLandscape = stage.width < standardMinWidth
+
+        // Zone 1: Top bar (6.667% of stage.h, min 30pt on compact iPhone landscape)
+        let rawTopH = stage.height * 0.06667
+        let topH = isCompactLandscape ? max(rawTopH, 30.0) : rawTopH
+        let topBar = CGRect(x: stage.minX, y: stage.minY, width: stage.width, height: topH)
+
+        // Zone 4: Bottom FINE-TUNE bar (11.389% of stage.h, min 42pt on compact landscape)
+        let rawBotH = stage.height * 0.11389
+        let botH = isCompactLandscape ? max(rawBotH, 42.0) : rawBotH
+        let bottomBar = CGRect(
+            x: stage.minX,
+            y: stage.maxY - botH,
+            width: stage.width,
+            height: botH
+        )
+
+        // Zone 2: Signal chain strip
+        let topDelta = topH - rawTopH
+        let botDelta = botH - rawBotH
+        let rawStripTop = stage.minY + stage.height * 0.08056 + topDelta * 0.55
+        let stripH = max(stage.height * 0.06944, isCompactLandscape ? 26.0 : 32.0)
+        let signalChainStrip = CGRect(
+            x: stage.minX + stage.width * 0.175,
+            y: rawStripTop,
+            width: stage.width * 0.650,
+            height: stripH
+        )
+
+        // Zone 3: Amp-Head Cabinet
+        let rawAmpTop = stage.minY + stage.height * 0.16389 + topDelta * 0.70
+        let rawAmpBottom = bottomBar.minY - max(stage.height * 0.0222, 4.0) - botDelta * 0.10
+        let ampH = max(rawAmpBottom - rawAmpTop, stage.height * 0.58)
+        let ampHeadUnit = CGRect(
+            x: stage.minX + stage.width * 0.02381,
+            y: rawAmpTop,
+            width: stage.width * 0.95238,
+            height: ampH
+        )
+
+        let baffleStage = subRect(of: ampHeadUnit, left: 0.03203, top: 0.13690, width: 0.93594, height: 0.39683)
+        let faceplateBand = subRect(of: ampHeadUnit, left: 0.0, top: 0.53373, width: 1.0, height: 0.46627)
+
+        let origSpan: CGFloat = 1.0 - chassisFaceplateTopUV
+        let jewelY = faceplateBand.minY + ((0.7108 - chassisFaceplateTopUV) / origSpan) * faceplateBand.height
+        let jewelH = (0.09756 / origSpan) * faceplateBand.height
+        let pilotJewel = CGRect(
+            x: ampHeadUnit.minX + ampHeadUnit.width * 0.06719,
+            y: jewelY,
+            width: ampHeadUnit.width * 0.04375,
+            height: jewelH
+        )
+
+        return AidaStageLayout(
+            viewport: viewport,
+            stage: stage,
+            scale: scale,
+            isCompactLandscape: isCompactLandscape,
+            topBar: topBar,
+            signalChainStrip: signalChainStrip,
+            ampHeadUnit: ampHeadUnit,
+            baffleStage: baffleStage,
+            faceplateBand: faceplateBand,
+            pilotJewel: pilotJewel,
+            bottomBar: bottomBar
+        )
+    }
+
+    public static func fit16_9(in bounds: CGRect) -> CGRect {
+        let vw = max(bounds.width, 1.0)
+        let vh = max(bounds.height, 1.0)
+        let (stageW, stageH): (CGFloat, CGFloat) = if vw / vh > stageAspectRatio {
+            (vh * stageAspectRatio, vh)
+        } else {
+            (vw, vw / stageAspectRatio)
+        }
+        return CGRect(
+            x: bounds.minX + (vw - stageW) * 0.5,
+            y: bounds.minY + (vh - stageH) * 0.5,
+            width: stageW,
+            height: stageH
+        )
+    }
+
+    public static func subRect(
+        of parent: CGRect,
+        left: CGFloat,
+        top: CGFloat,
+        width: CGFloat,
+        height: CGFloat
+    ) -> CGRect {
+        CGRect(
+            x: parent.minX + parent.width * left,
+            y: parent.minY + parent.height * top,
+            width: parent.width * width,
+            height: parent.height * height
+        )
+    }
+
+    public func faceplateY(_ origChassisYFrac: CGFloat) -> CGFloat {
+        let origSpan = 1.0 - Self.chassisFaceplateTopUV
+        return faceplateBand.minY + ((origChassisYFrac - Self.chassisFaceplateTopUV) / origSpan) * faceplateBand.height
+    }
+
+    public func faceplateH(_ origChassisHFrac: CGFloat) -> CGFloat {
+        let origSpan = 1.0 - Self.chassisFaceplateTopUV
+        return (origChassisHFrac / origSpan) * faceplateBand.height
+    }
+
+    public func uiFontPx(_ cqwFraction: CGFloat) -> CGFloat {
+        if isCompactLandscape {
+            return max(stage.width * cqwFraction, 9.5)
+        }
+        return max(stage.width * cqwFraction, Self.minUiFontPt)
+    }
+
+    public func displayFontPx(_ cqwFraction: CGFloat) -> CGFloat {
+        if isCompactLandscape {
+            return max(stage.width * cqwFraction, 10.0)
+        }
+        return max(stage.width * cqwFraction, Self.minUiFontPt)
+    }
+
+    /// Computes non-overlapping Zone 1 `topBar` geometry across standard desktop (`>= 960 pt`)
+    /// and compact iPhone Landscape (`560 <= stage.w < 960 pt`).
+    public func computeTopBarGeometry(includeRigsButton: Bool = true) -> AidaTopBarGeometry {
+        let w = topBar.width
+        let h = topBar.height
+        let cy = topBar.midY
+        let compactHeader = w < 1080.0
+        let ultraCompact = w < 760.0
+        let showSubtitle = w >= 760.0
+        let showDrumsBpm = w >= 820.0
+        let showRigsBtn = includeRigsButton && w >= 820.0
+
+        let padX: CGFloat = ultraCompact ? 6.0 : (compactHeader ? 8.0 : w * 0.011)
+        let slotH = min(max(h * 0.72, 22.0), h - 4.0)
+        let slotY = cy - slotH * 0.5
+        let btnH = min(max(slotH * 0.90, 22.0), h - 4.0)
+        let btnY = cy - btnH * 0.5
+
+        let rightEdge = topBar.maxX - padX
+        let gearW: CGFloat = ultraCompact ? 22.0 : max(w * 0.020, 24.0)
+        let gearH = min(slotH * 0.88, btnH)
+        let resetRect = CGRect(x: rightEdge - gearW, y: cy - gearH * 0.5, width: gearW, height: gearH)
+
+        let cpuBarW: CGFloat = ultraCompact ? 16.0 : (compactHeader ? 22.0 : max(w * 0.024, 26.0))
+        let cpuBarH: CGFloat = max(h * 0.16, 6.0)
+        let cpuGap: CGFloat = ultraCompact ? 4.0 : (compactHeader ? 5.0 : w * 0.008)
+        let cpuBarRect = CGRect(
+            x: resetRect.minX - cpuGap - cpuBarW,
+            y: cy - cpuBarH * 0.5,
+            width: cpuBarW,
+            height: cpuBarH
+        )
+
+        let cpuLabelW: CGFloat = ultraCompact ? 20.0 : 24.0
+        let cpuLabelGap: CGFloat = ultraCompact ? 3.0 : (compactHeader ? 4.0 : 6.0)
+        let cpuLabelLeft = cpuBarRect.minX - cpuLabelGap - cpuLabelW
+
+        let hostGap: CGFloat = ultraCompact ? 4.0 : (compactHeader ? 6.0 : w * 0.010)
+        let hostRight = cpuLabelLeft - hostGap
+        let hostReserve: CGFloat = ultraCompact ? 44.0 : (compactHeader ? 54.0 : 88.0)
+
+        let rigsW: CGFloat = showRigsBtn ? (w < 1080.0 ? 44.0 : 52.0) : 0.0
+        let rigsGap: CGFloat = showRigsBtn ? 4.0 : 0.0
+        let rigsRect: CGRect? = showRigsBtn
+            ? CGRect(x: hostRight - hostReserve - rigsW, y: btnY, width: rigsW, height: btnH)
+            : nil
+
+        let brandEndX = topBar.minX + (ultraCompact ? w * 0.115 : (showSubtitle ? w * 0.188 : w * 0.145))
+        let modelLabelW: CGFloat = ultraCompact ? 24.0 : 30.0
+        let cabLabelW: CGFloat = ultraCompact ? 24.0 : 30.0
+        let innerGap: CGFloat = ultraCompact ? 4.0 : 6.0
+
+        let tunerW: CGFloat = ultraCompact ? 48.0 : (compactHeader ? 60.0 : Self.clampCG(w * 0.064, min: 70.0, max: 84.0))
+        let drumsPlayW: CGFloat = ultraCompact ? 22.0 : (w < 1200.0 ? 26.0 : 28.0)
+        let drumsW: CGFloat = if !showDrumsBpm {
+            ultraCompact ? 68.0 : 84.0
+        } else if w < 1200.0 {
+            114.0
+        } else {
+            Self.clampCG(w * 0.106, min: 132.0, max: 148.0)
+        }
+
+        let controlsLeftLimit = (rigsRect?.minX ?? (hostRight - hostReserve)) - rigsGap
+        let fixedButtonsW = tunerW + innerGap + drumsW
+        let slotsAvail = max(controlsLeftLimit - brandEndX - modelLabelW - cabLabelW - innerGap * 3.0 - fixedButtonsW, 120.0)
+        let slotW = min(slotsAvail * 0.5, w * 0.212)
+
+        let modelSlot = CGRect(x: brandEndX + modelLabelW, y: slotY, width: slotW, height: slotH)
+        let cabSlot = CGRect(x: modelSlot.maxX + innerGap + cabLabelW, y: slotY, width: slotW, height: slotH)
+        let tunerRect = CGRect(x: cabSlot.maxX + innerGap, y: btnY, width: tunerW, height: btnH)
+        let drumsRect = CGRect(x: tunerRect.maxX + innerGap, y: btnY, width: drumsW, height: btnH)
+        let drumsPlayRect = CGRect(x: drumsRect.minX, y: drumsRect.minY, width: drumsPlayW, height: btnH)
+        let drumsBayRect = CGRect(
+            x: drumsRect.minX + drumsPlayW,
+            y: drumsRect.minY,
+            width: max(drumsW - drumsPlayW, 34.0),
+            height: btnH
+        )
+
+        let showFullHostStatus = !compactHeader && (hostRight - (rigsRect?.maxX ?? drumsRect.maxX) >= 92.0)
+
+        return AidaTopBarGeometry(
+            compactHeader: compactHeader,
+            ultraCompact: ultraCompact,
+            showSubtitle: showSubtitle,
+            showDrumsBpm: showDrumsBpm,
+            showRigsButton: showRigsBtn,
+            showFullHostStatus: showFullHostStatus,
+            modelSlot: modelSlot,
+            cabSlot: cabSlot,
+            tunerRect: tunerRect,
+            drumsRect: drumsRect,
+            drumsPlayRect: drumsPlayRect,
+            drumsBayRect: drumsBayRect,
+            rigsRect: rigsRect,
+            hostRight: hostRight,
+            cpuLabelLeft: cpuLabelLeft,
+            cpuBarRect: cpuBarRect,
+            resetRect: resetRect
+        )
+    }
+
+    /// Computes responsive non-overlapping Zone 2 `signalChainStrip` geometry matching
+    /// `compute_signal_chain_geometry` across `560..1280+ pt` widths.
+    public func computeSignalChainGeometry(hasStandaloneArm: Bool) -> AidaSignalChainGeometry {
+        let wireY = signalChainStrip.midY
+        let pillH = min(max(signalChainStrip.height * 0.82, 22.0), signalChainStrip.height)
+        let pillY = wireY - pillH * 0.5
+        let compactMode = stage.width < 960.0
+        let compactStandalone = hasStandaloneArm && stage.width < 1060.0
+        let outerPad: CGFloat = compactMode ? 6.0 : (compactStandalone ? 8.0 : max(stage.width * 0.0125, 8.0))
+        let meterW: CGFloat = compactMode
+            ? Self.clampCG(stage.width * 0.115, min: 72.0, max: 108.0)
+            : (compactStandalone ? 116.0 : max(stage.width * 0.128, 116.0))
+        var pillW: CGFloat = compactMode
+            ? Self.clampCG(stage.width * 0.088, min: 52.0, max: 94.0)
+            : max(stage.width * 0.092, 100.0)
+        var gap: CGFloat = compactMode ? 4.0 : max(stage.width * 0.0125, 10.0)
+
+        let standaloneArmRect: CGRect?
+        let railLeftBound: CGFloat
+        if hasStandaloneArm {
+            let armW: CGFloat = compactMode
+                ? Self.clampCG(stage.width * 0.115, min: 68.0, max: 104.0)
+                : (compactStandalone ? 124.0 : max(stage.width * 0.138, 124.0))
+            let armGap: CGFloat = compactMode ? 4.0 : (compactStandalone ? 6.0 : max(stage.width * 0.010, 8.0))
+            let armX = stage.minX + outerPad
+            standaloneArmRect = CGRect(x: armX, y: pillY, width: armW, height: pillH)
+            railLeftBound = armX + armW + armGap
+        } else {
+            standaloneArmRect = nil
+            railLeftBound = stage.minX + outerPad
+        }
+
+        let railRightBound = stage.maxX - outerPad
+        let avail = max(railRightBound - railLeftBound, 0.0)
+        var total = meterW * 2.0 + pillW * 6.0 + gap * 7.0
+        if total > avail {
+            let minGap: CGFloat = compactMode ? 3.0 : 6.0
+            let maxGapForDesiredPills = (avail - meterW * 2.0 - pillW * 6.0) / 7.0
+            if maxGapForDesiredPills >= minGap {
+                gap = maxGapForDesiredPills
+            } else {
+                gap = minGap
+                pillW = max((avail - meterW * 2.0 - gap * 7.0) / 6.0, 44.0)
+            }
+            total = meterW * 2.0 + pillW * 6.0 + gap * 7.0
+        }
+
+        let startX = railLeftBound + max((avail - total) * 0.5, 0.0)
+        let inMeterRect = CGRect(x: startX, y: pillY, width: meterW, height: pillH)
+        var pills: [CGRect] = []
+        pills.reserveCapacity(6)
+        var x = inMeterRect.maxX + gap
+        for _ in 0..<6 {
+            let rect = CGRect(x: x, y: pillY, width: pillW, height: pillH)
+            pills.append(rect)
+            x += pillW + gap
+        }
+        let outMeterRect = CGRect(x: pills[5].maxX + gap, y: pillY, width: meterW, height: pillH)
+
+        let chevronXs: [CGFloat] = [
+            inMeterRect.maxX + gap * 0.5,
+            pills[0].maxX + gap * 0.5,
+            pills[1].maxX + gap * 0.5,
+            pills[2].maxX + gap * 0.5,
+            pills[3].maxX + gap * 0.5,
+            pills[4].maxX + gap * 0.5,
+            pills[5].maxX + gap * 0.5,
+        ]
+
+        return AidaSignalChainGeometry(
+            compactMode: compactMode,
+            standaloneArmRect: standaloneArmRect,
+            inMeterRect: inMeterRect,
+            outMeterRect: outMeterRect,
+            pillRects: pills,
+            chevronXs: chevronXs,
+            wireLeft: inMeterRect.minX + meterW * 0.5,
+            wireRight: outMeterRect.minX + meterW * 0.5,
+            wireY: wireY
+        )
+    }
+
+    private static func clampCG(_ v: CGFloat, min minV: CGFloat, max maxV: CGFloat) -> CGFloat {
+        Swift.min(Swift.max(v, minV), maxV)
     }
 }
 

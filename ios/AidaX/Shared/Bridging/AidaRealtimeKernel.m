@@ -5,6 +5,7 @@
  */
 
 #import "AidaRealtimeKernel.h"
+#include <math.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -14,12 +15,18 @@ bool AidaRenderScratchInit(AidaRenderScratch *scratch, uint32_t max_frames, uint
     }
     AidaRenderScratchFree(scratch);
     uint32_t cap = max_frames < 64 ? 64 : (max_frames > 8192 ? 8192 : max_frames);
-    scratch->input_left = (float *)calloc(cap, sizeof(float));
-    scratch->input_right = (float *)calloc(cap, sizeof(float));
+    for (uint32_t ch = 0; ch < kAidaMaxInputChannels; ++ch) {
+        scratch->input_channels_buf[ch] = (float *)calloc(cap, sizeof(float));
+        if (!scratch->input_channels_buf[ch]) {
+            AidaRenderScratchFree(scratch);
+            return false;
+        }
+    }
+    scratch->input_left = scratch->input_channels_buf[0];
+    scratch->input_right = scratch->input_channels_buf[1];
     scratch->fallback_out_left = (float *)calloc(cap, sizeof(float));
     scratch->fallback_out_right = (float *)calloc(cap, sizeof(float));
-    if (!scratch->input_left || !scratch->input_right ||
-        !scratch->fallback_out_left || !scratch->fallback_out_right) {
+    if (!scratch->fallback_out_left || !scratch->fallback_out_right) {
         AidaRenderScratchFree(scratch);
         return false;
     }
@@ -39,8 +46,10 @@ void AidaRenderScratchFree(AidaRenderScratch *scratch) {
     if (scratch == NULL) {
         return;
     }
-    free(scratch->input_left);
-    free(scratch->input_right);
+    for (uint32_t ch = 0; ch < kAidaMaxInputChannels; ++ch) {
+        free(scratch->input_channels_buf[ch]);
+        scratch->input_channels_buf[ch] = NULL;
+    }
     free(scratch->fallback_out_left);
     free(scratch->fallback_out_right);
     scratch->input_left = NULL;
@@ -100,16 +109,21 @@ AUInternalRenderBlock AidaCreateInternalRenderBlock(
             double tempo = 0.0;
             bool hasTempo = false;
             bool isPlaying = false;
+            double currentBeat = 0.0;
+            bool hasBeat = false;
 
             if (cachedMusical != nil) {
                 double tsNum = 0.0;
                 NSInteger tsDen = 0;
-                double currentBeat = 0.0;
                 NSInteger sampleOffset = 0;
                 double cycleStart = 0.0;
-                if (cachedMusical(&tempo, &tsNum, &tsDen, &currentBeat, &sampleOffset, &cycleStart) &&
-                    tempo >= 20.0 && tempo <= 300.0) {
-                    hasTempo = true;
+                if (cachedMusical(&tempo, &tsNum, &tsDen, &currentBeat, &sampleOffset, &cycleStart)) {
+                    if (tempo >= 20.0 && tempo <= 300.0) {
+                        hasTempo = true;
+                    }
+                    if (isfinite(currentBeat)) {
+                        hasBeat = true;
+                    }
                 }
             }
             if (cachedTransport != nil) {
@@ -121,7 +135,7 @@ AUInternalRenderBlock AidaCreateInternalRenderBlock(
                     isPlaying = (flags & AUHostTransportStateMoving) != 0;
                 }
             }
-            aidadx_ios_graph_set_transport(graph, tempo, hasTempo, isPlaying);
+            aidadx_ios_graph_set_transport_ex(graph, tempo, hasTempo, isPlaying, currentBeat, hasBeat);
         }
 
         scratch->render_calls += 1;
@@ -141,17 +155,19 @@ AUInternalRenderBlock AidaCreateInternalRenderBlock(
         if (pullInputBlock != nil && scratch->input_channels >= 1) {
             struct {
                 UInt32 mNumberBuffers;
-                AudioBuffer mBuffers[2];
+                AudioBuffer mBuffers[kAidaMaxInputChannels];
             } pullList;
-            UInt32 numBufs = (scratch->input_channels >= 2) ? 2 : 1;
+            UInt32 clampedChannels = (scratch->input_channels > kAidaMaxInputChannels)
+                ? kAidaMaxInputChannels
+                : scratch->input_channels;
+            UInt32 numBufs = (clampedChannels > 2)
+                ? clampedChannels
+                : ((scratch->input_channels >= 2) ? 2 : 1);
             pullList.mNumberBuffers = numBufs;
-            pullList.mBuffers[0].mNumberChannels = 1;
-            pullList.mBuffers[0].mDataByteSize = byteSize;
-            pullList.mBuffers[0].mData = scratch->input_left;
-            if (numBufs == 2) {
-                pullList.mBuffers[1].mNumberChannels = 1;
-                pullList.mBuffers[1].mDataByteSize = byteSize;
-                pullList.mBuffers[1].mData = scratch->input_right;
+            for (UInt32 i = 0; i < numBufs; ++i) {
+                pullList.mBuffers[i].mNumberChannels = 1;
+                pullList.mBuffers[i].mDataByteSize = byteSize;
+                pullList.mBuffers[i].mData = scratch->input_channels_buf[i];
             }
 
             AudioUnitRenderActionFlags pullFlags = 0;
@@ -161,11 +177,27 @@ AUInternalRenderBlock AidaCreateInternalRenderBlock(
                 frameCount,
                 0,
                 (AudioBufferList *)&pullList);
-            if (status != noErr && numBufs == 2) {
+            if (status != noErr && numBufs > 2) {
+                numBufs = 2;
+                pullList.mNumberBuffers = 2;
+                for (UInt32 i = 0; i < 2; ++i) {
+                    pullList.mBuffers[i].mNumberChannels = 1;
+                    pullList.mBuffers[i].mDataByteSize = byteSize;
+                    pullList.mBuffers[i].mData = scratch->input_channels_buf[i];
+                }
+                pullFlags = 0;
+                status = pullInputBlock(
+                    &pullFlags,
+                    timestamp,
+                    frameCount,
+                    0,
+                    (AudioBufferList *)&pullList);
+            }
+            if (status != noErr && numBufs > 1) {
                 pullList.mNumberBuffers = 1;
                 pullList.mBuffers[0].mNumberChannels = 1;
                 pullList.mBuffers[0].mDataByteSize = byteSize;
-                pullList.mBuffers[0].mData = scratch->input_left;
+                pullList.mBuffers[0].mData = scratch->input_channels_buf[0];
                 pullFlags = 0;
                 status = pullInputBlock(
                     &pullFlags,
@@ -181,15 +213,22 @@ AUInternalRenderBlock AidaCreateInternalRenderBlock(
                     ? (const float *)pullList.mBuffers[1].mData
                     : NULL;
                 uint32_t mode = scratch->input_channel_mode;
-                if (mode == 2 && ch1 != NULL) {
-                    inLeft = ch1;
-                } else if (mode == 0 && ch1 != NULL) {
-                    for (AUAudioFrameCount i = 0; i < frameCount; ++i) {
-                        scratch->input_left[i] = ch0[i] + ch1[i];
+                if (mode == 0) {
+                    if (ch1 != NULL) {
+                        for (AUAudioFrameCount i = 0; i < frameCount; ++i) {
+                            scratch->input_left[i] = ch0[i] + ch1[i];
+                        }
+                        inLeft = scratch->input_left;
+                    } else {
+                        inLeft = ch0;
                     }
-                    inLeft = scratch->input_left;
                 } else {
-                    inLeft = ch0;
+                    uint32_t chIdx = mode - 1;
+                    if (chIdx < pullList.mNumberBuffers && pullList.mBuffers[chIdx].mData != NULL) {
+                        inLeft = (const float *)pullList.mBuffers[chIdx].mData;
+                    } else {
+                        inLeft = ch0;
+                    }
                 }
                 if (inLeft != NULL) {
                     float peak = 0.0f;

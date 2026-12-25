@@ -68,12 +68,12 @@ public struct AidaCabStageView: View {
                 VStack(spacing: 2) {
                     Text(activeItem.displayName)
                         .font(AidaTheme.monoReadoutFont(12, weight: .semibold))
-                        .foregroundStyle(AidaTheme.silkscreenIvory)
+                        .foregroundStyle(viewModel.cabinetErrorBanner != nil ? AidaTheme.meterRed : AidaTheme.silkscreenIvory)
                         .lineLimit(1)
                         .truncationMode(.middle)
-                    Text("48 kHz · Two-Stage FFT · 15 ms Crossfade")
+                    Text(viewModel.cabinetErrorBanner ?? "\(viewModel.hostAudioStatusText) · Two-Stage FFT · 15 ms Crossfade")
                         .font(AidaTheme.monoReadoutFont(11))
-                        .foregroundStyle(AidaTheme.silkscreenMuted)
+                        .foregroundStyle(viewModel.cabinetErrorBanner != nil ? AidaTheme.meterRed : AidaTheme.silkscreenMuted)
                         .lineLimit(1)
                 }
                 .frame(maxWidth: .infinity)

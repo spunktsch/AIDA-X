@@ -41,6 +41,27 @@ public struct AidaFineTuneIOSheetView: View {
                 VStack(spacing: 16) {
                     AidaFineTunePanel(viewModel: viewModel, compactVertical: true)
 
+                    // Neural Oversampling (`1x | 2x | 4x`)
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack {
+                            Text("NEURAL OVERSAMPLING")
+                                .font(AidaTheme.silkscreenFont(11, weight: .bold))
+                                .foregroundStyle(AidaTheme.silkscreenBrass)
+                            Spacer()
+                            Text(viewModel.oversamplingLabel)
+                                .font(AidaTheme.monoReadoutFont(11, weight: .bold))
+                                .foregroundStyle(AidaTheme.acidLimeFocus)
+                        }
+                        AidaExtSegmentedControl(
+                            viewModel: viewModel,
+                            address: AidaExtParamAddr.oversampling,
+                            fallbackLabels: ["1x", "2x", "4x"]
+                        )
+                    }
+                    .padding(12)
+                    .background(AidaTheme.footerCharcoal, in: RoundedRectangle(cornerRadius: 8))
+                    .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(AidaTheme.barBorder, lineWidth: 1))
+
                     // Gate PDC Latency Summary
                     let lookaheadOn = viewModel.gateLookaheadEnabled && !viewModel.isBlockBypassed(.gate)
                     HStack {
@@ -53,7 +74,7 @@ public struct AidaFineTuneIOSheetView: View {
                                 .foregroundStyle(AidaTheme.silkscreenMuted)
                         }
                         Spacer()
-                        Text("\(viewModel.telemetrySnapshot.latency_samples) spl")
+                        Text(verbatim: "\(viewModel.telemetrySnapshot.latency_samples) spl")
                             .font(AidaTheme.monoReadoutFont(12, weight: .bold))
                             .foregroundStyle(lookaheadOn ? AidaTheme.freezeCyan : AidaTheme.silkscreenIvory)
                     }
@@ -64,10 +85,42 @@ public struct AidaFineTuneIOSheetView: View {
                     if let standaloneAudio {
                         VStack(spacing: 12) {
                             AidaStandaloneSessionCard(audio: standaloneAudio)
+
+                            if standaloneAudio.maxInputChannels > 2 {
+                                VStack(alignment: .leading, spacing: 6) {
+                                    Text("EXTENDED INPUT CHANNELS")
+                                        .font(AidaTheme.silkscreenFont(11, weight: .bold))
+                                        .foregroundStyle(AidaTheme.silkscreenMuted)
+                                    ScrollView(.horizontal, showsIndicators: false) {
+                                        HStack(spacing: 6) {
+                                            ForEach(1...standaloneAudio.maxInputChannels, id: \.self) { ch in
+                                                let active = standaloneAudio.inputChannelMode == ch
+                                                Button {
+                                                    standaloneAudio.selectInputChannelMode(ch)
+                                                } label: {
+                                                    Text(verbatim: "CH \(ch)")
+                                                        .font(AidaTheme.monoReadoutFont(11, weight: .semibold))
+                                                        .foregroundStyle(AidaTheme.silkscreenIvory)
+                                                        .padding(.horizontal, 12)
+                                                        .frame(minHeight: 40)
+                                                        .background(active ? AidaTheme.pillActiveOlive : AidaTheme.slotRecess, in: RoundedRectangle(cornerRadius: 6))
+                                                        .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(active ? AidaTheme.acidLimeFocus : AidaTheme.slotBorder, lineWidth: 1))
+                                                }
+                                                .buttonStyle(.plain)
+                                            }
+                                        }
+                                    }
+                                }
+                                .padding(12)
+                                .background(AidaTheme.footerCharcoal, in: RoundedRectangle(cornerRadius: 8))
+                                .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(AidaTheme.barBorder, lineWidth: 1))
+                            }
+
                             HStack {
-                                Label("Audio Route Picker", systemImage: "hifispeaker")
+                                Label(standaloneAudio.outputPortName, systemImage: "hifispeaker")
                                     .font(AidaTheme.silkscreenFont(12, weight: .semibold))
                                     .foregroundStyle(AidaTheme.silkscreenIvory)
+                                    .lineLimit(1)
                                 Spacer()
                                 AidaRoutePickerView()
                                     .frame(width: 44, height: 44)
@@ -107,6 +160,19 @@ public struct AidaFineTuneIOSheetView: View {
                         .background(AidaTheme.footerCharcoal, in: RoundedRectangle(cornerRadius: 8))
                         .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(AidaTheme.barBorder, lineWidth: 1))
                     }
+
+                    Button {
+                        viewModel.resetAllParameters()
+                        AidaHaptics.mediumImpact()
+                    } label: {
+                        Text("RESET ALL PARAMETERS")
+                            .font(AidaTheme.silkscreenFont(12, weight: .bold))
+                            .foregroundStyle(AidaTheme.silkscreenBrass)
+                            .frame(maxWidth: .infinity, minHeight: 44)
+                            .background(AidaTheme.slotRecess, in: RoundedRectangle(cornerRadius: 8))
+                            .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(AidaTheme.slotBorder, lineWidth: 1))
+                    }
+                    .buttonStyle(.plain)
                 }
                 .padding(16)
             }
