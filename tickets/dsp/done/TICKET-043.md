@@ -1,6 +1,6 @@
 ---
 id: TICKET-043
-status: review
+status: done
 assignee: unassigned
 priority: high
 created: 2026-12-25
@@ -58,4 +58,4 @@ During real-world macOS testing of the Rust standalone application (with USB aud
 - [x] Tests written
 - [x] Self-review passed
 - [x] PR created
-- [ ] Merged
+- [x] Merged (PR #32, `e36b530`)
