@@ -6630,6 +6630,10 @@ impl<'a> AidaDrumBay<'a> {
                         Stroke::new(1.0_f32, BAR_BORDER.to_color32()),
                     );
 
+                    // Capture popup state before Row 2 header runs so an outside-popup dismiss
+                    // click in the same frame cannot click through into the Step Grid.
+                    let popup_open_at_frame_start = ui.memory(|m| m.any_popup_open());
+
                     // --- Row 1: Transport & View Header ---
                     draw_drum_bay_row1_header(ui, self.layout, row1_rect, model, sink);
 
@@ -6657,8 +6661,14 @@ impl<'a> AidaDrumBay<'a> {
 
                     match model.drums.view {
                         DrumBayView::Grid => {
-                            hovered_pad_for_drop =
-                                draw_drum_grid_canvas(ui, self.layout, canvas_rect, model, sink);
+                            hovered_pad_for_drop = draw_drum_grid_canvas(
+                                ui,
+                                self.layout,
+                                canvas_rect,
+                                popup_open_at_frame_start,
+                                model,
+                                sink,
+                            );
                         }
                         DrumBayView::Midi => {
                             draw_drum_midi_canvas(ui, self.layout, canvas_rect, model, sink);
@@ -7890,6 +7900,7 @@ fn draw_drum_grid_canvas(
     ui: &mut Ui,
     _layout: &StageLayout,
     rect: Rect,
+    popup_open_at_frame_start: bool,
     model: &mut UiModel,
     sink: &mut dyn ParamEditSink,
 ) -> Option<usize> {
@@ -8004,7 +8015,7 @@ fn draw_drum_grid_canvas(
     );
     let row_alloc_w = (rows_rect.width() - scroll_pad).max(320.0);
     let mut hovered_pad: Option<usize> = None;
-    let popup_open = ui.memory(|m| m.any_popup_open());
+    let popup_open = popup_open_at_frame_start || ui.memory(|m| m.any_popup_open());
 
     ui.allocate_new_ui(egui::UiBuilder::new().max_rect(rows_rect), |ui| {
         let mut draw_rows = |ui: &mut Ui, hovered_pad: &mut Option<usize>| {
@@ -8234,8 +8245,17 @@ fn draw_drum_grid_canvas(
                             Stroke::new(1.5_f32, STAGE_OBSIDIAN.to_color32()),
                         );
                         if cell_w >= 26.0 {
-                            ui.painter().text(
+                            let badge_rect = Rect::from_center_size(
                                 Pos2::new(cell_rect.center().x, cell_rect.top() + 6.5),
+                                Vec2::new(18.0, 11.0),
+                            );
+                            ui.painter().rect_filled(
+                                badge_rect,
+                                Rounding::same(2.0),
+                                SILKSCREEN_IVORY.to_color32(),
+                            );
+                            ui.painter().text(
+                                badge_rect.center(),
                                 Align2::CENTER_CENTER,
                                 "2x",
                                 font_mono(11.0),

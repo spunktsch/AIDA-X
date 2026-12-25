@@ -1128,6 +1128,65 @@ mod gpu_drum_bay_smoke_tests {
             !model.drums.pattern.cell(DrumPad::Ride, 0, 0).is_active(),
             "Clicking while a popup is open must not click through into Step Grid cells"
         );
+
+        // Release pointer, ensure preset popup is open, then click OUTSIDE the popup directly
+        // over Kick Step 12 -> must dismiss the popup WITHOUT toggling Step 12 in the same frame!
+        run_frame(
+            &mut app,
+            &mut model,
+            &mut sink,
+            vec![egui::Event::PointerButton {
+                pos: cell_rect.center(),
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        ctx.memory_mut(|m| m.open_popup(egui::Id::new("drum_preset_popup")));
+        run_frame(&mut app, &mut model, &mut sink, vec![]);
+        assert!(ctx.memory(|m| m.any_popup_open()));
+
+        let step12_rect = ctx
+            .read_response(egui::Id::new(("drum_step", DrumPad::Kick.index(), 0usize, 12usize)))
+            .expect("Kick step 12 rect must exist")
+            .rect;
+        let step12_vel_before = model.drums.pattern.cell(DrumPad::Kick, 0, 12).velocity;
+        assert_eq!(step12_vel_before, 0);
+
+        run_frame(
+            &mut app,
+            &mut model,
+            &mut sink,
+            vec![
+                egui::Event::PointerMoved(step12_rect.center()),
+                egui::Event::PointerButton {
+                    pos: step12_rect.center(),
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        run_frame(
+            &mut app,
+            &mut model,
+            &mut sink,
+            vec![egui::Event::PointerButton {
+                pos: step12_rect.center(),
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        assert!(
+            !ctx.memory(|m| m.any_popup_open()),
+            "Clicking outside the open Preset popup must dismiss it"
+        );
+        assert_eq!(
+            model.drums.pattern.cell(DrumPad::Kick, 0, 12).velocity,
+            step12_vel_before,
+            "Same-frame outside-popup dismiss click over Step 12 must not toggle Step 12"
+        );
     }
 
     #[test]

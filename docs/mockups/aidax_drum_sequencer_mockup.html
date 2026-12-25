@@ -2015,7 +2015,7 @@ window.addEventListener("mouseup", () => {
   if (velDrag && !velDrag.moved) {
     // Pure right-click -> cycle Normal(115) -> Accent(127) -> Ghost(60) -> Normal(115)
     const cellData = state.grid[velDrag.padId][state.viewBar][velDrag.step];
-    cellData.vel = cellData.vel >= 120 ? 60 : cellData.vel <= 75 && cellData.vel > 0 ? 115 : 127;
+    cellData.vel = cellData.vel >= 120 ? 60 : cellData.vel < 70 && cellData.vel > 0 ? 115 : 127;
     markCustom();
     applyCellVisual(velDrag.cellEl, cellData);
     triggerPadSound(velDrag.padId, cellData.vel);

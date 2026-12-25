@@ -413,9 +413,10 @@ impl PluginDrumBridge {
         }
     }
 
-    /// Loads a custom `.wav`/`.flac` sample off-RT into `pad_idx` (`0..12`), updates the active
-    /// [`DrumKit`] via copy-on-write, publishes it via lock-free handoff, and returns the updated
-    /// [`DrumRuntimeConfig`] (with `custom_sample_path` recorded) for persistence.
+    /// Loads a custom `.wav`/`.flac` sample off-RT into `pad_idx` (`0..12`), or reverts that
+    /// single pad back to its bundled Starter sample when `path` is empty or `"default"`, updates
+    /// the active [`DrumKit`] via copy-on-write, publishes it via lock-free handoff, and returns
+    /// the updated [`DrumRuntimeConfig`] for persistence.
     pub fn load_sample(
         &self,
         pad_idx: usize,
@@ -429,15 +430,51 @@ impl PluginDrumBridge {
             }
             return Err(msg);
         };
-        let trimmed = path.trim();
-        if trimmed.is_empty() {
-            return Err("Drum sample path is empty".to_owned());
-        }
         let sr = if sample_rate.is_finite() && sample_rate > 0.0 {
             sample_rate
         } else {
             48_000.0
         };
+        let trimmed = path.trim();
+        if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("default") {
+            let default_kit = DrumKit::default_rock_metal_kit(sr);
+            let (updated_kit, updated_cfg) = {
+                let mut guard = self
+                    .state
+                    .lock()
+                    .unwrap_or_else(|poison| poison.into_inner());
+                let pads = std::array::from_fn(|i| {
+                    if i == pad_idx {
+                        default_kit.pad(i).cloned().unwrap_or_default()
+                    } else {
+                        guard.active_kit.pad(i).cloned().unwrap_or_default()
+                    }
+                });
+                let next_kit = DrumKit::new(
+                    guard.active_kit.name().to_owned(),
+                    guard.active_kit.sample_rate(),
+                    pads,
+                );
+                guard.active_kit = next_kit.clone();
+                guard.active_config.pads[pad_idx].custom_sample_path = None;
+                let custom_sample_paths = extract_custom_sample_paths(&guard.active_config);
+                let ram_bytes = next_kit.memory_bytes();
+                let ram_warning = next_kit.exceeds_desktop_ram_budget();
+                let notice = format!("Reverted {} to Starter sample", pad.short_name());
+                guard.feedback.push(DrumBridgeFeedback::KitUpdated {
+                    kit_name: next_kit.name().to_owned(),
+                    ram_bytes,
+                    ram_warning,
+                    custom_sample_paths: Box::new(custom_sample_paths),
+                    notice,
+                });
+                (next_kit, guard.active_config.clone())
+            };
+            self.kit_slot.publish(Box::new(updated_kit));
+            self.config_slot.publish(Box::new(updated_cfg.clone()));
+            self.collect_garbage();
+            return Ok(updated_cfg);
+        }
         let trim_silence = self
             .state
             .lock()
@@ -1472,5 +1509,147 @@ mod tests {
         );
 
         let _ = std::fs::remove_file(&midi_path);
+    }
+
+    fn write_test_pcm_wav(path: &std::path::Path, sample_rate: u32, num_samples: usize) {
+        let data_bytes = (num_samples * 2) as u32;
+        let riff_size = 36 + data_bytes;
+        let mut wav = Vec::with_capacity((44 + data_bytes) as usize);
+        wav.extend_from_slice(b"RIFF");
+        wav.extend_from_slice(&riff_size.to_le_bytes());
+        wav.extend_from_slice(b"WAVE");
+        wav.extend_from_slice(b"fmt ");
+        wav.extend_from_slice(&16u32.to_le_bytes());
+        wav.extend_from_slice(&1u16.to_le_bytes()); // PCM
+        wav.extend_from_slice(&1u16.to_le_bytes()); // mono
+        wav.extend_from_slice(&sample_rate.to_le_bytes());
+        wav.extend_from_slice(&(sample_rate * 2).to_le_bytes()); // byte rate
+        wav.extend_from_slice(&2u16.to_le_bytes()); // block align
+        wav.extend_from_slice(&16u16.to_le_bytes()); // bits per sample
+        wav.extend_from_slice(b"data");
+        wav.extend_from_slice(&data_bytes.to_le_bytes());
+        for i in 0..num_samples {
+            // Non-silent decaying tone so silence trimming keeps the full payload.
+            let s = if i % 2 == 0 { 16_000i16 } else { -16_000i16 };
+            wav.extend_from_slice(&s.to_le_bytes());
+        }
+        std::fs::write(path, wav).unwrap();
+    }
+
+    #[test]
+    fn load_sample_empty_or_default_reverts_single_pad_only_and_updates_ram() {
+        let mut engine = AidaEngine::new();
+        let snap = ParamSnapshot::new();
+        engine.prepare(48_000.0, 256, &snap);
+        let bridge = PluginDrumBridge::from_engine(&engine);
+
+        let default_kit = DrumKit::default_rock_metal_kit(48_000.0);
+        let starter_ram = default_kit.memory_bytes();
+        let starter_kick_ram = default_kit.pad(DrumPad::Kick.index()).unwrap().memory_bytes();
+        let starter_snare_ram = default_kit.pad(DrumPad::Snare.index()).unwrap().memory_bytes();
+
+        let pid = std::process::id();
+        let kick_wav = std::env::temp_dir().join(format!("aidadx_revert_kick_{pid}.wav"));
+        let snare_wav = std::env::temp_dir().join(format!("aidadx_revert_snare_{pid}.wav"));
+        // Distinct sample lengths so each pad's RAM footprint is uniquely identifiable.
+        write_test_pcm_wav(&kick_wav, 48_000, 96_000);
+        write_test_pcm_wav(&snare_wav, 48_000, 72_000);
+
+        let kick_str = kick_wav.to_str().unwrap().to_owned();
+        let snare_str = snare_wav.to_str().unwrap().to_owned();
+
+        let cfg_after_kick = bridge
+            .load_sample(DrumPad::Kick.index(), &kick_str, 48_000.0)
+            .expect("custom Kick WAV must load");
+        assert_eq!(
+            cfg_after_kick.pads[DrumPad::Kick.index()]
+                .custom_sample_path
+                .as_deref(),
+            Some(kick_str.as_str())
+        );
+        let ram_after_kick = bridge.ui_metadata_snapshot().kit_ram_bytes;
+        let custom_kick_ram = ram_after_kick + starter_kick_ram - starter_ram;
+        assert_ne!(
+            custom_kick_ram, starter_kick_ram,
+            "custom Kick WAV must differ in RAM from Starter Kick"
+        );
+
+        let cfg_after_both = bridge
+            .load_sample(DrumPad::Snare.index(), &snare_str, 48_000.0)
+            .expect("custom Snare WAV must load");
+        assert_eq!(
+            cfg_after_both.pads[DrumPad::Snare.index()]
+                .custom_sample_path
+                .as_deref(),
+            Some(snare_str.as_str())
+        );
+        let ram_with_both = bridge.ui_metadata_snapshot().kit_ram_bytes;
+        let custom_snare_ram = ram_with_both + starter_snare_ram - ram_after_kick;
+        assert_ne!(
+            custom_snare_ram, starter_snare_ram,
+            "custom Snare WAV must differ in RAM from Starter Snare"
+        );
+        let _ = bridge.drain_feedback();
+
+        // Revert ONLY Kick via empty path "" (the exact call made by UI clear_drum_pad_sample).
+        let cfg_after_revert = bridge
+            .load_sample(DrumPad::Kick.index(), "", 48_000.0)
+            .expect("empty path must revert single pad to Starter");
+        assert_eq!(
+            cfg_after_revert.pads[DrumPad::Kick.index()].custom_sample_path,
+            None,
+            "reverted Kick must clear custom_sample_path"
+        );
+        assert_eq!(
+            cfg_after_revert.pads[DrumPad::Snare.index()]
+                .custom_sample_path
+                .as_deref(),
+            Some(snare_str.as_str()),
+            "reverting Kick must preserve Snare's custom sample"
+        );
+
+        let expected_ram_kick_reverted = starter_ram - starter_snare_ram + custom_snare_ram;
+        let feedback = bridge.drain_feedback();
+        let kit_updated = feedback
+            .into_iter()
+            .find_map(|ev| match ev {
+                DrumBridgeFeedback::KitUpdated {
+                    ram_bytes,
+                    custom_sample_paths,
+                    notice,
+                    ..
+                } => Some((ram_bytes, custom_sample_paths, notice)),
+                _ => None,
+            })
+            .expect("reverting single pad must emit DrumBridgeFeedback::KitUpdated");
+        assert_eq!(
+            kit_updated.0, expected_ram_kick_reverted,
+            "reverting only Kick must restore Starter Kick RAM while keeping custom Snare RAM"
+        );
+        assert_ne!(kit_updated.0, ram_with_both);
+        assert_ne!(kit_updated.0, starter_ram);
+        assert_eq!(kit_updated.1[DrumPad::Kick.index()], None);
+        assert_eq!(
+            kit_updated.1[DrumPad::Snare.index()].as_deref(),
+            Some(snare_str.as_str())
+        );
+        assert!(kit_updated.2.contains("Reverted"));
+
+        // Also verify case-insensitive "default" reverts Snare back to exact Starter RAM.
+        let cfg_all_starter = bridge
+            .load_sample(DrumPad::Snare.index(), "DEFAULT", 48_000.0)
+            .expect("\"default\" must revert single pad to Starter");
+        assert_eq!(
+            cfg_all_starter.pads[DrumPad::Snare.index()].custom_sample_path,
+            None
+        );
+        assert_eq!(
+            bridge.ui_metadata_snapshot().kit_ram_bytes,
+            starter_ram,
+            "reverting both custom pads must restore exact Starter kit RAM footprint"
+        );
+
+        let _ = std::fs::remove_file(&kick_wav);
+        let _ = std::fs::remove_file(&snare_wav);
     }
 }
