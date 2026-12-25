@@ -155,6 +155,9 @@ pub trait ParamEditSink {
     fn select_cabinet(&mut self, _source: &str) {}
     /// Requests opening a native host file picker for `slot`.
     fn open_file_dialog(&mut self, _slot: FileSlotKind) {}
+    /// Standalone/host: selects a recently used folder as the default directory for `slot`
+    /// and refreshes the slot's preset list from that directory.
+    fn select_default_folder(&mut self, _slot: FileSlotKind, _dir: &str) {}
     /// Standalone only: arms or disarms live audio input (requesting OS mic permission if needed).
     fn set_audio_input_enabled(&mut self, _enabled: bool) {}
     /// Standalone only: selects a new audio input device by name.
@@ -995,6 +998,18 @@ pub struct UiModel {
     pub cabinets: Vec<FilePresetEntry>,
     /// Active index into `cabinets`.
     pub selected_cabinet: usize,
+    /// Recently used neural model directories (most recent first).
+    pub recent_model_dirs: Vec<String>,
+    /// Selected default directory for neural models (opened by Browse and persisted across runs).
+    pub default_model_dir: Option<String>,
+    /// Whether the expandable `RECENT FOLDERS` section in the `AMP` dropdown is open.
+    pub model_folders_expanded: bool,
+    /// Recently used cabinet IR directories (most recent first).
+    pub recent_cabinet_dirs: Vec<String>,
+    /// Selected default directory for cabinet IRs (opened by Browse and persisted across runs).
+    pub default_cabinet_dir: Option<String>,
+    /// Whether the expandable `RECENT FOLDERS` section in the `CAB` dropdown is open.
+    pub cabinet_folders_expanded: bool,
     /// Host audio sample rate displayed in the top utility bar (`48 kHz`).
     pub sample_rate_hz: u32,
     /// Host audio block size in samples (`64 spl`).
@@ -1074,6 +1089,12 @@ impl UiModel {
                 state_value: STATE_DEFAULT_FILE.to_owned(),
             }],
             selected_cabinet: 0,
+            recent_model_dirs: Vec::new(),
+            default_model_dir: None,
+            model_folders_expanded: false,
+            recent_cabinet_dirs: Vec::new(),
+            default_cabinet_dir: None,
+            cabinet_folders_expanded: false,
             sample_rate_hz: 48_000,
             block_size: 64,
             cpu_load_norm: 0.24,

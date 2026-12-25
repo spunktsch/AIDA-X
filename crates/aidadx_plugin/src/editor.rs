@@ -28,11 +28,14 @@ use nih_plug::prelude::{Editor, GuiContext, ParamSetter, ParentWindowHandle};
 
 use crate::audio::PluginOutputs;
 use crate::files::{
-    build_preset_entries_for_path, FileDialogBackend, NativeFileDialog,
+    build_preset_entries_for_dir, build_preset_entries_for_path, FileDialogBackend, NativeFileDialog,
     DEFAULT_CABINET_DISPLAY_NAME, DEFAULT_MODEL_DISPLAY_NAME,
 };
 use crate::loader::FileLoader;
 use crate::parameters::AidaParams;
+use crate::standalone::state::{
+    default_standalone_state_path, load_state, record_recent_dir, save_folder_prefs,
+};
 use crate::ui_bridge::{sync_ui_model_from_plugin, NihPlugEditSink};
 use crate::{DrumBridgeFeedback, PluginDrumBridge, PluginHostTelemetry, PluginTunerPoller};
 
@@ -470,6 +473,7 @@ struct DirectEditSink<'a> {
     host: &'a dyn DirectEditorHost,
     telemetry: &'a PluginHostTelemetry,
     on_open_dialog: &'a mut dyn FnMut(FileSlotKind),
+    on_select_default_folder: &'a mut dyn FnMut(FileSlotKind, &str),
 }
 
 impl ParamEditSink for DirectEditSink<'_> {
@@ -520,6 +524,10 @@ impl ParamEditSink for DirectEditSink<'_> {
 
     fn open_file_dialog(&mut self, slot: FileSlotKind) {
         (self.on_open_dialog)(slot);
+    }
+
+    fn select_default_folder(&mut self, slot: FileSlotKind, dir: &str) {
+        (self.on_select_default_folder)(slot, dir);
     }
 
     fn load_drum_midi(&mut self, path: &str) {
@@ -573,10 +581,12 @@ mod direct_edit_sink_tests {
         let host = NoopDirectHost;
         let telemetry = PluginHostTelemetry::default();
         let mut on_dialog = |_slot: FileSlotKind| {};
+        let mut on_default_folder = |_slot: FileSlotKind, _dir: &str| {};
         let mut sink = DirectEditSink {
             host: &host,
             telemetry: &telemetry,
             on_open_dialog: &mut on_dialog,
+            on_select_default_folder: &mut on_default_folder,
         };
 
         sink.set_internal_bpm(142.5);
@@ -619,6 +629,7 @@ impl EditorSession {
             poller.poll(&params, &outputs, &telemetry);
         }
         let mut ui_model = UiModel::new(Arc::clone(&outputs));
+        load_folder_prefs_into_ui_model(&mut ui_model);
         let mut last_model_state = String::new();
         let mut last_cabinet_state = String::new();
         sync_full_ui_model(
@@ -663,6 +674,7 @@ impl EditorSession {
     ) -> Self {
         let (dialog_tx, dialog_rx) = mpsc::channel();
         let mut ui_model = UiModel::new(outputs);
+        load_folder_prefs_into_ui_model(&mut ui_model);
         let mut last_model_state = String::new();
         let mut last_cabinet_state = String::new();
         sync_direct_ui_model(
@@ -685,9 +697,80 @@ impl EditorSession {
         }
     }
 
+    fn record_folder_and_save(&mut self, slot: FileSlotKind, dir: &Path, set_as_default: bool) {
+        match slot {
+            FileSlotKind::NeuralModel => record_recent_dir(
+                &mut self.ui_model.recent_model_dirs,
+                &mut self.ui_model.default_model_dir,
+                dir,
+                set_as_default,
+            ),
+            FileSlotKind::CabinetIr => record_recent_dir(
+                &mut self.ui_model.recent_cabinet_dirs,
+                &mut self.ui_model.default_cabinet_dir,
+                dir,
+                set_as_default,
+            ),
+            FileSlotKind::DrumMidi | FileSlotKind::DrumSample(_) | FileSlotKind::DrumKit => return,
+        }
+        if let Some(prefs_path) = default_standalone_state_path() {
+            let _ = save_folder_prefs(
+                &prefs_path,
+                &self.ui_model.recent_model_dirs,
+                self.ui_model.default_model_dir.as_deref(),
+                &self.ui_model.recent_cabinet_dirs,
+                self.ui_model.default_cabinet_dir.as_deref(),
+            );
+        }
+    }
+
+    fn apply_default_folder(&mut self, slot: FileSlotKind, dir: &str) {
+        let dir_path = Path::new(dir);
+        if !dir_path.is_dir() {
+            return;
+        }
+        self.record_folder_and_save(slot, dir_path, true);
+        match slot {
+            FileSlotKind::NeuralModel => {
+                let active_source = self
+                    .ui_model
+                    .models
+                    .get(self.ui_model.selected_model)
+                    .map(|e| e.state_value.clone())
+                    .unwrap_or_else(|| STATE_DEFAULT_FILE.to_owned());
+                let entries = build_preset_entries_for_dir(dir_path, slot);
+                let selected_idx = entries
+                    .iter()
+                    .position(|e| e.state_value == active_source)
+                    .unwrap_or(0);
+                self.ui_model.models = entries;
+                self.ui_model.selected_model = selected_idx;
+            }
+            FileSlotKind::CabinetIr => {
+                let active_source = self
+                    .ui_model
+                    .cabinets
+                    .get(self.ui_model.selected_cabinet)
+                    .map(|e| e.state_value.clone())
+                    .unwrap_or_else(|| STATE_DEFAULT_FILE.to_owned());
+                let entries = build_preset_entries_for_dir(dir_path, slot);
+                let selected_idx = entries
+                    .iter()
+                    .position(|e| e.state_value == active_source)
+                    .unwrap_or(0);
+                self.ui_model.cabinets = entries;
+                self.ui_model.selected_cabinet = selected_idx;
+            }
+            FileSlotKind::DrumMidi | FileSlotKind::DrumSample(_) | FileSlotKind::DrumKit => {}
+        }
+    }
+
     fn poll_completed_file_dialogs(&mut self) {
         while let Ok((slot, path)) = self.dialog_rx.try_recv() {
             let path_str = path.to_string_lossy().into_owned();
+            if let Some(parent) = path.parent() {
+                self.record_folder_and_save(slot, parent, true);
+            }
             match &self.backend {
                 EditorBackend::NihPlug {
                     params,
@@ -744,7 +827,21 @@ impl EditorSession {
             }
         };
         let initial_dir = if current_state.is_empty() || current_state == STATE_DEFAULT_FILE {
-            None
+            match slot {
+                FileSlotKind::NeuralModel => self
+                    .ui_model
+                    .default_model_dir
+                    .as_deref()
+                    .map(PathBuf::from),
+                FileSlotKind::CabinetIr => self
+                    .ui_model
+                    .default_cabinet_dir
+                    .as_deref()
+                    .map(PathBuf::from),
+                FileSlotKind::DrumMidi | FileSlotKind::DrumSample(_) | FileSlotKind::DrumKit => {
+                    None
+                }
+            }
         } else {
             Path::new(&current_state).parent().map(Path::to_path_buf)
         };
@@ -873,9 +970,13 @@ impl EditorSession {
         };
 
         let mut pending_dialog: Option<FileSlotKind> = None;
+        let mut pending_default_folder: Option<(FileSlotKind, String)> = None;
         {
             let mut trigger = |slot: FileSlotKind| {
                 pending_dialog = Some(slot);
+            };
+            let mut on_default_folder = |slot: FileSlotKind, dir: &str| {
+                pending_default_folder = Some((slot, dir.to_owned()));
             };
             match &self.backend {
                 EditorBackend::NihPlug {
@@ -888,7 +989,8 @@ impl EditorSession {
                     let setter = ParamSetter::new(context.as_ref());
                     let mut sink = NihPlugEditSink::new(&setter, params, loader)
                         .with_telemetry(&self.telemetry)
-                        .with_file_dialog(&mut trigger);
+                        .with_file_dialog(&mut trigger)
+                        .with_default_folder(&mut on_default_folder);
                     if let Some(bridge) = drum_bridge.as_deref() {
                         sink = sink.with_drum_bridge(bridge);
                     }
@@ -913,6 +1015,7 @@ impl EditorSession {
                         host: host.as_ref(),
                         telemetry: &self.telemetry,
                         on_open_dialog: &mut trigger,
+                        on_select_default_folder: &mut on_default_folder,
                     };
                     let _ = gpu.ui_backend.render_to_view(
                         &view,
@@ -926,6 +1029,9 @@ impl EditorSession {
         }
         frame.present();
 
+        if let Some((slot, dir)) = pending_default_folder {
+            self.apply_default_folder(slot, &dir);
+        }
         if let Some(slot) = pending_dialog {
             self.spawn_file_dialog(slot);
         }
@@ -1103,21 +1209,61 @@ fn apply_telemetry_and_file_presets(
 
     if cur_model != last_model_state || ui_model.models.is_empty() {
         *last_model_state = cur_model.to_owned();
-        let (entries, idx) = preset_entries_for_state(cur_model, FileSlotKind::NeuralModel);
+        let (entries, idx) = preset_entries_for_state(
+            cur_model,
+            FileSlotKind::NeuralModel,
+            ui_model.default_model_dir.as_deref(),
+        );
         ui_model.models = entries;
         ui_model.selected_model = idx;
     }
 
     if cur_cab != last_cabinet_state || ui_model.cabinets.is_empty() {
         *last_cabinet_state = cur_cab.to_owned();
-        let (entries, idx) = preset_entries_for_state(cur_cab, FileSlotKind::CabinetIr);
+        let (entries, idx) = preset_entries_for_state(
+            cur_cab,
+            FileSlotKind::CabinetIr,
+            ui_model.default_cabinet_dir.as_deref(),
+        );
         ui_model.cabinets = entries;
         ui_model.selected_cabinet = idx;
     }
 }
 
-fn preset_entries_for_state(state_val: &str, slot: FileSlotKind) -> (Vec<FilePresetEntry>, usize) {
+fn load_folder_prefs_into_ui_model(ui_model: &mut UiModel) {
+    let Some(saved) = default_standalone_state_path().and_then(|p| load_state(&p)) else {
+        return;
+    };
+    ui_model.recent_model_dirs = saved
+        .recent_model_dirs
+        .into_iter()
+        .filter(|d| Path::new(d).is_dir())
+        .collect();
+    ui_model.default_model_dir = saved
+        .default_model_dir
+        .filter(|d| Path::new(d).is_dir());
+    ui_model.recent_cabinet_dirs = saved
+        .recent_cabinet_dirs
+        .into_iter()
+        .filter(|d| Path::new(d).is_dir())
+        .collect();
+    ui_model.default_cabinet_dir = saved
+        .default_cabinet_dir
+        .filter(|d| Path::new(d).is_dir());
+}
+
+fn preset_entries_for_state(
+    state_val: &str,
+    slot: FileSlotKind,
+    default_dir: Option<&str>,
+) -> (Vec<FilePresetEntry>, usize) {
     if state_val.is_empty() || state_val == STATE_DEFAULT_FILE {
+        if let Some(dir) = default_dir {
+            let dir_path = Path::new(dir);
+            if dir_path.is_dir() {
+                return (build_preset_entries_for_dir(dir_path, slot), 0);
+            }
+        }
         let default_name = match slot {
             FileSlotKind::NeuralModel => DEFAULT_MODEL_DISPLAY_NAME,
             FileSlotKind::CabinetIr => DEFAULT_CABINET_DISPLAY_NAME,

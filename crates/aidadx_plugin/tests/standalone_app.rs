@@ -1189,3 +1189,110 @@ fn standalone_drum_machine_honors_drum_bpm_240_with_default_host_sync() {
         rt_telem.beat_pulse_counter
     );
 }
+
+#[test]
+fn standalone_persists_state_files_and_selectable_recent_folders_across_restarts() {
+    use aidadx_core::pipeline::ParameterIndex;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let state_path = tmp.path().join("standalone_state.json");
+    let dir_a = tmp.path().join("amps_a");
+    let dir_b = tmp.path().join("amps_b");
+    let cab_dir = tmp.path().join("cabs");
+    std::fs::create_dir_all(&dir_a).unwrap();
+    std::fs::create_dir_all(&dir_b).unwrap();
+    std::fs::create_dir_all(&cab_dir).unwrap();
+
+    let model_json = lstm_json(1, 12, 42);
+    let model_a = dir_a.join("clean_amp.aidax");
+    let model_b = dir_b.join("metal_amp.aidax");
+    std::fs::write(&model_a, &model_json).unwrap();
+    std::fs::write(&model_b, &model_json).unwrap();
+
+    let cab_wav = cab_dir.join("v30_custom.wav");
+    write_test_wav(&cab_wav, 48_000);
+
+    {
+        let mut controller = StandaloneController::with_backends_and_state_path(
+            StandaloneInitOptions::default(),
+            Box::new(MockAudioBackend::new(vec!["Guitar"], vec!["Out"], 48_000)),
+            Box::new(MockMicrophonePermission::new(
+                MicrophonePermissionState::Granted,
+                MicrophonePermissionState::Granted,
+            )),
+            Box::new(CannedFileDialog {
+                next_model: Some(model_a.clone()),
+                next_cabinet: Some(cab_wav.clone()),
+            }),
+            Some(state_path.clone()),
+        );
+
+        controller.with_ui_frame(|model, sink| {
+            model.params.input_db = 4.5;
+            sink.set_parameter(ParameterIndex::INLEVEL, 4.5);
+            sink.end_edit(ParameterIndex::INLEVEL);
+            sink.open_file_dialog(FileSlotKind::NeuralModel);
+            sink.open_file_dialog(FileSlotKind::CabinetIr);
+        });
+
+        // Pick a second model from dir_b so both dir_a and dir_b are in recent_model_dirs.
+        controller.apply_picked_file(FileSlotKind::NeuralModel, &model_b);
+        assert_eq!(
+            controller.ui_model.recent_model_dirs,
+            vec![
+                dir_b.to_string_lossy().into_owned(),
+                dir_a.to_string_lossy().into_owned(),
+            ]
+        );
+        assert_eq!(
+            controller.ui_model.default_model_dir.as_deref(),
+            Some(dir_b.to_string_lossy().as_ref())
+        );
+
+        // Switch default folder back to dir_a via the UI sink action.
+        controller.with_ui_frame(|_model, sink| {
+            sink.select_default_folder(FileSlotKind::NeuralModel, dir_a.to_str().unwrap());
+        });
+        assert_eq!(
+            controller.ui_model.default_model_dir.as_deref(),
+            Some(dir_a.to_string_lossy().as_ref())
+        );
+        assert!(controller
+            .ui_model
+            .models
+            .iter()
+            .any(|e| e.display_name == "clean_amp.aidax"));
+
+        controller.shutdown();
+    }
+
+    // Re-open standalone with the same state_path: params, files, and recent/default folders restore.
+    let reopened = StandaloneController::with_backends_and_state_path(
+        StandaloneInitOptions::default(),
+        Box::new(MockAudioBackend::new(vec!["Guitar"], vec!["Out"], 48_000)),
+        Box::new(MockMicrophonePermission::new(
+            MicrophonePermissionState::Granted,
+            MicrophonePermissionState::Granted,
+        )),
+        Box::new(CannedFileDialog {
+            next_model: None,
+            next_cabinet: None,
+        }),
+        Some(state_path),
+    );
+
+    assert!((reopened.ui_model.params.input_db - 4.5).abs() < 1e-4);
+    assert_eq!(
+        reopened.ui_model.cabinets[reopened.ui_model.selected_cabinet].display_name,
+        "v30_custom.wav"
+    );
+    assert_eq!(
+        reopened.ui_model.default_model_dir.as_deref(),
+        Some(dir_a.to_string_lossy().as_ref())
+    );
+    assert_eq!(
+        reopened.ui_model.default_cabinet_dir.as_deref(),
+        Some(cab_dir.to_string_lossy().as_ref())
+    );
+    assert_eq!(reopened.ui_model.recent_model_dirs.len(), 2);
+}
