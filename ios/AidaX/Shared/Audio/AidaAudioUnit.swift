@@ -16,13 +16,7 @@ public final class AidaAudioUnit: AUAudioUnit {
     public static let appGroupIdentifier = "group.cc.aidadsp.rt-neural-loader"
 
     private let graphPtr: OpaquePointer
-    private var renderScratch = AidaRenderScratch(
-        input_left: nil,
-        input_right: nil,
-        fallback_out_left: nil,
-        fallback_out_right: nil,
-        max_frames: 0
-    )
+    private let renderScratch: UnsafeMutablePointer<AidaRenderScratch>
 
     private var inputBus: AUAudioUnitBus
     private var outputBus: AUAudioUnitBus
@@ -42,7 +36,7 @@ public final class AidaAudioUnit: AUAudioUnit {
                 code: Int(kAudioUnitErr_FormatNotSupported)
             )
         }
-        guard let created = aidadx_ios_graph_create(48_000.0, 1024) else {
+        guard let created = aidadx_ios_graph_create(48_000.0, 4096) else {
             throw NSError(
                 domain: NSOSStatusErrorDomain,
                 code: Int(kAudioUnitErr_FailedInitialization)
@@ -51,11 +45,31 @@ public final class AidaAudioUnit: AUAudioUnit {
 
         self.graphPtr = created
         self.inputBus = try AUAudioUnitBus(format: defaultFormat)
+        self.inputBus.supportedChannelCounts = [1, 2]
         self.outputBus = try AUAudioUnitBus(format: defaultFormat)
+        self.outputBus.supportedChannelCounts = [1, 2]
+
+        let scratchPtr = UnsafeMutablePointer<AidaRenderScratch>.allocate(capacity: 1)
+        scratchPtr.initialize(to: AidaRenderScratch(
+            input_left: nil,
+            input_right: nil,
+            fallback_out_left: nil,
+            fallback_out_right: nil,
+            max_frames: 0,
+            input_channels: 0,
+            input_channel_mode: 0,
+            render_calls: 0,
+            last_pull_status: 0,
+            last_peak_in: 0.0,
+            last_peak_out: 0.0,
+            test_tone_enabled: 0,
+            test_tone_phase: 0.0
+        ))
+        self.renderScratch = scratchPtr
 
         try super.init(componentDescription: componentDescription, options: options)
 
-        self.maximumFramesToRender = 1024
+        self.maximumFramesToRender = 4096
         self._inputBusses = AUAudioUnitBusArray(
             audioUnit: self,
             busType: .input,
@@ -78,7 +92,9 @@ public final class AidaAudioUnit: AUAudioUnit {
     }
 
     deinit {
-        AidaRenderScratchFree(&renderScratch)
+        AidaRenderScratchFree(renderScratch)
+        renderScratch.deinitialize(count: 1)
+        renderScratch.deallocate()
         aidadx_ios_graph_destroy(graphPtr)
     }
 
@@ -90,7 +106,7 @@ public final class AidaAudioUnit: AUAudioUnit {
         set { _parameterTree = newValue }
     }
 
-    public override var canProcessInPlace: Bool { true }
+    public override var canProcessInPlace: Bool { false }
 
     public override var latency: TimeInterval {
         let samples = aidadx_ios_graph_latency_samples(graphPtr)
@@ -102,8 +118,9 @@ public final class AidaAudioUnit: AUAudioUnit {
 
         let outRate = outputBus.format.sampleRate > 0 ? outputBus.format.sampleRate : 48_000.0
         let maxFrames = UInt32(max(maximumFramesToRender, 64))
+        let inputChannels = UInt32(inputBus.format.channelCount)
 
-        guard AidaRenderScratchInit(&renderScratch, maxFrames) else {
+        guard AidaRenderScratchInit(renderScratch, maxFrames, inputChannels) else {
             throw NSError(
                 domain: NSOSStatusErrorDomain,
                 code: Int(kAudioUnitErr_FailedInitialization)
@@ -115,7 +132,7 @@ public final class AidaAudioUnit: AUAudioUnit {
 
     public override func deallocateRenderResources() {
         aidadx_ios_graph_reset(graphPtr)
-        AidaRenderScratchFree(&renderScratch)
+        AidaRenderScratchFree(renderScratch)
         refreshLatencyIfNeeded()
         super.deallocateRenderResources()
     }
@@ -123,7 +140,7 @@ public final class AidaAudioUnit: AUAudioUnit {
     public override var internalRenderBlock: AUInternalRenderBlock {
         AidaCreateInternalRenderBlock(
             graphPtr,
-            &renderScratch,
+            renderScratch,
             self.musicalContextBlock,
             self.transportStateBlock
         )
@@ -232,6 +249,24 @@ public final class AidaAudioUnit: AUAudioUnit {
         }
         syncParameterTreeFromEngine()
         refreshLatencyIfNeeded()
+    }
+
+    public func setInputChannelMode(_ mode: UInt32) {
+        renderScratch.pointee.input_channel_mode = mode
+    }
+
+    public func setTestToneEnabled(_ enabled: Bool) {
+        renderScratch.pointee.test_tone_enabled = enabled ? 1 : 0
+    }
+
+    public func renderDiagnostics() -> (calls: UInt32, pullStatus: Int32, inputChannels: UInt32, peakIn: Float, peakOut: Float) {
+        (
+            renderScratch.pointee.render_calls,
+            renderScratch.pointee.last_pull_status,
+            renderScratch.pointee.input_channels,
+            renderScratch.pointee.last_peak_in,
+            renderScratch.pointee.last_peak_out
+        )
     }
 
     public func activeSampleRateHz() -> Double {

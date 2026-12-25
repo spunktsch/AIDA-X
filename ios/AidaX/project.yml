@@ -8,6 +8,7 @@ options:
 
 settings:
   base:
+    CODE_SIGN_STYLE: Automatic
     SWIFT_VERSION: "5.10"
     IPHONEOS_DEPLOYMENT_TARGET: "17.0"
     CLANG_CXX_LANGUAGE_STANDARD: "c++17"
@@ -88,3 +89,19 @@ targets:
       - sdk: CoreText.framework
       - sdk: UniformTypeIdentifiers.framework
       - sdk: libc++.tbd
+
+schemes:
+  AidaXApp:
+    build:
+      targets:
+        AidaXApp: all
+    run:
+      config: Debug
+    test:
+      config: Debug
+    profile:
+      config: Release
+    analyze:
+      config: Debug
+    archive:
+      config: Release

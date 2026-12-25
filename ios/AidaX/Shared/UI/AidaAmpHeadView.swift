@@ -35,7 +35,10 @@ public struct AidaAmpHeadView: View {
         GeometryReader { geo in
             let isWideLayout = (horizontalSizeClass == .regular && geo.size.width >= 760)
                 || (geo.size.width >= 660 && geo.size.width > geo.size.height * 1.15)
-            let isAUv3Compact = !isWideLayout && geo.size.height <= 560
+            let isIpadStudio = horizontalSizeClass == .regular
+                && geo.size.width >= 680
+                && geo.size.height >= 640
+            let isAUv3Compact = !isWideLayout && !isIpadStudio && geo.size.height <= 560
 
             VStack(spacing: 0) {
                 compactHeaderBar(isCompact: isAUv3Compact)
@@ -45,6 +48,13 @@ public struct AidaAmpHeadView: View {
                     compact: isAUv3Compact,
                     reduceMotion: reduceMotion
                 )
+
+                if let standaloneAudio {
+                    AidaStandaloneInputBanner(audio: standaloneAudio, compact: isAUv3Compact) {
+                        viewModel.showFineTuneSheet = true
+                        AidaHaptics.lightTap()
+                    }
+                }
 
                 if let err = viewModel.loaderErrorBanner {
                     Text(err)
@@ -56,10 +66,16 @@ public struct AidaAmpHeadView: View {
                         .background(AidaTheme.muteFill)
                 }
 
-                // Zone 3: Adaptive Center Stage (AMP fits with zero vertical scroll across all viewports)
-                centerStage(isWide: isWideLayout, isAUv3Compact: isAUv3Compact)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .background(AidaTheme.stageObsidian)
+                // Zone 3: Adaptive Center Stage (iPad Multi-Panel Studio vs iPhone/AUv3 Single-Block)
+                if isIpadStudio {
+                    ipadStudioStage(availableSize: geo.size)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .background(AidaTheme.stageObsidian)
+                } else {
+                    centerStage(isWide: isWideLayout, isAUv3Compact: isAUv3Compact)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .background(AidaTheme.stageObsidian)
+                }
 
                 // Zone 4: Native System-Material Bottom Thumb Bar
                 bottomThumbBar(compact: isAUv3Compact, reduceMotion: reduceMotion)
@@ -82,7 +98,9 @@ public struct AidaAmpHeadView: View {
                 }
             )
         }
-        .sheet(isPresented: $viewModel.showRigsSheet) {
+        .sheet(isPresented: $viewModel.showRigsSheet, onDismiss: {
+            viewModel.presentPendingDocumentPickerIfNeeded()
+        }) {
             AidaRigsSheetView(viewModel: viewModel) {
                 viewModel.showRigsSheet = false
             }
@@ -487,22 +505,24 @@ public struct AidaAmpHeadView: View {
                 .saturation(viewModel.isGlobalBypassed ? 0.55 : 1.0)
                 .opacity(viewModel.isGlobalBypassed ? 0.72 : 1.0)
 
-            HStack(spacing: 12) {
-                AidaAxMonogramShape()
-                    .fill(AidaTheme.baffleDarkInk)
-                    .frame(width: compactText ? 68 : 96, height: compactText ? 30 : 42)
-                    .shadow(color: AidaTheme.baffleDarkInk.opacity(0.22), radius: 2, x: 0, y: 1)
-
-                VStack(alignment: .leading, spacing: 1) {
+            HStack {
+                Spacer()
+                VStack(alignment: .trailing, spacing: 1) {
                     Text("AIDA DSP")
-                        .font(AidaTheme.displayFont(compactText ? 14 : 16))
-                        .tracking(2.0)
+                        .font(AidaTheme.displayFont(compactText ? 12 : 14))
+                        .tracking(1.8)
                         .foregroundStyle(AidaTheme.baffleDarkInk)
                     Text("AI CRAFTED TONE")
-                        .font(AidaTheme.silkscreenFont(11, weight: .bold))
-                        .tracking(1.2)
+                        .font(AidaTheme.silkscreenFont(10, weight: .bold))
+                        .tracking(1.0)
                         .foregroundStyle(AidaTheme.baffleSubInk)
                 }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
+                .background(
+                    AidaTheme.acidLimeFocus.opacity(0.78),
+                    in: RoundedRectangle(cornerRadius: 6)
+                )
             }
             .padding(.horizontal, 12)
         }
@@ -513,6 +533,213 @@ public struct AidaAmpHeadView: View {
             RoundedRectangle(cornerRadius: 8)
                 .strokeBorder(AidaTheme.pillActiveStroke.opacity(0.75), lineWidth: 1)
         )
+    }
+
+    // MARK: - iPad Multi-Panel Studio Layout
+
+    private func ipadStudioStage(availableSize: CGSize) -> some View {
+        let isLandscape = availableSize.width >= 960
+        return ScrollViewReader { proxy in
+            ScrollView(.vertical, showsIndicators: false) {
+                VStack(spacing: 12) {
+                    baffleHeroBanner(height: isLandscape ? 78 : 88, compactText: false)
+
+                    if isLandscape {
+                        HStack(alignment: .top, spacing: 12) {
+                            ipadAmpPanelCard()
+                                .frame(maxWidth: .infinity)
+                                .id(AidaSignalBlock.amp)
+                            ipadStageCard(block: .eq) {
+                                AidaEqStageView(viewModel: viewModel, isWide: false, isCompact: false)
+                            }
+                            .frame(maxWidth: .infinity)
+                            .id(AidaSignalBlock.eq)
+                        }
+
+                        HStack(alignment: .top, spacing: 12) {
+                            ipadStageCard(block: .cab) {
+                                AidaCabStageView(viewModel: viewModel, isCompact: false)
+                            }
+                            .frame(maxWidth: .infinity)
+                            .id(AidaSignalBlock.cab)
+                            ipadStageCard(block: .gate) {
+                                AidaGateStageView(viewModel: viewModel, isWide: false, isCompact: false)
+                            }
+                            .frame(maxWidth: .infinity)
+                            .id(AidaSignalBlock.gate)
+                        }
+
+                        HStack(alignment: .top, spacing: 12) {
+                            ipadStageCard(block: .delay) {
+                                AidaDelayStageView(viewModel: viewModel, isWide: false, isCompact: false)
+                            }
+                            .frame(maxWidth: .infinity)
+                            .id(AidaSignalBlock.delay)
+                            ipadStageCard(block: .reverb) {
+                                AidaReverbStageView(viewModel: viewModel, isWide: false, isCompact: false)
+                            }
+                            .frame(maxWidth: .infinity)
+                            .id(AidaSignalBlock.reverb)
+                        }
+                    } else {
+                        ipadAmpPanelCard()
+                            .frame(maxWidth: .infinity)
+                            .id(AidaSignalBlock.amp)
+
+                        HStack(alignment: .top, spacing: 12) {
+                            ipadStageCard(block: .eq) {
+                                AidaEqStageView(viewModel: viewModel, isWide: false, isCompact: false)
+                            }
+                            .frame(maxWidth: .infinity)
+                            .id(AidaSignalBlock.eq)
+                            ipadStageCard(block: .cab) {
+                                AidaCabStageView(viewModel: viewModel, isCompact: false)
+                            }
+                            .frame(maxWidth: .infinity)
+                            .id(AidaSignalBlock.cab)
+                        }
+
+                        ipadStageCard(block: .gate) {
+                            AidaGateStageView(viewModel: viewModel, isWide: true, isCompact: false)
+                        }
+                        .frame(maxWidth: .infinity)
+                        .id(AidaSignalBlock.gate)
+
+                        HStack(alignment: .top, spacing: 12) {
+                            ipadStageCard(block: .delay) {
+                                AidaDelayStageView(viewModel: viewModel, isWide: false, isCompact: false)
+                            }
+                            .frame(maxWidth: .infinity)
+                            .id(AidaSignalBlock.delay)
+                            ipadStageCard(block: .reverb) {
+                                AidaReverbStageView(viewModel: viewModel, isWide: false, isCompact: false)
+                            }
+                            .frame(maxWidth: .infinity)
+                            .id(AidaSignalBlock.reverb)
+                        }
+                    }
+                }
+                .padding(12)
+            }
+            .onChange(of: viewModel.focusedBlock) { _, target in
+                withAnimation(.easeInOut(duration: 0.22)) {
+                    proxy.scrollTo(target, anchor: .top)
+                }
+            }
+        }
+    }
+
+    private func ipadAmpPanelCard() -> some View {
+        let modelItem = viewModel.modelPresets.indices.contains(viewModel.selectedModelIndex)
+            ? viewModel.modelPresets[viewModel.selectedModelIndex]
+            : AidaPresetItem(displayName: "tw40_california_clean.json", stateValue: "default")
+        let isFocused = viewModel.focusedBlock == .amp
+
+        return VStack(spacing: 10) {
+            AidaBlockStageHeader(
+                viewModel: viewModel,
+                block: .amp,
+                badgeText: modelInputShortBadge
+            )
+
+            // Model Switcher Row
+            HStack(spacing: 4) {
+                Button {
+                    viewModel.stepPreset(slot: .neuralModel, delta: -1)
+                    AidaHaptics.lightTap()
+                } label: {
+                    Image(systemName: "chevron.left")
+                        .font(.system(size: 13, weight: .bold))
+                        .foregroundStyle(AidaTheme.silkscreenBrass)
+                        .frame(width: 44, height: 40)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Previous amp model")
+
+                Button {
+                    viewModel.showRigsSheet = true
+                    AidaHaptics.lightTap()
+                } label: {
+                    VStack(spacing: 1) {
+                        Text(modelItem.displayName)
+                            .font(AidaTheme.monoReadoutFont(12, weight: .semibold))
+                            .foregroundStyle(AidaTheme.silkscreenIvory)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                        Text(modelInputBadgeText)
+                            .font(AidaTheme.monoReadoutFont(11))
+                            .foregroundStyle(AidaTheme.acidLimeFocus)
+                            .lineLimit(1)
+                    }
+                    .frame(maxWidth: .infinity, minHeight: 40)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+
+                Button {
+                    viewModel.stepPreset(slot: .neuralModel, delta: 1)
+                    AidaHaptics.lightTap()
+                } label: {
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 13, weight: .bold))
+                        .foregroundStyle(AidaTheme.silkscreenBrass)
+                        .frame(width: 44, height: 40)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Next amp model")
+            }
+            .padding(.horizontal, 4)
+            .background(AidaTheme.chainStripBg, in: RoundedRectangle(cornerRadius: 8))
+            .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(AidaTheme.slotBorder, lineWidth: 1))
+
+            HStack(spacing: 14) {
+                AidaTouchRotaryKnob(viewModel: viewModel, addr: .inLevel, label: "INPUT", scaleStyle: .zeroToTen, dialSize: 66)
+                    .frame(maxWidth: .infinity)
+                AidaTouchRotaryKnob(viewModel: viewModel, addr: .param1, label: "PARAM 1", dialSize: 66)
+                    .frame(maxWidth: .infinity)
+                AidaTouchRotaryKnob(viewModel: viewModel, addr: .param2, label: "PARAM 2", dialSize: 66)
+                    .frame(maxWidth: .infinity)
+                AidaTouchRotaryKnob(viewModel: viewModel, addr: .outLevel, label: "OUTPUT", scaleStyle: .zeroToTen, dialSize: 66)
+                    .frame(maxWidth: .infinity)
+            }
+            .padding(.vertical, 4)
+
+            HStack {
+                Text("Double-tap = Default")
+                    .font(AidaTheme.monoReadoutFont(11))
+                    .foregroundStyle(AidaTheme.silkscreenMuted)
+                Spacer()
+                fineTuneShortcutButton(compact: false)
+            }
+            .padding(.top, 4)
+            .overlay(alignment: .top) {
+                Rectangle().fill(AidaTheme.faceplateBorder.opacity(0.65)).frame(height: 1)
+            }
+        }
+        .padding(14)
+        .background(AidaTheme.faceplateBronze, in: RoundedRectangle(cornerRadius: 12))
+        .overlay(
+            RoundedRectangle(cornerRadius: 12)
+                .strokeBorder(isFocused ? AidaTheme.acidLimeFocus.opacity(0.85) : AidaTheme.faceplateBorder, lineWidth: isFocused ? 1.5 : 1)
+        )
+        .padding(8)
+        .background(AidaTheme.stageCard, in: RoundedRectangle(cornerRadius: 16))
+        .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(AidaTheme.barBorder, lineWidth: 1))
+        .opacity(viewModel.isGlobalBypassed ? 0.65 : 1.0)
+    }
+
+    private func ipadStageCard<Content: View>(block: AidaSignalBlock, @ViewBuilder content: () -> Content) -> some View {
+        let isFocused = viewModel.focusedBlock == block
+        return content()
+            .padding(8)
+            .background(AidaTheme.stageCard, in: RoundedRectangle(cornerRadius: 16))
+            .overlay(
+                RoundedRectangle(cornerRadius: 16)
+                    .strokeBorder(isFocused ? AidaTheme.acidLimeFocus.opacity(0.85) : AidaTheme.barBorder, lineWidth: isFocused ? 1.5 : 1)
+            )
+            .opacity(viewModel.isGlobalBypassed ? 0.65 : 1.0)
     }
 
     private func compactBlockToggleButton(block: AidaSignalBlock) -> some View {
@@ -606,13 +833,6 @@ public struct AidaAmpHeadView: View {
 
     private func shortMeterDb(_ full: String) -> String {
         full.replacingOccurrences(of: " dB", with: "")
-    }
-
-    private static func midiNoteLabel(_ midi: Int) -> String {
-        let names = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"]
-        let name = names[((midi % 12) + 12) % 12]
-        let octave = (midi / 12) - 1
-        return "\(name)\(octave)"
     }
 }
 
@@ -776,6 +996,94 @@ public struct AidaSignalChainStrip: View {
     }
 }
 
+/// Compact Standalone-only (`standaloneAudio != nil`) audio-input status & arm strip
+/// allowing immediate mic/interface activation right on launch without opening `I/O`.
+private struct AidaStandaloneInputBanner: View {
+    @ObservedObject var audio: AidaStandaloneAudioManager
+    let compact: Bool
+    let onOpenIO: () -> Void
+
+    var body: some View {
+        let statusColor: Color = audio.isInputEnabled
+            ? AidaTheme.acidLimeFocus
+            : (audio.permissionDenied ? AidaTheme.muteRed : AidaTheme.warnAmber)
+        let statusTitle: String = {
+            if audio.isInputEnabled {
+                return String(
+                    format: "INPUT LIVE · %.0f kHz · %.1f ms",
+                    audio.sampleRateHz / 1000.0,
+                    audio.estimatedRoundTripLatencyMs
+                )
+            }
+            if audio.permissionDenied {
+                return "MIC ACCESS DENIED · CHECK SETTINGS"
+            }
+            if audio.audioUnit == nil {
+                return "INITIALIZING DSP ENGINE..."
+            }
+            return "AUDIO INPUT MUTED"
+        }()
+
+        HStack(spacing: 8) {
+            Button {
+                audio.toggleAudioInput()
+                AidaHaptics.lightTap()
+            } label: {
+                HStack(spacing: 6) {
+                    Circle()
+                        .fill(statusColor)
+                        .frame(width: 8, height: 8)
+                    Image(systemName: audio.isInputEnabled ? "mic.fill" : "mic.slash")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(statusColor)
+                    Text(statusTitle)
+                        .font(AidaTheme.monoReadoutFont(11, weight: .semibold))
+                        .foregroundStyle(AidaTheme.silkscreenIvory)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                    Spacer(minLength: 4)
+                    Text(audio.isInputEnabled ? "MUTE" : "ARM INPUT")
+                        .font(AidaTheme.silkscreenFont(11, weight: .bold))
+                        .foregroundStyle(audio.isInputEnabled ? AidaTheme.silkscreenIvory : AidaTheme.baffleDarkInk)
+                        .padding(.horizontal, 10)
+                        .frame(minHeight: compact ? 28 : 32)
+                        .background(
+                            audio.isInputEnabled ? AidaTheme.pillSurface : AidaTheme.acidLimeFocus,
+                            in: RoundedRectangle(cornerRadius: 6)
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 6)
+                                .strokeBorder(
+                                    audio.isInputEnabled ? AidaTheme.pillBorder : AidaTheme.acidLimeBright,
+                                    lineWidth: 1
+                                )
+                        )
+                }
+                .frame(maxWidth: .infinity, minHeight: compact ? 36 : 44)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(audio.audioUnit == nil)
+            .accessibilityLabel(audio.isInputEnabled ? "Mute audio input" : "Enable audio input")
+
+            Button(action: onOpenIO) {
+                Image(systemName: "slider.horizontal.3")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(AidaTheme.silkscreenBrass)
+                    .frame(width: 44, height: compact ? 36 : 44)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Audio session and I/O settings")
+        }
+        .padding(.horizontal, 10)
+        .background(audio.isInputEnabled ? AidaTheme.pillActiveOlive.opacity(0.45) : AidaTheme.chainStripBg)
+        .overlay(alignment: .bottom) {
+            Rectangle().fill(AidaTheme.barBorder).frame(height: 1)
+        }
+    }
+}
+
 /// Standalone `AVAudioSession` low-latency configuration card (`PlayAndRecord`, `< 10 ms` RT target).
 public struct AidaStandaloneSessionCard: View {
     @ObservedObject var audio: AidaStandaloneAudioManager
@@ -848,6 +1156,96 @@ public struct AidaStandaloneSessionCard: View {
                     .buttonStyle(.plain)
                 }
             }
+
+            HStack(spacing: 8) {
+                Text("INPUT CH")
+                    .font(AidaTheme.silkscreenFont(11, weight: .bold))
+                    .foregroundStyle(AidaTheme.silkscreenMuted)
+                ForEach([(0, "CH 1+2"), (1, "CH 1"), (2, "CH 2")], id: \.0) { mode, label in
+                    let active = audio.inputChannelMode == mode
+                    Button {
+                        audio.selectInputChannelMode(mode)
+                    } label: {
+                        Text(label)
+                            .font(AidaTheme.monoReadoutFont(11, weight: .semibold))
+                            .foregroundStyle(AidaTheme.silkscreenIvory)
+                            .frame(maxWidth: .infinity, minHeight: 40)
+                            .background(
+                                active ? AidaTheme.pillActiveOlive : AidaTheme.slotRecess,
+                                in: RoundedRectangle(cornerRadius: 6)
+                            )
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 6)
+                                    .strokeBorder(
+                                        active ? AidaTheme.acidLime : AidaTheme.slotBorder,
+                                        lineWidth: 1
+                                    )
+                            )
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+
+            if !audio.availableInputs.isEmpty {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("INPUT DEVICE")
+                        .font(AidaTheme.silkscreenFont(11, weight: .bold))
+                        .foregroundStyle(AidaTheme.silkscreenMuted)
+                    ForEach(audio.availableInputs, id: \.uid) { port in
+                        let active = audio.activeInputPortUID == port.uid
+                        Button {
+                            audio.selectInputPort(port)
+                        } label: {
+                            HStack {
+                                Image(systemName: active ? "checkmark.circle.fill" : "circle")
+                                    .foregroundStyle(active ? AidaTheme.acidLime : AidaTheme.silkscreenMuted)
+                                Text(port.portName)
+                                    .font(AidaTheme.monoReadoutFont(12))
+                                    .foregroundStyle(AidaTheme.silkscreenIvory)
+                                Spacer()
+                            }
+                            .padding(.horizontal, 10)
+                            .frame(minHeight: 40)
+                            .background(
+                                active ? AidaTheme.pillActiveOlive : AidaTheme.slotRecess,
+                                in: RoundedRectangle(cornerRadius: 6)
+                            )
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 6)
+                                    .strokeBorder(
+                                        active ? AidaTheme.acidLime : AidaTheme.slotBorder,
+                                        lineWidth: 1
+                                    )
+                            )
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+
+            Button {
+                audio.toggleTestTone()
+            } label: {
+                HStack {
+                    Image(systemName: audio.isTestToneEnabled ? "waveform.circle.fill" : "waveform.circle")
+                    Text(audio.isTestToneEnabled ? "Stop 220 Hz Test Tone" : "Play 220 Hz Test Tone (Verify DSP/Output)")
+                        .font(AidaTheme.silkscreenFont(11, weight: .bold))
+                }
+                .foregroundStyle(AidaTheme.silkscreenIvory)
+                .frame(maxWidth: .infinity, minHeight: 40)
+                .background(
+                    audio.isTestToneEnabled ? AidaTheme.pillActiveOlive : AidaTheme.slotRecess,
+                    in: RoundedRectangle(cornerRadius: 6)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 6)
+                        .strokeBorder(
+                            audio.isTestToneEnabled ? AidaTheme.acidLime : AidaTheme.slotBorder,
+                            lineWidth: 1
+                        )
+                )
+            }
+            .buttonStyle(.plain)
 
             Text(audio.routeDescription)
                 .font(AidaTheme.monoReadoutFont(11))

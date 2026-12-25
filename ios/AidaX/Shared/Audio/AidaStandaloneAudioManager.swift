@@ -18,10 +18,18 @@ public final class AidaStandaloneAudioManager: ObservableObject {
     @Published public private(set) var bufferFrames: Int = 128
     @Published public private(set) var estimatedRoundTripLatencyMs: Double = 5.3
     @Published public private(set) var routeDescription: String = "Initializing..."
+    @Published public private(set) var availableInputs: [AVAudioSessionPortDescription] = []
+    @Published public private(set) var activeInputPortUID: String?
+    /// 0 = Ch 1+2 (Mix), 1 = Ch 1, 2 = Ch 2
+    @Published public private(set) var inputChannelMode: Int = 0
+    @Published public private(set) var isTestToneEnabled: Bool = false
 
-    private let engine = AVAudioEngine()
+    private var engine = AVAudioEngine()
+    private var inputMixer = AVAudioMixerNode()
     private var avAudioUnitNode: AVAudioUnit?
-    private var observers: [NSObjectProtocol] = []
+    private var preferredInputUID: String?
+    nonisolated(unsafe) private var observers: [NSObjectProtocol] = []
+    private var lastConfigureTimestamp: Date = .distantPast
 
     public init() {
         AUAudioUnit.registerSubclass(
@@ -31,6 +39,7 @@ public final class AidaStandaloneAudioManager: ObservableObject {
             version: 0x0001_0200
         )
         refreshPermissionStatus()
+        refreshAvailableInputs()
         registerSessionNotifications()
         instantiateInProcessAudioUnit()
     }
@@ -79,8 +88,42 @@ public final class AidaStandaloneAudioManager: ObservableObject {
         if isInputEnabled {
             configureAndStartEngine(withInput: true)
         } else {
-            updateTelemetryFromSession()
+            let rate = sampleRateHz > 0 ? sampleRateHz : 48_000.0
+            estimatedRoundTripLatencyMs = (Double(frames) * 2.0 / rate) * 1000.0
         }
+    }
+
+    public func selectInputPort(_ port: AVAudioSessionPortDescription) {
+        preferredInputUID = port.uid
+        activeInputPortUID = port.uid
+        let session = AVAudioSession.sharedInstance()
+        try? session.setCategory(.playAndRecord, mode: .measurement, options: [.defaultToSpeaker])
+        try? session.setPreferredInput(port)
+        if isInputEnabled {
+            configureAndStartEngine(withInput: true)
+        } else {
+            refreshAvailableInputs()
+        }
+    }
+
+    public func selectInputChannelMode(_ mode: Int) {
+        let clamped = max(0, min(2, mode))
+        inputChannelMode = clamped
+        audioUnit?.setInputChannelMode(UInt32(clamped))
+    }
+
+    public func toggleTestTone() {
+        isTestToneEnabled.toggle()
+        audioUnit?.setTestToneEnabled(isTestToneEnabled)
+        if isTestToneEnabled && !isInputEnabled {
+            enableAudioInput()
+        }
+    }
+
+    public func refreshAvailableInputs() {
+        let session = AVAudioSession.sharedInstance()
+        availableInputs = session.availableInputs ?? []
+        activeInputPortUID = session.currentRoute.inputs.first?.uid ?? preferredInputUID
     }
 
     private func refreshPermissionStatus() {
@@ -124,47 +167,76 @@ public final class AidaStandaloneAudioManager: ObservableObject {
     private func configureAndStartEngine(withInput: Bool) {
         guard let avUnit = avAudioUnitNode else { return }
         let session = AVAudioSession.sharedInstance()
+        lastConfigureTimestamp = Date()
 
         do {
-            try session.setCategory(
-                .playAndRecord,
-                mode: .measurement,
-                options: [.defaultToSpeaker, .allowBluetoothA2DP, .mixWithOthers]
-            )
+            if session.category != .playAndRecord || session.mode != .default {
+                try session.setCategory(
+                    .playAndRecord,
+                    mode: .default,
+                    options: [.defaultToSpeaker]
+                )
+            }
             try session.setPreferredSampleRate(48_000.0)
             let desiredDuration = Double(bufferFrames) / 48_000.0
             try session.setPreferredIOBufferDuration(desiredDuration)
             try session.setActive(true)
 
-            engine.stop()
-            engine.reset()
-            if avUnit.engine == nil {
-                engine.attach(avUnit)
+            if let uid = preferredInputUID,
+               session.currentRoute.inputs.first?.uid != uid,
+               let port = session.availableInputs?.first(where: { $0.uid == uid }) {
+                try? session.setPreferredInput(port)
             }
+
+            engine.stop()
+            if avUnit.engine != nil {
+                engine.detach(avUnit)
+            }
+            if inputMixer.engine != nil {
+                engine.detach(inputMixer)
+            }
+            engine = AVAudioEngine()
+            inputMixer = AVAudioMixerNode()
+            engine.attach(inputMixer)
+            engine.attach(avUnit)
 
             let hwRate = session.sampleRate > 0 ? session.sampleRate : 48_000.0
             guard let stereoFormat = AVAudioFormat(standardFormatWithSampleRate: hwRate, channels: 2) else {
                 return
             }
 
+            var hasLiveInput = false
             if withInput {
                 let inputNode = engine.inputNode
                 let inputHWFormat = inputNode.inputFormat(forBus: 0)
-                if inputHWFormat.channelCount > 0 {
-                    let bridgeFormat = AVAudioFormat(
-                        standardFormatWithSampleRate: inputHWFormat.sampleRate > 0 ? inputHWFormat.sampleRate : hwRate,
-                        channels: min(max(inputHWFormat.channelCount, 1), 2)
-                    ) ?? stereoFormat
-                    engine.connect(inputNode, to: avUnit, format: bridgeFormat)
+                let inputOutFormat = inputNode.outputFormat(forBus: 0)
+                if inputHWFormat.channelCount > 0 || inputOutFormat.channelCount > 0 {
+                    engine.connect(inputNode, to: inputMixer, format: nil)
+                    engine.connect(inputMixer, to: avUnit, format: stereoFormat)
+                    inputMixer.outputVolume = 1.0
+                    hasLiveInput = true
                 }
             }
             engine.connect(avUnit, to: engine.mainMixerNode, format: stereoFormat)
+            engine.connect(engine.mainMixerNode, to: engine.outputNode, format: nil)
+            engine.mainMixerNode.outputVolume = 1.0
 
             engine.prepare()
             try engine.start()
+            lastConfigureTimestamp = Date()
 
-            isInputEnabled = withInput
-            updateTelemetryFromSession()
+            audioUnit?.setInputChannelMode(UInt32(inputChannelMode))
+            audioUnit?.setTestToneEnabled(isTestToneEnabled)
+            refreshAvailableInputs()
+
+            if withInput && !hasLiveInput {
+                isInputEnabled = false
+                sampleRateHz = hwRate
+                routeDescription = "No audio input device — DSP output active"
+            } else {
+                isInputEnabled = withInput
+                updateTelemetryFromSession()
+            }
         } catch {
             isInputEnabled = false
             routeDescription = "Audio session error: \(error.localizedDescription)"
@@ -224,10 +296,28 @@ public final class AidaStandaloneAudioManager: ObservableObject {
             forName: AVAudioSession.routeChangeNotification,
             object: AVAudioSession.sharedInstance(),
             queue: .main
-        ) { [weak self] _ in
+        ) { [weak self] note in
+            let rawReason = note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt
             Task { @MainActor in
                 guard let self else { return }
-                if self.isInputEnabled {
+                self.refreshAvailableInputs()
+                guard self.isInputEnabled else { return }
+                let reason = rawReason.flatMap(AVAudioSession.RouteChangeReason.init(rawValue:))
+                let recentlyConfigured = Date().timeIntervalSince(self.lastConfigureTimestamp) < 1.5
+                switch reason {
+                case .newDeviceAvailable, .oldDeviceUnavailable, .wakeFromSleep:
+                    if !recentlyConfigured {
+                        self.configureAndStartEngine(withInput: true)
+                    } else {
+                        self.updateTelemetryFromSession()
+                    }
+                case .categoryChange, .override, .routeConfigurationChange:
+                    if !recentlyConfigured && !self.engine.isRunning {
+                        self.configureAndStartEngine(withInput: true)
+                    } else {
+                        self.updateTelemetryFromSession()
+                    }
+                default:
                     self.updateTelemetryFromSession()
                 }
             }
