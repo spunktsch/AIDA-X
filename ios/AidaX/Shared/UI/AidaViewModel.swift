@@ -194,6 +194,7 @@ public final class AidaViewModel: ObservableObject {
     @Published public private(set) var selectedCabinetIndex: Int = 0
 
     @Published public var activeDocumentPicker: AidaFileSlotKind?
+    @Published public var pendingDocumentPicker: AidaFileSlotKind?
     @Published public var showRigsSheet: Bool = false
     @Published public var showTunerOverlay: Bool = false
     @Published public var showFineTuneSheet: Bool = false
@@ -502,6 +503,12 @@ public final class AidaViewModel: ObservableObject {
 
     // MARK: - Model & Cabinet IR Loading (`UIDocumentPickerViewController` + `<`/`>` Steppers)
 
+    public func presentPendingDocumentPickerIfNeeded() {
+        guard let pending = pendingDocumentPicker else { return }
+        pendingDocumentPicker = nil
+        activeDocumentPicker = pending
+    }
+
     public func handleImportedDocument(url: URL, slot: AidaFileSlotKind) {
         loaderErrorBanner = nil
         refreshStoredPresets()
@@ -530,12 +537,14 @@ public final class AidaViewModel: ObservableObject {
 
     public func selectModelPreset(at index: Int) {
         guard modelPresets.indices.contains(index) else { return }
+        loaderErrorBanner = nil
         selectedModelIndex = index
         _ = audioUnit?.loadModel(pathOrDefault: modelPresets[index].stateValue)
     }
 
     public func selectCabinetPreset(at index: Int) {
         guard cabinetPresets.indices.contains(index) else { return }
+        loaderErrorBanner = nil
         selectedCabinetIndex = index
         _ = audioUnit?.loadCabinet(pathOrDefault: cabinetPresets[index].stateValue)
     }

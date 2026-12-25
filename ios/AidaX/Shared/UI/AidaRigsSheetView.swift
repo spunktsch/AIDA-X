@@ -107,8 +107,8 @@ public struct AidaRigsSheetView: View {
                         }
                     }
                     Button {
+                        viewModel.pendingDocumentPicker = .neuralModel
                         onDismiss()
-                        viewModel.activeDocumentPicker = .neuralModel
                     } label: {
                         Label("Import Amp Model (.aidax / .json)", systemImage: "plus.circle")
                             .foregroundStyle(AidaTheme.acidLime)
@@ -138,8 +138,8 @@ public struct AidaRigsSheetView: View {
                         }
                     }
                     Button {
+                        viewModel.pendingDocumentPicker = .cabinetIR
                         onDismiss()
-                        viewModel.activeDocumentPicker = .cabinetIR
                     } label: {
                         Label("Import Cabinet IR (.wav / .flac)", systemImage: "plus.circle")
                             .foregroundStyle(AidaTheme.acidLime)

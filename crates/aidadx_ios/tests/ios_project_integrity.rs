@@ -84,7 +84,8 @@ fn ios_xcodegen_plists_and_swift_sources_match_auv3_and_ffi_contracts() {
     let theme_swift = fs::read_to_string(ios_root.join("Shared/UI/AidaTheme.swift")).unwrap();
     let vm_swift = fs::read_to_string(ios_root.join("Shared/UI/AidaViewModel.swift")).unwrap();
     assert!(shell_swift.contains("AidaSignalChainStrip"));
-    assert!(shell_swift.contains("AidaAxMonogramShape"));
+    assert!(shell_swift.contains("baffleHeroBanner"));
+    assert!(shell_swift.contains("ipadStudioStage"));
     assert!(shell_swift.contains("\"Rigs\""));
     assert!(shell_swift.contains("\"Tuner\""));
     assert!(shell_swift.contains("\"Tap\""));
@@ -143,6 +144,41 @@ fn ios_xcodegen_plists_and_swift_sources_match_auv3_and_ffi_contracts() {
 
     let project_yml = fs::read_to_string(ios_root.join("project.yml")).unwrap();
     assert!(project_yml.contains("AVKit.framework"));
+
+    // 9. Standalone iOS physical-device readiness, signing & mono/stereo pull contracts
+    let assets_root_json =
+        fs::read_to_string(ios_root.join("AidaXApp/Assets.xcassets/Contents.json")).unwrap();
+    assert!(assets_root_json.contains("\"version\""));
+    let appicon_json = fs::read_to_string(
+        ios_root.join("AidaXApp/Assets.xcassets/AppIcon.appiconset/Contents.json"),
+    )
+    .unwrap();
+    assert!(appicon_json.contains("AppIcon-1024.png"));
+    assert!(ios_root
+        .join("AidaXApp/Assets.xcassets/AppIcon.appiconset/AppIcon-1024.png")
+        .is_file());
+
+    assert!(project_yml.contains("CODE_SIGN_STYLE: Automatic"));
+    assert!(!project_yml.contains("DEVELOPMENT_TEAM"));
+    assert!(!project_yml.contains("PROVISIONING_PROFILE_SPECIFIER"));
+    assert!(project_yml.contains("schemes:\n  AidaXApp:"));
+
+    for ent in [
+        "AidaXApp/AidaXApp.entitlements",
+        "AidaXAUv3/AidaXAUv3.entitlements",
+    ] {
+        let content = fs::read_to_string(ios_root.join(ent)).unwrap();
+        assert!(
+            !content.contains("com.apple.security.application-groups"),
+            "{ent} should not require com.apple.security.application-groups for Personal Team signing"
+        );
+    }
+
+    assert!(au_swift.contains("override var canProcessInPlace: Bool { false }"));
+    let kernel_m =
+        fs::read_to_string(ios_root.join("Shared/Bridging/AidaRealtimeKernel.m")).unwrap();
+    assert!(kernel_m.contains("scratch->input_channels"));
+    assert!(kernel_m.contains("(scratch->input_channels >= 2) ? 2 : 1"));
 
     assert!(repo_root.join("scripts/build-ios.sh").is_file());
     assert!(ios_root.join("project.yml").is_file());

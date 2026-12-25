@@ -19,18 +19,31 @@ extern "C" {
 /// Pre-allocated scratch buffers owned by `AidaAudioUnit` across `allocateRenderResources` /
 /// `deallocateRenderResources` so `AUInternalRenderBlock` never allocates on the audio thread.
 typedef struct AidaRenderScratch {
-    float *input_left;
-    float *input_right;
-    float *fallback_out_left;
-    float *fallback_out_right;
+    float * _Nullable input_left;
+    float * _Nullable input_right;
+    float * _Nullable fallback_out_left;
+    float * _Nullable fallback_out_right;
     uint32_t max_frames;
+    uint32_t input_channels;
+    /// 0 = Mix Ch1+Ch2 (default), 1 = Ch1 only, 2 = Ch2 only (fallback to Ch1 if mono).
+    uint32_t input_channel_mode;
+    /// Diagnostic counters updated on the audio thread.
+    uint32_t render_calls;
+    int32_t last_pull_status;
+    float last_peak_in;
+    float last_peak_out;
+    /// When non-zero, injects a -12 dB 220 Hz sine test tone into `inLeft`.
+    uint32_t test_tone_enabled;
+    float test_tone_phase;
 } AidaRenderScratch;
 
 /// Allocates `AidaRenderScratch` off the real-time thread (`allocateRenderResources`).
-bool AidaRenderScratchInit(AidaRenderScratch *scratch, uint32_t max_frames);
+bool AidaRenderScratchInit(AidaRenderScratch * _Nullable scratch,
+                           uint32_t max_frames,
+                           uint32_t input_channels);
 
 /// Frees `AidaRenderScratch` off the real-time thread (`deallocateRenderResources`).
-void AidaRenderScratchFree(AidaRenderScratch *scratch);
+void AidaRenderScratchFree(AidaRenderScratch * _Nullable scratch);
 
 /// Constructs a real-time safe `AUInternalRenderBlock` driving `aidadx_ios_graph_process_stereo`,
 /// applying `AURenderEventParameter` / `AURenderEventParameterRamp` events atomically, and
