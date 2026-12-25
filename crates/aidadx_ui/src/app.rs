@@ -4,6 +4,7 @@
 //! `16:9` bands (`StageLayout`).
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use egui::{
     Align2, Color32, ColorImage, Context, FontData, FontDefinitions, FontFamily, FontId, Id, Pos2,
@@ -11,18 +12,23 @@ use egui::{
 };
 
 use crate::assets::{decode_plate, FontAssetId, PlateAssetId};
-use crate::model::{FileSlotKind, ParamEditSink, UiModel, FACEPLATE_KNOBS, FACEPLATE_SWITCHES};
+use crate::model::{
+    format_drum_param_value, FileSlotKind, ParamEditSink, UiModel, FACEPLATE_KNOBS,
+    FACEPLATE_SWITCHES,
+};
 use crate::theme::{
-    StageLayout, ACID_LIME_BRIGHT, BAFFLE_BOT_BEVEL_START_UV, BAFFLE_INK, BAFFLE_INNER_BOT_UV,
-    BAFFLE_INNER_TOP_UV, BAFFLE_SUB_INK, BAFFLE_TOP_BEVEL_END_UV, BAFFLE_TOP_BEVEL_START_UV,
-    BAR_BORDER, CHASSIS_BAFFLE_TOP_UV, CHASSIS_FACEPLATE_TOP_UV, FACEPLATE_HEADERS,
-    HEADER_CHARCOAL, METER_GREEN, PILL_ACTIVE_OLIVE, SILKSCREEN_BRASS, SILKSCREEN_IVORY,
-    SILKSCREEN_MUTED, SLOT_BORDER, SLOT_BORDER_HOVER, SLOT_RECESS, STAGE_OBSIDIAN, TUNER_IN_TUNE,
+    compute_top_bar_drum_geometry, StageLayout, ACID_LIME, ACID_LIME_BRIGHT,
+    BAFFLE_BOT_BEVEL_START_UV, BAFFLE_INK, BAFFLE_INNER_BOT_UV, BAFFLE_INNER_TOP_UV,
+    BAFFLE_SUB_INK, BAFFLE_TOP_BEVEL_END_UV, BAFFLE_TOP_BEVEL_START_UV, BAR_BORDER,
+    CHASSIS_BAFFLE_TOP_UV, CHASSIS_FACEPLATE_TOP_UV, DRUM_HOST_SYNC_ACCENT, DRUM_HOST_SYNC_FILL,
+    FACEPLATE_HEADERS, HEADER_CHARCOAL, METER_GREEN, PILL_ACTIVE_OLIVE, SILKSCREEN_BRASS,
+    SILKSCREEN_IVORY, SILKSCREEN_MUTED, SLOT_BORDER, SLOT_BORDER_HOVER, SLOT_RECESS,
+    STAGE_OBSIDIAN, TUNER_IN_TUNE,
 };
 use crate::widgets::{
     draw_gear_icon, draw_tuning_fork_icon, paint_textured_rect_uv, AidaBatSwitch, AidaDelayBay,
-    AidaFineTuneBar, AidaGateDrawer, AidaHeaderFileSlot, AidaKnob, AidaPowerJewel, AidaReverbBay,
-    AidaSignalChainStrip, AidaStandaloneSettingsModal, AidaTunerOverlay,
+    AidaDrumBay, AidaFineTuneBar, AidaGateDrawer, AidaHeaderFileSlot, AidaKnob, AidaPowerJewel,
+    AidaReverbBay, AidaSignalChainStrip, AidaStandaloneSettingsModal, AidaTunerOverlay,
 };
 
 /// Named `egui::FontFamily` key for `Lexend` display lettering.
@@ -214,7 +220,8 @@ impl AidaUiApp {
         model.poll_engine_outputs();
 
         if !ctx.wants_keyboard_input() {
-            let (toggle_tuner, pressed_esc) = ctx.input(|i| {
+            let no_focus = ctx.memory(|m| m.focused().is_none());
+            let (toggle_tuner, pressed_esc, pressed_space) = ctx.input(|i| {
                 let no_global_mod = !i.modifiers.ctrl
                     && !i.modifiers.command
                     && !i.modifiers.mac_cmd
@@ -235,13 +242,33 @@ impl AidaUiApp {
                                 && !modifiers.alt
                         )
                     });
-                (bare_t, i.key_pressed(egui::Key::Escape))
+                let bare_space = no_global_mod
+                    && no_focus
+                    && i.events.iter().any(|ev| {
+                        matches!(
+                            ev,
+                            egui::Event::Key {
+                                key: egui::Key::Space,
+                                pressed: true,
+                                repeat: false,
+                                modifiers,
+                                ..
+                            } if !modifiers.ctrl
+                                && !modifiers.command
+                                && !modifiers.mac_cmd
+                                && !modifiers.alt
+                        )
+                    });
+                (bare_t, i.key_pressed(egui::Key::Escape), bare_space)
             });
             if toggle_tuner {
                 model.toggle_tuner_active(sink);
             } else if pressed_esc {
                 if model.params.tuner.active {
                     model.set_tuner_active(false, sink);
+                } else if model.drum_bay_open {
+                    // Closing Drum Bay keeps drums playing in the background.
+                    model.set_drum_bay_open(false, sink);
                 } else if model.gate_bay_open {
                     model.gate_bay_open = false;
                 } else if model.delay_bay_open {
@@ -251,6 +278,8 @@ impl AidaUiApp {
                 } else if let Some(audio) = &mut model.standalone_audio {
                     audio.settings_open = false;
                 }
+            } else if pressed_space && model.can_space_toggle_drums() {
+                model.toggle_drum_play(sink);
             }
         }
 
@@ -285,10 +314,15 @@ impl AidaUiApp {
             });
 
         AidaStandaloneSettingsModal::new(&layout).show(ctx, model, sink);
+        AidaDrumBay::new(&layout).show(ctx, model, sink);
         AidaDelayBay::new(&layout).show(ctx, model, sink);
         AidaReverbBay::new(&layout).show(ctx, model, sink);
         AidaGateDrawer::new(&layout).show(ctx, model, sink);
         AidaTunerOverlay::new(&layout).show(ctx, model, sink);
+
+        if model.params.drums.play || model.drums.telemetry.playing || model.drum_bay_open {
+            ctx.request_repaint_after(Duration::from_millis(16));
+        }
     }
 }
 
@@ -345,14 +379,27 @@ fn draw_top_header_bar(
         SILKSCREEN_MUTED.to_color32(),
     );
 
-    let slot_h = (rect.height() * 0.72).max(24.0);
-    let slot_y = rect.center().y - slot_h * 0.5;
-    let slot_lbl_font = font_ui(layout.ui_font_px(0.0074));
-    let model_slot_rect = Rect::from_min_size(
-        Pos2::new(rect.left() + rect.width() * 0.188, slot_y),
-        Vec2::new(rect.width() * 0.237, slot_h),
+    let cpu_galley = ui.painter().layout_no_wrap(
+        "CPU".to_owned(),
+        font_ui(layout.ui_font_px(0.0076)),
+        SILKSCREEN_MUTED.to_color32(),
     );
-    painter.text(
+    let host_font = font_mono(layout.ui_font_px(0.0080));
+    let host_col = SILKSCREEN_MUTED.to_color32();
+    let full_host_galley = ui.painter().layout_no_wrap(
+        model.format_host_audio_status(),
+        host_font.clone(),
+        host_col,
+    );
+    let geom = compute_top_bar_drum_geometry(
+        layout.top_bar,
+        cpu_galley.size().x,
+        full_host_galley.size().x,
+    );
+
+    let slot_lbl_font = font_ui(layout.ui_font_px(0.0074));
+    let model_slot_rect = geom.model_slot.to_egui();
+    ui.painter().text(
         Pos2::new(model_slot_rect.left() - 8.0, rect.center().y),
         Align2::RIGHT_CENTER,
         "AMP",
@@ -362,10 +409,7 @@ fn draw_top_header_bar(
     AidaHeaderFileSlot::new(layout, model_slot_rect, FileSlotKind::NeuralModel, false)
         .show(ui, model, sink);
 
-    let cab_slot_rect = Rect::from_min_size(
-        Pos2::new(rect.left() + rect.width() * 0.505, slot_y),
-        Vec2::new(rect.width() * 0.235, slot_h),
-    );
+    let cab_slot_rect = geom.cab_slot.to_egui();
     ui.painter().text(
         Pos2::new(cab_slot_rect.left() - 8.0, rect.center().y),
         Align2::RIGHT_CENTER,
@@ -376,24 +420,10 @@ fn draw_top_header_bar(
     AidaHeaderFileSlot::new(layout, cab_slot_rect, FileSlotKind::CabinetIr, true)
         .show(ui, model, sink);
 
-    // Comp 3 Chromatic Tuner button (`TICKET-028`) positioned cleanly between CAB slot & host status.
-    let compact_header = rect.width() < 1080.0;
-    let tuner_w = if compact_header {
-        64.0
-    } else {
-        (rect.width() * 0.064).clamp(72.0, 84.0)
-    };
-    let tuner_h = (slot_h * 0.88).max(24.0);
-    let tuner_gap = if compact_header {
-        4.0
-    } else {
-        (rect.width() * 0.008).clamp(6.0, 10.0)
-    };
-    let tuner_x = cab_slot_rect.right() + tuner_gap;
-    let tuner_rect = Rect::from_min_size(
-        Pos2::new(tuner_x, rect.center().y - tuner_h * 0.5),
-        Vec2::new(tuner_w, tuner_h),
-    );
+    // Comp 3 Chromatic Tuner button (`TICKET-028`) positioned cleanly between CAB slot & DRUMS.
+    let compact_header = geom.compact_header;
+    let tuner_rect = geom.tuner_rect.to_egui();
+    let tuner_h = tuner_rect.height();
     let tuner_active = model.params.tuner.active;
     let tuner_resp = ui.interact(
         tuner_rect,
@@ -464,12 +494,230 @@ fn draw_top_header_bar(
         model.toggle_tuner_active(sink);
     }
 
-    let right_edge = rect.right() - if compact_header { 6.0 } else { pad_x };
-    let btn_w = (rect.width() * 0.020).max(24.0);
-    let reset_rect = Rect::from_min_size(
-        Pos2::new(right_edge - btn_w, rect.center().y - slot_h * 0.42),
-        Vec2::new(btn_w, slot_h * 0.84),
+    // Comp 3 Zone 1 `DRUMS` Split-Button (`TICKET-031`) right beside `TUNER`:
+    // Left hit-target: Play/Stop + pulsing Acid-Lime Beat LED.
+    // Right hit-target: `DRUMS` (+ tabular BPM readout at >= 1120px) opens/closes AidaDrumBay.
+    let drums_rect = geom.drums_rect.to_egui();
+    let drums_play_rect = geom.drums_play_rect.to_egui();
+    let drums_bay_rect = geom.drums_bay_rect.to_egui();
+    let drums_playing = model.params.drums.play || model.drums.telemetry.playing;
+    let drums_open = model.drum_bay_open;
+    let (drum_bpm, drum_host_sync) = model.drum_effective_bpm();
+
+    let play_resp = ui.interact(
+        drums_play_rect,
+        Id::new("top_drums_play_toggle"),
+        Sense::click().union(Sense::focusable_noninteractive()),
     );
+    let bay_resp = ui.interact(
+        drums_bay_rect,
+        Id::new("top_drums_bay_toggle"),
+        Sense::click().union(Sense::focusable_noninteractive()),
+    );
+    let drums_fill = if drums_open || drums_playing {
+        if drum_host_sync && drums_playing {
+            DRUM_HOST_SYNC_FILL.to_color32()
+        } else {
+            PILL_ACTIVE_OLIVE.to_color32()
+        }
+    } else {
+        SLOT_RECESS.to_color32()
+    };
+    let drums_border = if drums_open || drums_playing {
+        if drum_host_sync && drums_playing {
+            DRUM_HOST_SYNC_ACCENT.to_color32()
+        } else {
+            ACID_LIME.to_color32()
+        }
+    } else if play_resp.hovered() || bay_resp.hovered() {
+        SLOT_BORDER_HOVER.to_color32()
+    } else {
+        SLOT_BORDER.to_color32()
+    };
+    ui.painter()
+        .rect_filled(drums_rect, Rounding::same(5.0), drums_fill);
+    // Independent per-half hover tint (Play half vs Bay half)
+    if play_resp.hovered() {
+        ui.painter().rect_filled(
+            drums_play_rect,
+            Rounding {
+                nw: 5.0,
+                sw: 5.0,
+                ne: 0.0,
+                se: 0.0,
+            },
+            Color32::from_rgba_unmultiplied(158, 249, 2, 26),
+        );
+    }
+    if bay_resp.hovered() {
+        ui.painter().rect_filled(
+            drums_bay_rect,
+            Rounding {
+                nw: 0.0,
+                sw: 0.0,
+                ne: 5.0,
+                se: 5.0,
+            },
+            Color32::from_rgba_unmultiplied(219, 216, 206, 16),
+        );
+    }
+    ui.painter().rect_stroke(
+        drums_rect,
+        Rounding::same(5.0),
+        Stroke::new(
+            if drums_open || drums_playing {
+                1.25_f32
+            } else {
+                1.0_f32
+            },
+            drums_border,
+        ),
+    );
+    // Split divider between Play/LED and DRUMS label
+    ui.painter().line_segment(
+        [
+            Pos2::new(drums_play_rect.right(), drums_rect.top() + 3.0),
+            Pos2::new(drums_play_rect.right(), drums_rect.bottom() - 3.0),
+        ],
+        Stroke::new(1.0_f32, BAR_BORDER.to_color32()),
+    );
+    // Per-half keyboard focus ring
+    if play_resp.has_focus() {
+        ui.painter().rect_stroke(
+            drums_play_rect.expand(1.5),
+            Rounding::same(5.5),
+            Stroke::new(1.5_f32, ACID_LIME_BRIGHT.to_color32()),
+        );
+    }
+    if bay_resp.has_focus() {
+        ui.painter().rect_stroke(
+            drums_bay_rect.expand(1.5),
+            Rounding::same(5.5),
+            Stroke::new(1.5_f32, ACID_LIME_BRIGHT.to_color32()),
+        );
+    }
+
+    // Left target: pulsing Acid-Lime Beat LED (+ soft glow halo) + Play/Stop glyph
+    let led_pos = Pos2::new(drums_play_rect.left() + 6.5, drums_play_rect.center().y);
+    let led_flash = model.drums.beat_led_flash.clamp(0.0, 1.0);
+    let led_col = if drums_playing {
+        if led_flash > 0.35 {
+            ACID_LIME_BRIGHT.to_color32()
+        } else {
+            ACID_LIME.to_color32()
+        }
+    } else {
+        Color32::from_rgb(0x36, 0x35, 0x30)
+    };
+    if drums_playing && led_flash > 0.05 {
+        let glow_alpha = (led_flash * 72.0).round().clamp(0.0, 255.0) as u8;
+        ui.painter().circle_filled(
+            led_pos,
+            4.5 + led_flash * 2.0,
+            Color32::from_rgba_unmultiplied(158, 249, 2, glow_alpha),
+        );
+    }
+    ui.painter()
+        .circle_filled(led_pos, if drums_playing { 2.6 + led_flash * 0.9 } else { 2.3 }, led_col);
+    ui.painter().text(
+        Pos2::new(drums_play_rect.right() - 8.0, drums_play_rect.center().y),
+        Align2::CENTER_CENTER,
+        if drums_playing { "■" } else { "▶" },
+        font_ui(11.0),
+        if drums_playing || play_resp.hovered() {
+            ACID_LIME.to_color32()
+        } else {
+            SILKSCREEN_BRASS.to_color32()
+        },
+    );
+
+    // Right target: DRUMS label + hairline divider + optional tabular BPM at >= 1120px
+    let drums_label_col = if drums_open || drums_playing || bay_resp.hovered() {
+        SILKSCREEN_IVORY.to_color32()
+    } else {
+        SILKSCREEN_BRASS.to_color32()
+    };
+    if geom.show_drums_bpm {
+        ui.painter().text(
+            Pos2::new(drums_bay_rect.left() + 6.0, drums_bay_rect.center().y),
+            Align2::LEFT_CENTER,
+            "DRUMS",
+            font_ui(layout.ui_font_px(0.0074)),
+            drums_label_col,
+        );
+        let bpm_sep_x = (drums_bay_rect.right() - 32.0).max(drums_bay_rect.left() + 44.0);
+        ui.painter().line_segment(
+            [
+                Pos2::new(bpm_sep_x, drums_bay_rect.top() + 5.0),
+                Pos2::new(bpm_sep_x, drums_bay_rect.bottom() - 5.0),
+            ],
+            Stroke::new(1.0_f32, BAR_BORDER.to_color32()),
+        );
+        let bpm_txt = format!("{drum_bpm:.0}");
+        ui.painter().text(
+            Pos2::new(drums_bay_rect.right() - 6.0, drums_bay_rect.center().y),
+            Align2::RIGHT_CENTER,
+            bpm_txt,
+            font_mono(layout.ui_font_px(0.0076)),
+            if drum_host_sync {
+                DRUM_HOST_SYNC_ACCENT.to_color32()
+            } else if drums_playing {
+                ACID_LIME.to_color32()
+            } else {
+                SILKSCREEN_MUTED.to_color32()
+            },
+        );
+    } else {
+        ui.painter().text(
+            drums_bay_rect.center(),
+            Align2::CENTER_CENTER,
+            "DRUMS",
+            font_ui(layout.ui_font_px(0.0074)),
+            drums_label_col,
+        );
+    }
+
+    let groove_name = if model.drums.is_custom {
+        "Custom*".to_owned()
+    } else {
+        format_drum_param_value(
+            aidadx_core::pipeline::drums::DrumParamId::PatternIdx,
+            f32::from(model.params.drums.pattern_idx),
+        )
+    };
+    let sync_tag = if drum_host_sync { " (HOST)" } else { "" };
+    let rate_tag = if model.params.drums.rate_mult
+        != aidadx_core::pipeline::drums::DrumRateMult::Normal
+    {
+        format!(" [{}]", model.params.drums.rate_mult.label())
+    } else {
+        String::new()
+    };
+    let play_tip = if drums_playing {
+        format!("Stop Drum Machine — {groove_name} @ {drum_bpm:.1} BPM{rate_tag}{sync_tag}")
+    } else {
+        format!("Start Drum Machine — {groove_name} @ {drum_bpm:.1} BPM{rate_tag}{sync_tag}")
+    };
+    let bay_tip = format!(
+        "Open / close Rock & Metal Drum Sequencer Bay — {groove_name} @ {drum_bpm:.1} BPM{rate_tag}{sync_tag}"
+    );
+    let play_resp = play_resp.on_hover_text(play_tip);
+    let bay_resp = bay_resp.on_hover_text(bay_tip);
+    if play_resp.clicked()
+        || (play_resp.has_focus()
+            && ui.input(|i| i.key_pressed(egui::Key::Space) || i.key_pressed(egui::Key::Enter)))
+    {
+        model.toggle_drum_play(sink);
+    }
+    if bay_resp.clicked()
+        || (bay_resp.has_focus()
+            && ui.input(|i| i.key_pressed(egui::Key::Space) || i.key_pressed(egui::Key::Enter)))
+    {
+        model.set_drum_bay_open(!drums_open, sink);
+    }
+
+    let reset_rect = geom.reset_rect.to_egui();
+    let slot_h = geom.model_slot.h;
     let settings_open = model
         .standalone_audio
         .as_ref()
@@ -515,40 +763,14 @@ fn draw_top_header_bar(
         || (reset_resp.has_focus()
             && ui.input(|i| i.key_pressed(egui::Key::Space) || i.key_pressed(egui::Key::Enter)))
     {
-        if let Some(audio) = &mut model.standalone_audio {
-            let next_open = !audio.settings_open;
-            audio.settings_open = next_open;
-            if next_open {
-                model.gate_bay_open = false;
-                model.delay_bay_open = false;
-                model.reverb_bay_open = false;
-                if model.params.tuner.active {
-                    model.set_tuner_active(false, sink);
-                }
-            }
+        if model.standalone_audio.is_some() {
+            model.set_standalone_settings_open(!settings_open, sink);
         } else {
             model.reset_all_parameters(sink);
         }
     }
 
-    let cpu_bar_w = if compact_header {
-        22.0
-    } else {
-        (rect.width() * 0.024).max(26.0)
-    };
-    let cpu_bar_h = (rect.height() * 0.16).max(6.0);
-    let cpu_gap = if compact_header {
-        5.0
-    } else {
-        rect.width() * 0.008
-    };
-    let cpu_bar_rect = Rect::from_min_size(
-        Pos2::new(
-            reset_rect.left() - cpu_gap - cpu_bar_w,
-            rect.center().y - cpu_bar_h * 0.5,
-        ),
-        Vec2::new(cpu_bar_w, cpu_bar_h),
-    );
+    let cpu_bar_rect = geom.cpu_bar_rect.to_egui();
     ui.painter().rect_filled(
         cpu_bar_rect,
         Rounding::same(2.0),
@@ -568,55 +790,27 @@ fn draw_top_header_bar(
         ui.painter()
             .rect_filled(fill_rect, Rounding::same(1.0), METER_GREEN.to_color32());
     }
-    let cpu_label_pos = Pos2::new(
-        cpu_bar_rect.left() - if compact_header { 4.0 } else { 6.0 },
-        rect.center().y,
-    );
-    let cpu_galley = ui.painter().layout_no_wrap(
-        "CPU".to_owned(),
-        font_ui(layout.ui_font_px(0.0076)),
-        SILKSCREEN_MUTED.to_color32(),
-    );
-    let cpu_left = cpu_label_pos.x - cpu_galley.size().x;
     ui.painter().galley(
-        Pos2::new(cpu_left, rect.center().y - cpu_galley.size().y * 0.5),
+        Pos2::new(
+            geom.cpu_label_left,
+            rect.center().y - cpu_galley.size().y * 0.5,
+        ),
         cpu_galley,
         SILKSCREEN_MUTED.to_color32(),
     );
 
-    let host_gap = if compact_header {
-        6.0
+    let host_galley = if geom.use_full_host_status {
+        full_host_galley
     } else {
-        rect.width() * 0.012
-    };
-    let host_right = cpu_left - host_gap;
-    let host_font = font_mono(layout.ui_font_px(0.0080));
-    let host_col = SILKSCREEN_MUTED.to_color32();
-    let host_galley = if compact_header {
         ui.painter().layout_no_wrap(
             model.format_host_audio_status_compact(),
             host_font,
             host_col,
         )
-    } else {
-        let full = ui.painter().layout_no_wrap(
-            model.format_host_audio_status(),
-            host_font.clone(),
-            host_col,
-        );
-        if host_right - full.size().x >= tuner_rect.right() + 8.0 {
-            full
-        } else {
-            ui.painter().layout_no_wrap(
-                model.format_host_audio_status_compact(),
-                host_font,
-                host_col,
-            )
-        }
     };
     ui.painter().galley(
         Pos2::new(
-            host_right - host_galley.size().x,
+            geom.host_right - host_galley.size().x,
             rect.center().y - host_galley.size().y * 0.5,
         ),
         host_galley,

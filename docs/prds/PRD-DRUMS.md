@@ -2,7 +2,7 @@
 
 **Status:** Draft (MVP Backlog)  
 **Target Crate(s):** `aidadx_core` (Lock-Free Drum Sampler + Step Sequencer + SMF MIDI Parser), `aidadx_plugin` (Loader/Handoff/Transport/Params), `aidadx_ui` (Comp 3 Groove & Sequencer Drawer), `aidadx_ios` / `aidadx_web`  
-**Tracking Ticket:** `tickets/dsp/backlog/TICKET-031.md`  
+**Tracking Ticket:** `tickets/dsp/active/TICKET-031.md`  
 **Author:** AIDA-X Engineering  
 **Last Updated:** 2026-12-21  
 
@@ -168,25 +168,28 @@ Every pad supports **stereo or mono samples**, **per-pad Volume (`-inf..+6 dB`)*
 
 ## 5. Parameter & State Specification
 
-Appended after Reverb parameters (`56..=75`) to maintain full backward compatibility with all existing presets.
+Appended after Reverb parameters (`56..=75`) and reserved slot `76` (`OVERSAMPLING_ID`, `TICKET-043`) to maintain full backward compatibility with all existing presets and avoid merge collisions.
 
 | # | Symbol | Name | Kind | Min | Max | Default | Legacy Default | Unit |
 |---|---|---|---|---|---|---|---|---|
-| 76 | `DRUM_PLAY` | Drum Play / Stop | Bool | 0 | 1 | `0` (Stopped) | `0` | — |
-| 77 | `DRUM_HOST_SYNC` | Host Transport Sync | Bool | 0 | 1 | `1` (Sync) | `1` | — |
-| 78 | `DRUM_BPM` | Internal Tempo | Float | 40.0 | 260.0 | `135.0` | `135.0` | BPM |
-| 79 | `DRUM_LEVEL` | Drum Master Level | Float | -60.0 | 6.0 | `-6.0` | `-6.0` | dB |
-| 80 | `DRUM_SMASH` | Bus Smash / Glue | Float | 0.0 | 100.0 | `35.0` | `35.0` | % |
-| 81 | `DRUM_ROOM` | Drum Room | Float | 0.0 | 100.0 | `20.0` | `20.0` | % |
-| 82 | `DRUM_SWING` | Swing | Float | 0.0 | 50.0 | `0.0` | `0.0` | % |
-| 83 | `DRUM_HUMANIZE` | Humanize | Float | 0.0 | 100.0 | `25.0` | `25.0` | % |
-| 84 | `DRUM_RATE_MULT` | Half / Normal / Double | Enum | 0 | 2 | `1` (`1x`) | `1` | — |
-| 85 | `DRUM_PATTERN_IDX` | Preset Pattern | Enum | 0 | 10 | `4` (`Double-Kick`) | `4` | — |
+| 77 | `DRUM_PLAY` | Drum Play / Stop | Bool | 0 | 1 | `0` (Stopped) | `0` | — |
+| 78 | `DRUM_HOST_SYNC` | Host Transport Sync | Bool | 0 | 1 | `1` (Sync) | `1` | — |
+| 79 | `DRUM_BPM` | Internal Tempo | Float | 40.0 | 260.0 | `135.0` | `135.0` | BPM |
+| 80 | `DRUM_LEVEL` | Drum Master Level | Float | -60.0 | 6.0 | `-6.0` | `-6.0` | dB |
+| 81 | `DRUM_SMASH` | Bus Smash / Glue | Float | 0.0 | 100.0 | `35.0` | `35.0` | % |
+| 82 | `DRUM_ROOM` | Drum Room | Float | 0.0 | 100.0 | `20.0` | `20.0` | % |
+| 83 | `DRUM_SWING` | Swing | Float | 0.0 | 50.0 | `0.0` | `0.0` | % |
+| 84 | `DRUM_HUMANIZE` | Humanize | Float | 0.0 | 100.0 | `25.0` | `25.0` | % |
+| 85 | `DRUM_RATE_MULT` | Half / Normal / Double | Enum | 0 | 2 | `1` (`1x`) | `1` | — |
+| 86 | `DRUM_PATTERN_IDX` | Preset Pattern | Enum | 0 | 10 | `4` (`Double-Kick Metal`) | `4` | — |
+
+> Note: `DRUM_PATTERN_IDX` values `0..=9` select the 10 built-in Rock/Metal presets; value `10` selects the `Custom` user-edited pattern slot. Slot `76` is intentionally reserved for `OVERSAMPLING_ID` (`TICKET-043`).
 
 **Persisted State Keys (in `dpf_state.rs` / plugin state JSON):**
 - `"drum_kit_path"`: Path to custom `.aidax-kit.json` or per-pad sample map (`"default"` for bundled kit).
 - `"drum_midi_path"`: Path to loaded `.mid` groove file (if in MIDI Groove mode).
 - `"drum_pattern_json"`: Compact serialized user step-sequencer pattern (bars, time signature, active steps).
+- `"drum_config_json"`: Compact serialized non-automatable drum configuration (`count_in`, `bpm_locked`, `midi_map`, `use_midi_bpm`, `trim_silence`, `playback_source`, and per-pad `vol_db`/`pan`/`pitch_st`/`mute`/`solo`/`custom_sample_path`).
 
 ---
 

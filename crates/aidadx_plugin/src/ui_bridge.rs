@@ -2,6 +2,13 @@
 //! `nih_plug::prelude::ParamSetter`, [`crate::AidaParams`], and [`crate::FileLoader`]
 //! (`TICKET-007`).
 
+use std::sync::atomic::Ordering;
+
+use aidadx_core::pipeline::drums::{
+    DrumRateMult, DrumRuntimeConfig, StepPattern, DRUM_BPM_ID, DRUM_HOST_SYNC_ID, DRUM_HUMANIZE_ID,
+    DRUM_LEVEL_ID, DRUM_PARAMETERS, DRUM_PATTERN_IDX_ID, DRUM_PLAY_ID, DRUM_RATE_MULT_ID,
+    DRUM_ROOM_ID, DRUM_SMASH_ID, DRUM_SWING_ID,
+};
 use aidadx_core::pipeline::{
     DelayMode, DelaySubdiv, EqPosition, GateMode, GatePosition, MidType, ParameterIndex,
     ReverbColor, ReverbMode, TunerAccidentals, TunerDisplayMode, DELAY_BYPASS_ID, DELAY_DRIVE_ID,
@@ -22,11 +29,11 @@ use nih_plug::prelude::*;
 
 use crate::loader::{FileLoader, FileSource};
 use crate::parameters::{
-    AidaParams, DelayModeParam, DelaySubdivParam, EqPositionParam, ExtendedParamDescriptor,
-    GateModeParam, GatePosParam, MidTypeParam, ReverbColorParam, ReverbModeParam,
-    TunerAccidentalsParam, TunerDisplayModeParam,
+    AidaParams, DelayModeParam, DelaySubdivParam, DrumPatternParam, DrumRateMultParam,
+    EqPositionParam, ExtendedParamDescriptor, GateModeParam, GatePosParam, MidTypeParam,
+    ReverbColorParam, ReverbModeParam, TunerAccidentalsParam, TunerDisplayModeParam,
 };
-use crate::PluginHostTelemetry;
+use crate::{PluginDrumBridge, PluginHostTelemetry};
 
 fn extended_descriptor(id: u32) -> Option<&'static ExtendedParamDescriptor> {
     if (GATE_BYPASS_ID..=GATE_LOOKAHEAD_ID).contains(&id) {
@@ -37,23 +44,26 @@ fn extended_descriptor(id: u32) -> Option<&'static ExtendedParamDescriptor> {
         Some(&DELAY_PARAMETERS[(id - DELAY_BYPASS_ID) as usize])
     } else if (REVERB_BYPASS_ID..=REVERB_TRAILS_ID).contains(&id) {
         Some(&REVERB_PARAMETERS[(id - REVERB_BYPASS_ID) as usize])
+    } else if (DRUM_PLAY_ID..=DRUM_PATTERN_IDX_ID).contains(&id) {
+        Some(&DRUM_PARAMETERS[(id - DRUM_PLAY_ID) as usize])
     } else {
         None
     }
 }
 
 /// Optional callback invoked when the user clicks the folder `LOAD` icon in one of the
-/// top-bar file slots (`NeuralModel` or `CabinetIr`).
+/// top-bar file slots (`NeuralModel`, `CabinetIr`, `DrumMidi`, `DrumSample`, or `DrumKit`).
 pub type FileDialogTrigger<'a> = &'a mut dyn FnMut(FileSlotKind);
 
 /// Forwards `aidadx_ui` widget edit gestures (`begin_edit`, `set_parameter`, `end_edit`)
-/// directly to `nih-plug` host automation (`ParamSetter`) and dispatches `.json` / `.wav`
-/// file selection requests to [`FileLoader`].
+/// directly to `nih-plug` host automation (`ParamSetter`) and dispatches `.json` / `.wav` /
+/// `.mid` / `.aidax-kit.json` file selection requests to [`FileLoader`] and [`PluginDrumBridge`].
 pub struct NihPlugEditSink<'a, 'cx> {
     setter: &'a ParamSetter<'cx>,
     params: &'a AidaParams,
     loader: &'a FileLoader,
     telemetry: Option<&'a PluginHostTelemetry>,
+    drum_bridge: Option<&'a PluginDrumBridge>,
     on_open_dialog: Option<FileDialogTrigger<'a>>,
 }
 
@@ -69,6 +79,7 @@ impl<'a, 'cx> NihPlugEditSink<'a, 'cx> {
             params,
             loader,
             telemetry: None,
+            drum_bridge: None,
             on_open_dialog: None,
         }
     }
@@ -80,10 +91,27 @@ impl<'a, 'cx> NihPlugEditSink<'a, 'cx> {
         self
     }
 
+    /// Attaches a [`PluginDrumBridge`] handle so Drum audition/pattern/config/MIDI/sample/kit
+    /// operations reach the RT drum engine via lock-free handoff.
+    pub fn with_drum_bridge(mut self, drum_bridge: &'a PluginDrumBridge) -> Self {
+        self.drum_bridge = Some(drum_bridge);
+        self
+    }
+
     /// Attaches an optional host file-picker callback triggered by [`ParamEditSink::open_file_dialog`].
     pub fn with_file_dialog(mut self, callback: FileDialogTrigger<'a>) -> Self {
         self.on_open_dialog = Some(callback);
         self
+    }
+
+    fn active_sample_rate(&self) -> f64 {
+        if let Some(telemetry) = self.telemetry {
+            let sr = telemetry.sample_rate_hz.load(Ordering::Relaxed);
+            if sr > 0 {
+                return sr as f64;
+            }
+        }
+        self.loader.sample_rate().unwrap_or(48_000.0)
     }
 }
 
@@ -261,6 +289,18 @@ impl ParamEditSink for NihPlugEditSink<'_, '_> {
             REVERB_HICUT_ID => self.setter.begin_set_parameter(&self.params.reverb_hicut),
             REVERB_FREEZE_ID => self.setter.begin_set_parameter(&self.params.reverb_freeze),
             REVERB_TRAILS_ID => self.setter.begin_set_parameter(&self.params.reverb_trails),
+            DRUM_PLAY_ID => self.setter.begin_set_parameter(&self.params.drum_play),
+            DRUM_HOST_SYNC_ID => self.setter.begin_set_parameter(&self.params.drum_host_sync),
+            DRUM_BPM_ID => self.setter.begin_set_parameter(&self.params.drum_bpm),
+            DRUM_LEVEL_ID => self.setter.begin_set_parameter(&self.params.drum_level),
+            DRUM_SMASH_ID => self.setter.begin_set_parameter(&self.params.drum_smash),
+            DRUM_ROOM_ID => self.setter.begin_set_parameter(&self.params.drum_room),
+            DRUM_SWING_ID => self.setter.begin_set_parameter(&self.params.drum_swing),
+            DRUM_HUMANIZE_ID => self.setter.begin_set_parameter(&self.params.drum_humanize),
+            DRUM_RATE_MULT_ID => self.setter.begin_set_parameter(&self.params.drum_rate_mult),
+            DRUM_PATTERN_IDX_ID => self
+                .setter
+                .begin_set_parameter(&self.params.drum_pattern_idx),
             _ => {}
         }
     }
@@ -374,6 +414,24 @@ impl ParamEditSink for NihPlugEditSink<'_, '_> {
             REVERB_TRAILS_ID => self
                 .setter
                 .set_parameter(&self.params.reverb_trails, v > 0.5),
+            DRUM_PLAY_ID => self.setter.set_parameter(&self.params.drum_play, v > 0.5),
+            DRUM_HOST_SYNC_ID => self
+                .setter
+                .set_parameter(&self.params.drum_host_sync, v > 0.5),
+            DRUM_BPM_ID => self.setter.set_parameter(&self.params.drum_bpm, v),
+            DRUM_LEVEL_ID => self.setter.set_parameter(&self.params.drum_level, v),
+            DRUM_SMASH_ID => self.setter.set_parameter(&self.params.drum_smash, v),
+            DRUM_ROOM_ID => self.setter.set_parameter(&self.params.drum_room, v),
+            DRUM_SWING_ID => self.setter.set_parameter(&self.params.drum_swing, v),
+            DRUM_HUMANIZE_ID => self.setter.set_parameter(&self.params.drum_humanize, v),
+            DRUM_RATE_MULT_ID => self.setter.set_parameter(
+                &self.params.drum_rate_mult,
+                DrumRateMultParam::from(DrumRateMult::from_value(v)),
+            ),
+            DRUM_PATTERN_IDX_ID => self.setter.set_parameter(
+                &self.params.drum_pattern_idx,
+                DrumPatternParam::from_index((v.round() as i32).clamp(0, 10) as u8),
+            ),
             _ => {}
         }
     }
@@ -436,6 +494,18 @@ impl ParamEditSink for NihPlugEditSink<'_, '_> {
             REVERB_HICUT_ID => self.setter.end_set_parameter(&self.params.reverb_hicut),
             REVERB_FREEZE_ID => self.setter.end_set_parameter(&self.params.reverb_freeze),
             REVERB_TRAILS_ID => self.setter.end_set_parameter(&self.params.reverb_trails),
+            DRUM_PLAY_ID => self.setter.end_set_parameter(&self.params.drum_play),
+            DRUM_HOST_SYNC_ID => self.setter.end_set_parameter(&self.params.drum_host_sync),
+            DRUM_BPM_ID => self.setter.end_set_parameter(&self.params.drum_bpm),
+            DRUM_LEVEL_ID => self.setter.end_set_parameter(&self.params.drum_level),
+            DRUM_SMASH_ID => self.setter.end_set_parameter(&self.params.drum_smash),
+            DRUM_ROOM_ID => self.setter.end_set_parameter(&self.params.drum_room),
+            DRUM_SWING_ID => self.setter.end_set_parameter(&self.params.drum_swing),
+            DRUM_HUMANIZE_ID => self.setter.end_set_parameter(&self.params.drum_humanize),
+            DRUM_RATE_MULT_ID => self.setter.end_set_parameter(&self.params.drum_rate_mult),
+            DRUM_PATTERN_IDX_ID => self
+                .setter
+                .end_set_parameter(&self.params.drum_pattern_idx),
             _ => {}
         }
     }
@@ -472,6 +542,85 @@ impl ParamEditSink for NihPlugEditSink<'_, '_> {
     fn open_file_dialog(&mut self, slot: FileSlotKind) {
         if let Some(cb) = self.on_open_dialog.as_mut() {
             cb(slot);
+        }
+    }
+
+    fn load_drum_midi(&mut self, path: &str) {
+        let ok = if let Some(bridge) = self.drum_bridge {
+            bridge.load_midi(path).is_ok()
+        } else {
+            true
+        };
+        if ok {
+            if let Ok(mut s) = self.params.drum_midi_path.write() {
+                *s = path.to_owned();
+            }
+        }
+    }
+
+    fn load_drum_sample(&mut self, pad: usize, path: &str) {
+        if let Some(bridge) = self.drum_bridge {
+            let sr = self.active_sample_rate();
+            if let Ok(updated_cfg) = bridge.load_sample(pad, path, sr) {
+                if let Ok(json) = updated_cfg.to_json() {
+                    if let Ok(mut s) = self.params.drum_config_json.write() {
+                        *s = json;
+                    }
+                }
+            }
+        }
+    }
+
+    fn load_drum_kit(&mut self, path: &str) {
+        let updated_cfg = if let Some(bridge) = self.drum_bridge {
+            let sr = self.active_sample_rate();
+            if bridge.load_kit(path, sr).is_ok() {
+                Some(bridge.active_config())
+            } else {
+                None
+            }
+        } else {
+            Some(DrumRuntimeConfig::default())
+        };
+        if let Some(cfg) = updated_cfg {
+            if let Ok(mut s) = self.params.drum_kit_path.write() {
+                *s = path.to_owned();
+            }
+            if self.drum_bridge.is_some() {
+                if let Ok(json) = cfg.to_json() {
+                    if let Ok(mut s) = self.params.drum_config_json.write() {
+                        *s = json;
+                    }
+                }
+            }
+        }
+    }
+
+    fn audition_drum_pad(&mut self, pad: usize, velocity: u8) {
+        if let Some(bridge) = self.drum_bridge {
+            bridge.audition_pad(pad, velocity);
+        }
+    }
+
+    fn set_drum_pattern(&mut self, pattern: &StepPattern) {
+        if let Some(bridge) = self.drum_bridge {
+            bridge.set_pattern(pattern.clone());
+        }
+        if let Ok(json) = pattern.to_compact_json() {
+            if let Ok(mut s) = self.params.drum_pattern_json.write() {
+                *s = json;
+            }
+        }
+    }
+
+    fn set_drum_config(&mut self, config: &DrumRuntimeConfig) {
+        if let Some(bridge) = self.drum_bridge {
+            bridge.set_config(config.clone());
+        }
+        if let Ok(json) = config.to_json() {
+            if let Ok(mut s) = self.params.drum_config_json.write() {
+                *s = json;
+            }
         }
     }
 }
@@ -552,7 +701,7 @@ mod tests {
     }
 
     #[test]
-    fn nih_plug_edit_sink_round_trips_all_52_extended_params_and_rejects_nan() {
+    fn nih_plug_edit_sink_round_trips_all_62_extended_params_and_rejects_nan() {
         let engine = crate::AidaEngine::new();
         let loader = crate::loader::spawn_loader(&engine);
         let params = AidaParams::new(ParamIdScheme::Clap);
@@ -566,6 +715,7 @@ mod tests {
             .chain(TUNER_PARAMETERS.iter())
             .chain(DELAY_PARAMETERS.iter())
             .chain(REVERB_PARAMETERS.iter())
+            .chain(DRUM_PARAMETERS.iter())
         {
             let target = if desc.is_bool {
                 if desc.default > 0.5 {
@@ -599,9 +749,9 @@ mod tests {
             assert_eq!(ctx.sets.lock().unwrap().len(), sets_before);
         }
 
-        assert_eq!(ctx.begins.lock().unwrap().len(), 52);
-        assert_eq!(ctx.sets.lock().unwrap().len(), 52);
-        assert_eq!(ctx.ends.lock().unwrap().len(), 52);
+        assert_eq!(ctx.begins.lock().unwrap().len(), 62);
+        assert_eq!(ctx.sets.lock().unwrap().len(), 62);
+        assert_eq!(ctx.ends.lock().unwrap().len(), 62);
 
         // Clamping check: out-of-range values clamp to [min, max].
         sink.set_extended_parameter(GATE_THRESH_ID, -999.0);
@@ -620,10 +770,15 @@ mod tests {
         let (ptr, norm) = *ctx.sets.lock().unwrap().last().unwrap();
         assert!((unsafe { ptr.preview_plain(norm) } - 0.0).abs() < 1e-3);
 
-        // Unknown / gap IDs must be ignored cleanly.
+        sink.set_extended_parameter(DRUM_BPM_ID, 999.0);
+        let (ptr, norm) = *ctx.sets.lock().unwrap().last().unwrap();
+        assert!((unsafe { ptr.preview_plain(norm) } - 260.0).abs() < 1e-3);
+
+        // Unknown / gap IDs (slot 76 reserved for OVERSAMPLING_ID, 87 unassigned) must be ignored.
         let sets_before = ctx.sets.lock().unwrap().len();
         sink.set_extended_parameter(23, 0.5);
         sink.set_extended_parameter(76, 0.5);
+        sink.set_extended_parameter(87, 0.5);
         sink.set_extended_parameter(999, 0.5);
         assert_eq!(ctx.sets.lock().unwrap().len(), sets_before);
 
@@ -642,6 +797,204 @@ mod tests {
         let mut ui = UiModel::new(outputs);
         sync_ui_model_from_plugin(&mut ui, &params);
         assert_eq!(ui.params, params.snapshot());
+    }
+
+    #[test]
+    fn nih_plug_edit_sink_drum_callbacks_handoff_persist_and_report_errors() {
+        use aidadx_core::pipeline::drums::{DrumPad, StepCell, TimeSignature};
+
+        let mut engine = crate::AidaEngine::new();
+        engine.prepare(48_000.0, 128, &crate::ParamSnapshot::new());
+        let loader = crate::loader::spawn_loader(&engine);
+        let drum_bridge = PluginDrumBridge::from_engine(&engine);
+        let params = AidaParams::new(ParamIdScheme::Clap);
+        let telemetry = PluginHostTelemetry::default();
+        let ctx = MockGuiContext::new();
+        let setter = ParamSetter::new(&ctx);
+        let mut sink = NihPlugEditSink::new(&setter, &params, &loader)
+            .with_telemetry(&telemetry)
+            .with_drum_bridge(&drum_bridge);
+
+        // 1. Audition pad pushes wait-free hit into engine's AuditionQueue.
+        sink.audition_drum_pad(DrumPad::Kick.index(), 120);
+        assert!(!engine.drum_audition_queue().is_empty());
+
+        // 2. Pattern edit publishes to Handoff and persists compact JSON.
+        let mut pat = StepPattern::empty("Custom", 2, TimeSignature::SevenEight, 145.0);
+        pat.set_cell(DrumPad::Snare, 0, 4, StepCell::hit(115));
+        sink.set_drum_pattern(&pat);
+        assert!(engine.drum_pattern_slot().has_pending());
+        let pat_json = params.drum_pattern_json.read().unwrap().clone();
+        assert_eq!(StepPattern::from_compact_json(&pat_json).unwrap(), pat);
+
+        // 3. Config edit publishes to Handoff and persists JSON.
+        let mut cfg = DrumRuntimeConfig {
+            count_in: true,
+            ..DrumRuntimeConfig::default()
+        };
+        cfg.pads[DrumPad::Kick.index()].vol_db = 3.0;
+        sink.set_drum_config(&cfg);
+        assert!(engine.drum_config_slot().has_pending());
+        let cfg_json = params.drum_config_json.read().unwrap().clone();
+        assert_eq!(DrumRuntimeConfig::from_json(&cfg_json).unwrap(), cfg);
+
+        // 4. Default starter kit loads cleanly and persists "default".
+        sink.load_drum_kit("default");
+        assert_eq!(*params.drum_kit_path.read().unwrap(), "default");
+        assert!(engine.drum_kit_slot().has_pending());
+
+        // 5. Missing MIDI / kit files emit Error feedback without overwriting persisted paths.
+        let _ = drum_bridge.drain_feedback();
+        sink.load_drum_midi("/nonexistent/aida_missing_groove.mid");
+        sink.load_drum_kit("/nonexistent/aida_missing.aidax-kit.json");
+        assert!(params.drum_midi_path.read().unwrap().is_empty());
+        assert_eq!(*params.drum_kit_path.read().unwrap(), "default");
+        let errs: Vec<_> = drum_bridge
+            .drain_feedback()
+            .into_iter()
+            .filter(|e| matches!(e, crate::DrumBridgeFeedback::Error(_)))
+            .collect();
+        assert_eq!(errs.len(), 2);
+    }
+
+    fn write_test_drum_wav(path: &std::path::Path) {
+        let spec = hound::WavSpec {
+            channels: 1,
+            sample_rate: 48_000,
+            bits_per_sample: 32,
+            sample_format: hound::SampleFormat::Float,
+        };
+        let mut writer = hound::WavWriter::create(path, spec).unwrap();
+        for i in 0..256 {
+            let s = 0.6_f32 * (-(i as f32) / 48.0).exp();
+            writer.write_sample(s).unwrap();
+        }
+        writer.finalize().unwrap();
+    }
+
+    fn write_test_drum_mid(path: &std::path::Path) {
+        let mut track: Vec<u8> = Vec::new();
+        track.extend_from_slice(&[0x00, 0x99, 36, 120]);
+        track.extend_from_slice(&[0x83, 0x60, 0xFF, 0x2F, 0x00]);
+        let mut smf: Vec<u8> = Vec::new();
+        smf.extend_from_slice(b"MThd");
+        smf.extend_from_slice(&6u32.to_be_bytes());
+        smf.extend_from_slice(&0u16.to_be_bytes());
+        smf.extend_from_slice(&1u16.to_be_bytes());
+        smf.extend_from_slice(&480u16.to_be_bytes());
+        smf.extend_from_slice(b"MTrk");
+        smf.extend_from_slice(&(track.len() as u32).to_be_bytes());
+        smf.extend_from_slice(&track);
+        std::fs::write(path, smf).unwrap();
+    }
+
+    #[test]
+    fn load_sample_kit_updated_preserves_across_mixer_edit_and_default_kit_clears_and_reopen_preserves_metadata(
+    ) {
+        let wav_path = std::env::temp_dir().join(format!(
+            "aidadx_custom_kick_regression_{}.wav",
+            std::process::id()
+        ));
+        let mid_path = std::env::temp_dir().join(format!(
+            "aidadx_groove_regression_{}.mid",
+            std::process::id()
+        ));
+        write_test_drum_wav(&wav_path);
+        write_test_drum_mid(&mid_path);
+        let wav_str = wav_path.to_str().unwrap().to_owned();
+        let mid_str = mid_path.to_str().unwrap().to_owned();
+
+        let mut engine = crate::AidaEngine::new();
+        engine.prepare(48_000.0, 128, &crate::ParamSnapshot::new());
+        let loader = Arc::new(crate::loader::spawn_loader(&engine));
+        let drum_bridge = Arc::new(PluginDrumBridge::from_engine(&engine));
+        let params = Arc::new(AidaParams::new(ParamIdScheme::Clap));
+        let outputs = Arc::new(EngineOutputs::new());
+        let telemetry = Arc::new(PluginHostTelemetry::default());
+        let ctx = MockGuiContext::new();
+        let setter = ParamSetter::new(&ctx);
+        let mut sink = NihPlugEditSink::new(&setter, &params, &loader)
+            .with_telemetry(&telemetry)
+            .with_drum_bridge(&drum_bridge);
+
+        // 1. Load custom sample on pad 0 + MIDI groove.
+        sink.load_drum_sample(0, &wav_str);
+        sink.load_drum_midi(&mid_str);
+
+        #[cfg(feature = "ui")]
+        {
+            let mut ui_model = UiModel::new(Arc::clone(&outputs));
+            crate::editor::apply_drum_bridge_feedback(
+                &mut ui_model,
+                drum_bridge.drain_feedback(),
+                &mut sink,
+            );
+            assert_eq!(
+                ui_model.drums.config.pads[0].custom_sample_path.as_deref(),
+                Some(wav_str.as_str()),
+                "KitUpdated must sync custom_sample_path into UiModel"
+            );
+
+            // 2. Unrelated Snare (pad 1) mixer edit must preserve pad 0's custom_sample_path.
+            ui_model.drums.config.pads[1].vol_db = 2.5;
+            sink.set_drum_config(&ui_model.drums.config);
+            let cfg_after_mixer =
+                DrumRuntimeConfig::from_json(&params.drum_config_json.read().unwrap()).unwrap();
+            assert_eq!(
+                cfg_after_mixer.pads[0].custom_sample_path.as_deref(),
+                Some(wav_str.as_str()),
+                "subsequent mixer edit must not wipe pad 0 custom_sample_path"
+            );
+
+            // 3. Editor reopen (after feedback was already drained) must preserve kit & MIDI metadata.
+            let editor = crate::editor::AidaPluginEditor::new(
+                Arc::clone(&params),
+                Arc::clone(&outputs),
+                Arc::clone(&loader),
+                Arc::clone(&telemetry),
+            )
+            .with_drum_bridge(Arc::clone(&drum_bridge));
+            let reopened = editor.snapshot_ui_model();
+            assert!(reopened.drums.kit_ram_bytes > 0);
+            assert_eq!(
+                reopened.drums.midi_filename.as_deref(),
+                mid_path.file_name().and_then(|s| s.to_str())
+            );
+            assert!(reopened.drums.midi_groove.is_some());
+            assert_eq!(
+                reopened.drums.config.pads[0].custom_sample_path.as_deref(),
+                Some(wav_str.as_str())
+            );
+        }
+
+        // 4. Switching back to "default" kit must clear custom_sample_path in drum_config_json
+        //    so restoring into a fresh engine does NOT resurrect the old custom sample.
+        sink.load_drum_kit("default");
+        let cfg_after_default =
+            DrumRuntimeConfig::from_json(&params.drum_config_json.read().unwrap()).unwrap();
+        assert!(
+            cfg_after_default
+                .pads
+                .iter()
+                .all(|p| p.custom_sample_path.is_none()),
+            "load_drum_kit(\"default\") must clear all custom_sample_path entries in drum_config_json"
+        );
+
+        let mut fresh_engine = crate::AidaEngine::new();
+        fresh_engine.prepare(48_000.0, 128, &crate::ParamSnapshot::new());
+        let fresh_bridge = PluginDrumBridge::from_engine(&fresh_engine);
+        fresh_bridge.restore_from_params(&params, 48_000.0);
+        assert!(
+            fresh_bridge
+                .active_config()
+                .pads
+                .iter()
+                .all(|p| p.custom_sample_path.is_none()),
+            "restore_from_params after load_drum_kit(\"default\") must not resurrect old custom sample"
+        );
+
+        let _ = std::fs::remove_file(&wav_path);
+        let _ = std::fs::remove_file(&mid_path);
     }
 }
 

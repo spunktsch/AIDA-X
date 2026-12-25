@@ -4,6 +4,7 @@
 use std::fmt;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
+use super::drums::AtomicDrumTelemetry;
 use super::gate::AtomicGateTelemetry;
 use super::params::{ModelInputSize, ParameterIndex};
 use super::tuner::AtomicTunerTelemetry;
@@ -77,6 +78,8 @@ pub struct EngineOutputs {
     delay_tail_level: AtomicF32,
     /// Linear reverb tail energy level for UI pill glow (`TICKET-030`).
     reverb_tail_level: AtomicF32,
+    /// Lock-free Rock & Metal Drum Machine telemetry (`TICKET-031`).
+    drums: AtomicDrumTelemetry,
 }
 
 impl EngineOutputs {
@@ -93,6 +96,7 @@ impl EngineOutputs {
             tuner: AtomicTunerTelemetry::new(),
             delay_tail_level: AtomicF32::new(0.0),
             reverb_tail_level: AtomicF32::new(0.0),
+            drums: AtomicDrumTelemetry::new(),
         }
     }
 
@@ -171,6 +175,12 @@ impl EngineOutputs {
     #[inline]
     pub fn tuner(&self) -> &AtomicTunerTelemetry {
         &self.tuner
+    }
+
+    /// Returns a reference to the lock-free Rock & Metal Drum Machine telemetry bridge.
+    #[inline]
+    pub fn drums(&self) -> &AtomicDrumTelemetry {
+        &self.drums
     }
 
     /// Returns the latest linear delay tail energy level (`>= 0.0`).

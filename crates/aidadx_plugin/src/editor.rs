@@ -13,11 +13,13 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::Arc;
 use std::time::Instant;
 
+use aidadx_core::pipeline::drums::{DrumRuntimeConfig, StepPattern};
 use aidadx_core::pipeline::{ParamSnapshot, ParameterIndex, STATE_DEFAULT_FILE};
 use aidadx_ui::assets::DecodedRgbaImage;
 use aidadx_ui::backend::{BackendError, WgpuUiBackend};
 use aidadx_ui::model::{
-    extended_param_descriptor, FilePresetEntry, FileSlotKind, NoopEditSink, ParamEditSink, UiModel,
+    extended_param_descriptor, DrumStatusSeverity, FilePresetEntry, FileSlotKind, NoopEditSink,
+    ParamEditSink, UiModel,
 };
 use aidadx_ui::theme::{DEFAULT_STAGE_HEIGHT, DEFAULT_STAGE_WIDTH};
 use egui::RawInput;
@@ -32,7 +34,7 @@ use crate::files::{
 use crate::loader::FileLoader;
 use crate::parameters::AidaParams;
 use crate::ui_bridge::{sync_ui_model_from_plugin, NihPlugEditSink};
-use crate::{PluginHostTelemetry, PluginTunerPoller};
+use crate::{DrumBridgeFeedback, PluginDrumBridge, PluginHostTelemetry, PluginTunerPoller};
 
 /// Target 60 Hz repaint cadence (`~16 ms`) so input/output peak LED meters and DSP CPU load
 /// animate smoothly while audio plays in the DAW.
@@ -45,6 +47,7 @@ pub struct AidaPluginEditor {
     loader: Arc<FileLoader>,
     telemetry: Arc<PluginHostTelemetry>,
     tuner_poller: Option<Arc<PluginTunerPoller>>,
+    drum_bridge: Option<Arc<PluginDrumBridge>>,
     logical_width: AtomicU32,
     logical_height: AtomicU32,
     scale_factor_bits: AtomicU32,
@@ -67,6 +70,7 @@ impl AidaPluginEditor {
             loader,
             telemetry,
             tuner_poller: None,
+            drum_bridge: None,
             logical_width: AtomicU32::new(DEFAULT_STAGE_WIDTH as u32),
             logical_height: AtomicU32::new(DEFAULT_STAGE_HEIGHT as u32),
             scale_factor_bits: AtomicU32::new(1.0_f32.to_bits()),
@@ -78,6 +82,12 @@ impl AidaPluginEditor {
     /// Attaches an off-RT [`PluginTunerPoller`] polled on the GUI thread before each frame.
     pub fn with_tuner_poller(mut self, poller: Arc<PluginTunerPoller>) -> Self {
         self.tuner_poller = Some(poller);
+        self
+    }
+
+    /// Attaches an off-RT [`PluginDrumBridge`] for lock-free Drum handoff & asset loading.
+    pub fn with_drum_bridge(mut self, bridge: Arc<PluginDrumBridge>) -> Self {
+        self.drum_bridge = Some(bridge);
         self
     }
 
@@ -105,6 +115,7 @@ impl AidaPluginEditor {
             &mut String::new(),
             &mut String::new(),
         );
+        sync_drum_persisted_state_into_ui(&mut model, &self.params, self.drum_bridge.as_deref());
         model
     }
 
@@ -146,10 +157,10 @@ pub trait DirectEditorHost: Send + Sync + 'static {
     /// Signals the end of an interactive automation gesture on `index`.
     fn end_edit(&self, _index: ParameterIndex) {}
     /// Signals the start of an interactive automation gesture on extended parameter `id`
-    /// (`24..=34` Gate, `35..=39` Tuner, `40..=55` Delay, `56..=75` Reverb).
+    /// (`24..=34` Gate, `35..=39` Tuner, `40..=55` Delay, `56..=75` Reverb, `77..=86` Drums).
     fn begin_extended_edit(&self, _id: u32) {}
     /// Updates extended parameter `id` (`24..=34` Gate, `35..=39` Tuner, `40..=55` Delay,
-    /// `56..=75` Reverb) to `plain_value`.
+    /// `56..=75` Reverb, `77..=86` Drums) to `plain_value`.
     fn set_extended_parameter(&self, _id: u32, _plain_value: f32) {}
     /// Signals the end of an interactive automation gesture on extended parameter `id`.
     fn end_extended_edit(&self, _id: u32) {}
@@ -157,6 +168,18 @@ pub trait DirectEditorHost: Send + Sync + 'static {
     fn select_model(&self, source: &str);
     /// Requests loading a `.wav` / `.flac` cabinet IR (`"default"` or filesystem path).
     fn select_cabinet(&self, source: &str);
+    /// Requests loading an external Standard MIDI File (`.mid`) drum groove.
+    fn load_drum_midi(&self, _path: &str) {}
+    /// Requests loading a custom `.wav`/`.flac` drum sample into `pad` (`0..12`).
+    fn load_drum_sample(&self, _pad: usize, _path: &str) {}
+    /// Requests loading a custom `.aidax-kit.json` drum kit manifest (or `"default"`).
+    fn load_drum_kit(&self, _path: &str) {}
+    /// Triggers a single lock-free pad audition hit (`pad: 0..12`, `velocity: 1..=127`).
+    fn audition_drum_pad(&self, _pad: usize, _velocity: u8) {}
+    /// Publishes an updated Step Sequencer [`StepPattern`] to the RT drum engine.
+    fn set_drum_pattern(&self, _pattern: &StepPattern) {}
+    /// Publishes an updated [`DrumRuntimeConfig`] to the RT drum engine.
+    fn set_drum_config(&self, _config: &DrumRuntimeConfig) {}
     /// Latest neural model load error, if any.
     fn last_model_error(&self) -> Option<String> {
         None
@@ -229,6 +252,7 @@ impl Editor for AidaPluginEditor {
             Arc::clone(&self.loader),
             Arc::clone(&self.telemetry),
             self.tuner_poller.clone(),
+            self.drum_bridge.clone(),
             context,
         );
 
@@ -434,6 +458,7 @@ enum EditorBackend {
         outputs: Arc<PluginOutputs>,
         loader: Arc<FileLoader>,
         tuner_poller: Option<Arc<PluginTunerPoller>>,
+        drum_bridge: Option<Arc<PluginDrumBridge>>,
         context: Arc<dyn GuiContext>,
     },
     Direct {
@@ -495,6 +520,30 @@ impl ParamEditSink for DirectEditSink<'_> {
 
     fn open_file_dialog(&mut self, slot: FileSlotKind) {
         (self.on_open_dialog)(slot);
+    }
+
+    fn load_drum_midi(&mut self, path: &str) {
+        self.host.load_drum_midi(path);
+    }
+
+    fn load_drum_sample(&mut self, pad: usize, path: &str) {
+        self.host.load_drum_sample(pad, path);
+    }
+
+    fn load_drum_kit(&mut self, path: &str) {
+        self.host.load_drum_kit(path);
+    }
+
+    fn audition_drum_pad(&mut self, pad: usize, velocity: u8) {
+        self.host.audition_drum_pad(pad, velocity);
+    }
+
+    fn set_drum_pattern(&mut self, pattern: &StepPattern) {
+        self.host.set_drum_pattern(pattern);
+    }
+
+    fn set_drum_config(&mut self, config: &DrumRuntimeConfig) {
+        self.host.set_drum_config(config);
     }
 }
 
@@ -562,6 +611,7 @@ impl EditorSession {
         loader: Arc<FileLoader>,
         telemetry: Arc<PluginHostTelemetry>,
         tuner_poller: Option<Arc<PluginTunerPoller>>,
+        drum_bridge: Option<Arc<PluginDrumBridge>>,
         context: Arc<dyn GuiContext>,
     ) -> Self {
         let (dialog_tx, dialog_rx) = mpsc::channel();
@@ -578,12 +628,21 @@ impl EditorSession {
             &mut last_model_state,
             &mut last_cabinet_state,
         );
+        sync_drum_persisted_state_into_ui(&mut ui_model, &params, drum_bridge.as_deref());
+        if let Some(bridge) = &drum_bridge {
+            let setter = ParamSetter::new(context.as_ref());
+            let mut sink = NihPlugEditSink::new(&setter, &params, &loader)
+                .with_telemetry(&telemetry)
+                .with_drum_bridge(bridge);
+            apply_drum_bridge_feedback(&mut ui_model, bridge.drain_feedback(), &mut sink);
+        }
         Self {
             backend: EditorBackend::NihPlug {
                 params,
                 outputs,
                 loader,
                 tuner_poller,
+                drum_bridge,
                 context,
             },
             telemetry,
@@ -633,19 +692,41 @@ impl EditorSession {
                 EditorBackend::NihPlug {
                     params,
                     loader,
+                    drum_bridge,
                     context,
                     ..
                 } => {
                     let setter = ParamSetter::new(context.as_ref());
-                    let mut sink = NihPlugEditSink::new(&setter, params, loader);
+                    let mut sink = NihPlugEditSink::new(&setter, params, loader)
+                        .with_telemetry(&self.telemetry);
+                    if let Some(bridge) = drum_bridge.as_deref() {
+                        sink = sink.with_drum_bridge(bridge);
+                    }
                     match slot {
                         FileSlotKind::NeuralModel => sink.select_model(&path_str),
                         FileSlotKind::CabinetIr => sink.select_cabinet(&path_str),
+                        FileSlotKind::DrumMidi => sink.load_drum_midi(&path_str),
+                        FileSlotKind::DrumSample(pad) => {
+                            sink.load_drum_sample(pad as usize, &path_str);
+                        }
+                        FileSlotKind::DrumKit => sink.load_drum_kit(&path_str),
+                    }
+                    if let Some(bridge) = drum_bridge.as_deref() {
+                        apply_drum_bridge_feedback(
+                            &mut self.ui_model,
+                            bridge.drain_feedback(),
+                            &mut sink,
+                        );
                     }
                 }
                 EditorBackend::Direct { host } => match slot {
                     FileSlotKind::NeuralModel => host.select_model(&path_str),
                     FileSlotKind::CabinetIr => host.select_cabinet(&path_str),
+                    FileSlotKind::DrumMidi => host.load_drum_midi(&path_str),
+                    FileSlotKind::DrumSample(pad) => {
+                        host.load_drum_sample(pad as usize, &path_str);
+                    }
+                    FileSlotKind::DrumKit => host.load_drum_kit(&path_str),
                 },
             }
         }
@@ -658,6 +739,9 @@ impl EditorSession {
         let current_state = match slot {
             FileSlotKind::NeuralModel => self.last_model_state.clone(),
             FileSlotKind::CabinetIr => self.last_cabinet_state.clone(),
+            FileSlotKind::DrumMidi | FileSlotKind::DrumSample(_) | FileSlotKind::DrumKit => {
+                String::new()
+            }
         };
         let initial_dir = if current_state.is_empty() || current_state == STATE_DEFAULT_FILE {
             None
@@ -797,6 +881,7 @@ impl EditorSession {
                 EditorBackend::NihPlug {
                     params,
                     loader,
+                    drum_bridge,
                     context,
                     ..
                 } => {
@@ -804,6 +889,9 @@ impl EditorSession {
                     let mut sink = NihPlugEditSink::new(&setter, params, loader)
                         .with_telemetry(&self.telemetry)
                         .with_file_dialog(&mut trigger);
+                    if let Some(bridge) = drum_bridge.as_deref() {
+                        sink = sink.with_drum_bridge(bridge);
+                    }
                     let _ = gpu.ui_backend.render_to_view(
                         &view,
                         screen,
@@ -811,6 +899,14 @@ impl EditorSession {
                         &mut self.ui_model,
                         &mut sink,
                     );
+                    if let Some(bridge) = drum_bridge.as_deref() {
+                        bridge.collect_garbage();
+                        apply_drum_bridge_feedback(
+                            &mut self.ui_model,
+                            bridge.drain_feedback(),
+                            &mut sink,
+                        );
+                    }
                 }
                 EditorBackend::Direct { host } => {
                     let mut sink = DirectEditSink {
@@ -832,6 +928,101 @@ impl EditorSession {
 
         if let Some(slot) = pending_dialog {
             self.spawn_file_dialog(slot);
+        }
+    }
+}
+
+fn sync_drum_persisted_state_into_ui(
+    ui_model: &mut UiModel,
+    params: &AidaParams,
+    drum_bridge: Option<&PluginDrumBridge>,
+) {
+    if let Ok(cfg_json) = params.drum_config_json.read() {
+        if !cfg_json.trim().is_empty() {
+            if let Ok(cfg) = DrumRuntimeConfig::from_json(&cfg_json) {
+                ui_model.drums.config = cfg;
+            }
+        }
+    }
+    if let Ok(pat_json) = params.drum_pattern_json.read() {
+        if !pat_json.trim().is_empty() {
+            if let Ok(pat) = StepPattern::from_compact_json(&pat_json) {
+                ui_model.drums.pattern = pat;
+                ui_model.drums.is_custom =
+                    ui_model.params.drums.pattern_idx == aidadx_core::pipeline::drums::DRUM_CUSTOM_PATTERN_IDX;
+            }
+        }
+    }
+    if let Some(bridge) = drum_bridge {
+        let meta = bridge.ui_metadata_snapshot();
+        ui_model.drums.kit_name = meta.kit_name;
+        ui_model.drums.kit_ram_bytes = meta.kit_ram_bytes;
+        ui_model.drums.kit_ram_warning = meta.kit_ram_warning;
+        for (pad_cfg, path) in ui_model
+            .drums
+            .config
+            .pads
+            .iter_mut()
+            .zip(meta.custom_sample_paths)
+        {
+            if pad_cfg.custom_sample_path.is_none() {
+                pad_cfg.custom_sample_path = path;
+            }
+        }
+        ui_model.drums.midi_filename = meta.midi_filename;
+        ui_model.drums.midi_groove = meta.midi_groove;
+    }
+}
+
+pub(crate) fn apply_drum_bridge_feedback(
+    ui_model: &mut UiModel,
+    events: Vec<DrumBridgeFeedback>,
+    sink: &mut dyn ParamEditSink,
+) {
+    for event in events {
+        match event {
+            DrumBridgeFeedback::KitUpdated {
+                kit_name,
+                ram_bytes,
+                ram_warning,
+                custom_sample_paths,
+                notice,
+            } => {
+                ui_model.drums.kit_name = kit_name;
+                ui_model.drums.kit_ram_bytes = ram_bytes;
+                ui_model.drums.kit_ram_warning = ram_warning;
+                for (pad_cfg, path) in ui_model
+                    .drums
+                    .config
+                    .pads
+                    .iter_mut()
+                    .zip(*custom_sample_paths)
+                {
+                    pad_cfg.custom_sample_path = path;
+                }
+                if !notice.is_empty() {
+                    let sev = if ram_warning {
+                        DrumStatusSeverity::RamWarning
+                    } else {
+                        DrumStatusSeverity::Info
+                    };
+                    ui_model.drums.set_notice(sev, notice);
+                }
+            }
+            DrumBridgeFeedback::MidiLoaded { filename, groove } => {
+                ui_model.drum_apply_loaded_midi(filename, groove, sink);
+            }
+            DrumBridgeFeedback::StateRestored { pattern, config } => {
+                ui_model.drums.config = *config;
+                if let Some(pat) = pattern {
+                    ui_model.drums.pattern = *pat;
+                    ui_model.drums.is_custom = ui_model.params.drums.pattern_idx
+                        == aidadx_core::pipeline::drums::DRUM_CUSTOM_PATTERN_IDX;
+                }
+            }
+            DrumBridgeFeedback::Error(msg) => {
+                ui_model.drums.set_notice(DrumStatusSeverity::Error, msg);
+            }
         }
     }
 }
@@ -930,6 +1121,9 @@ fn preset_entries_for_state(state_val: &str, slot: FileSlotKind) -> (Vec<FilePre
         let default_name = match slot {
             FileSlotKind::NeuralModel => DEFAULT_MODEL_DISPLAY_NAME,
             FileSlotKind::CabinetIr => DEFAULT_CABINET_DISPLAY_NAME,
+            FileSlotKind::DrumMidi => "No MIDI",
+            FileSlotKind::DrumSample(_) => "Starter Sample",
+            FileSlotKind::DrumKit => "AIDA-X Metal Starter",
         };
         (
             vec![FilePresetEntry {

@@ -261,6 +261,7 @@ fn audio_graph_rt_methods_never_allocate() {
         graph.set_transport(TransportContext {
             tempo_bpm: Some(128.0),
             is_playing: true,
+            pos_beats: None,
         });
         assert!(graph.set_extended_parameter(DELAY_BYPASS_ID, 0.0));
         assert!(graph.set_extended_parameter(DELAY_MODE_ID, 3.0));
@@ -477,6 +478,7 @@ fn engine_delay_active_modes_sync_and_trails_never_allocate() {
                     Some(80.0 + (step % 10) as f64 * 12.0)
                 },
                 is_playing: step % 2 == 0,
+                pos_beats: None,
             });
             engine.set_params(&params);
 
@@ -495,6 +497,87 @@ fn engine_delay_active_modes_sync_and_trails_never_allocate() {
         (a, f),
         (0, 0),
         "active delay modes/sync/transport/trails allocated {a} / freed {f}"
+    );
+}
+
+#[test]
+fn drums_32_voice_saturation_stealing_pattern_switch_and_handoff_zero_alloc() {
+    use aidadx_core::pipeline::drums::{
+        factory_preset, DrumKit, DrumPad, DrumRateMult, DrumRuntimeConfig,
+    };
+
+    const SR: f64 = 48_000.0;
+    const BLOCK: usize = 128;
+
+    let mut params = ParamSnapshot::default();
+    params.drums.play = true;
+    params.drums.host_sync = false;
+    params.drums.bpm = 240.0;
+    params.drums.level_db = -3.0;
+    params.drums.smash_pct = 65.0;
+    params.drums.room_pct = 35.0;
+    params.drums.humanize_pct = 50.0;
+    params.drums.rate_mult = DrumRateMult::Double;
+    params.drums.pattern_idx = 6; // Blast Beat
+
+    let mut engine = AidaEngine::new();
+    engine.prepare(SR, BLOCK, &params);
+    let outputs = EngineOutputs::new();
+
+    // Pre-build replacement kit, pattern, and config off-RT so publish happens before RT counting
+    // (the RT thread only takes the Handoff pointer and parks the old Box for off-RT GC).
+    let alt_kit = DrumKit::default_rock_metal_kit(SR);
+    let alt_pat = factory_preset(4);
+    let alt_cfg = DrumRuntimeConfig::default();
+    engine.load_drum_kit(alt_kit);
+    engine.set_drum_pattern(alt_pat);
+    engine.set_drum_config(alt_cfg);
+
+    let mut left = signal(BLOCK, 601);
+    let mut right = signal(BLOCK, 602);
+    let mut mono = signal(BLOCK, 603);
+    let mut oversized_l = signal(BLOCK * 2 + 13, 604);
+    let mut oversized_r = signal(BLOCK * 2 + 13, 605);
+
+    // Warmup block
+    engine.process_stereo(&mut left, &mut right, &outputs);
+
+    let (a, f, ()) = count(|| {
+        for step in 0..80u32 {
+            // Saturate all 32 voices & force voice stealing with rapid cymbal + kick auditions
+            engine.audition_drum_pad(DrumPad::CrashL.index(), 120);
+            engine.audition_drum_pad(DrumPad::CrashR.index(), 120);
+            engine.audition_drum_pad(DrumPad::China.index(), 125);
+            engine.audition_drum_pad(DrumPad::HiHatOpen.index(), 115);
+            if step % 3 == 0 {
+                engine.audition_drum_pad(DrumPad::HiHatClosed.index(), 120);
+            }
+
+            // Switch across all 10 factory presets + Custom slot 10 live on RT thread
+            params.drums.pattern_idx = (step % 11) as u8;
+            params.drums.swing_pct = ((step * 7) % 51) as f32;
+            params.drums.rate_mult = match step % 3 {
+                0 => DrumRateMult::Half,
+                1 => DrumRateMult::Normal,
+                _ => DrumRateMult::Double,
+            };
+            engine.set_params(&params);
+            engine.process_stereo(&mut left, &mut right, &outputs);
+            engine.process(&mut mono, &outputs);
+            let _ = outputs.drums().take_snapshot();
+        }
+        engine.process_stereo(&mut oversized_l, &mut oversized_r, &outputs);
+        engine.process(&mut oversized_l, &outputs);
+        engine.reset();
+    });
+
+    // Reclaim retired Handoff objects off-RT
+    engine.collect_drum_garbage();
+
+    assert_eq!(
+        (a, f),
+        (0, 0),
+        "drums 32-voice saturation / stealing / pattern switch / Handoff allocated {a} / freed {f}"
     );
 }
 

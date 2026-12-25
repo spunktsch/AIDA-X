@@ -8,6 +8,7 @@
 pub use crate::biquad::ParameterIndex;
 
 use super::delay::DelayParams;
+use super::drums::DrumParams;
 use super::gate::GateParams;
 use super::reverb::ReverbParams;
 use super::tuner::TunerParams;
@@ -734,6 +735,8 @@ pub struct ParamSnapshot {
     pub delay: DelayParams,
     /// Algorithmic Stereo Reverb parameters (`56..=75`, default: bypassed).
     pub reverb: ReverbParams,
+    /// Rock & Metal Drum Machine parameters (`77..=86`, default: stopped; slot `76` = `OVERSAMPLING_ID`).
+    pub drums: DrumParams,
     /// Neural model oversampling factor (`76`, default: `1x` / `Off`).
     pub oversampling: super::oversampling::OversamplingFactor,
 }
@@ -775,6 +778,7 @@ impl ParamSnapshot {
             tuner: TunerParams::new(),
             delay: DelayParams::new(),
             reverb: ReverbParams::new(),
+            drums: DrumParams::new(),
             oversampling: super::oversampling::OversamplingFactor::Off,
         }
     }
@@ -893,8 +897,8 @@ impl ParamSnapshot {
     }
 
     /// Reads an extended (non-legacy-DPF) parameter by canonical ID
-    /// (`24..=34` for Gate, `35..=39` for Tuner, `40..=55` for Delay, `56..=75` for Reverb,
-    /// `76` for Oversampling).
+    /// (`24..=34` Gate, `35..=39` Tuner, `40..=55` Delay, `56..=75` Reverb,
+    /// `76` Oversampling, `77..=86` Drums).
     /// Returns `None` for legacy DPF IDs (`0..=23`) or unknown IDs.
     #[inline]
     pub fn get_extended_param(&self, id: u32) -> Option<f32> {
@@ -906,12 +910,13 @@ impl ParamSnapshot {
             .or_else(|| self.tuner.get(id))
             .or_else(|| self.delay.get(id))
             .or_else(|| self.reverb.get(id))
+            .or_else(|| self.drums.get(id))
     }
 
     /// Writes an extended (non-legacy-DPF) parameter by canonical ID
-    /// (`24..=34` for Gate, `35..=39` for Tuner, `40..=55` for Delay, `56..=75` for Reverb,
-    /// `76` for Oversampling), clamping to its canonical descriptor range and rejecting `NaN`.
-    /// Returns `true` if `id` matched and was updated.
+    /// (`24..=34` Gate, `35..=39` Tuner, `40..=55` Delay, `56..=75` Reverb,
+    /// `76` Oversampling, `77..=86` Drums), clamping to its canonical descriptor range
+    /// and rejecting `NaN`. Returns `true` if `id` matched and was updated.
     #[inline]
     pub fn set_extended_param(&mut self, id: u32, value: f32) -> bool {
         if id == super::oversampling::OVERSAMPLING_ID {
@@ -925,6 +930,7 @@ impl ParamSnapshot {
             || self.tuner.set(id, value)
             || self.delay.set(id, value)
             || self.reverb.set(id, value)
+            || self.drums.set(id, value)
     }
 }
 
@@ -1414,6 +1420,7 @@ mod tests {
     #[test]
     fn extended_params_defaults_round_trip_clamp_and_reject_invalid() {
         use super::super::delay::{DelayMode, DelayParams, DelaySubdiv, DELAY_PARAMETERS};
+        use super::super::drums::{DrumParams, DrumRateMult, DRUM_PARAMETERS};
         use super::super::gate::{GateMode, GatePosition, GATE_PARAMETERS};
         use super::super::reverb::{ReverbColor, ReverbMode, REVERB_PARAMETERS};
         use super::super::tuner::{TunerAccidentals, TunerDisplayMode, TUNER_PARAMETERS};
@@ -1423,18 +1430,21 @@ mod tests {
         assert_eq!(s.tuner, TunerParams::default());
         assert_eq!(s.delay, DelayParams::default());
         assert_eq!(s.reverb, ReverbParams::default());
+        assert_eq!(s.drums, DrumParams::default());
         assert!(s.gate.bypass);
         assert!(!s.tuner.active);
         assert!(s.delay.bypass);
         assert!(s.reverb.bypass);
+        assert!(!s.drums.play);
 
-        // Every gate (24..=34), tuner (35..=39), delay (40..=55), reverb (56..=75), and oversampling (76) parameter reads its default.
+        // Every gate (24..=34), tuner (35..=39), delay (40..=55), reverb (56..=75), oversampling (76), and drums (77..=86) parameter reads its default.
         for desc in GATE_PARAMETERS
             .iter()
             .chain(TUNER_PARAMETERS.iter())
             .chain(DELAY_PARAMETERS.iter())
             .chain(REVERB_PARAMETERS.iter())
             .chain(std::iter::once(&super::super::oversampling::OVERSAMPLING_DESCRIPTOR))
+            .chain(DRUM_PARAMETERS.iter())
         {
             assert_eq!(
                 s.get_extended_param(desc.id),
@@ -1445,7 +1455,7 @@ mod tests {
         }
 
         // Legacy DPF IDs (0..=23) and unassigned gap IDs return None / false.
-        for id in [0u32, 17, 23, 77, 999] {
+        for id in [0u32, 17, 23, 87, 999] {
             assert_eq!(s.get_extended_param(id), None);
             assert!(!s.set_extended_param(id, 1.0));
         }
@@ -1541,5 +1551,31 @@ mod tests {
         assert!(s.reverb.freeze);
         assert!(s.set_extended_param(75, 0.0));
         assert!(!s.reverb.trails);
+
+        // Drums (77..=86) round-trip, clamping, and NaN rejection.
+        assert!(s.set_extended_param(77, 1.0));
+        assert!(s.drums.play);
+        assert!(s.set_extended_param(78, 0.0));
+        assert!(!s.drums.host_sync);
+        assert!(s.set_extended_param(79, 999.0));
+        assert_eq!(s.get_extended_param(79), Some(260.0));
+        assert!(s.set_extended_param(79, 10.0));
+        assert_eq!(s.get_extended_param(79), Some(40.0));
+        assert!(!s.set_extended_param(79, f32::NAN));
+        assert_eq!(s.get_extended_param(79), Some(40.0));
+        assert!(s.set_extended_param(80, 12.0));
+        assert_eq!(s.get_extended_param(80), Some(6.0));
+        assert!(s.set_extended_param(81, 80.0));
+        assert_eq!(s.get_extended_param(81), Some(80.0));
+        assert!(s.set_extended_param(82, 45.0));
+        assert_eq!(s.get_extended_param(82), Some(45.0));
+        assert!(s.set_extended_param(83, 75.0));
+        assert_eq!(s.get_extended_param(83), Some(50.0));
+        assert!(s.set_extended_param(84, 60.0));
+        assert_eq!(s.get_extended_param(84), Some(60.0));
+        assert!(s.set_extended_param(85, 2.0));
+        assert_eq!(s.drums.rate_mult, DrumRateMult::Double);
+        assert!(s.set_extended_param(86, 10.0));
+        assert_eq!(s.drums.pattern_idx, 10);
     }
 }

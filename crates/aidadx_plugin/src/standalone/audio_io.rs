@@ -5,6 +5,9 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering}
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
+use aidadx_core::pipeline::drums::{
+    DRUM_PARAMETERS, DRUM_PARAM_COUNT, DRUM_PATTERN_IDX_ID, DRUM_PLAY_ID,
+};
 use aidadx_core::pipeline::{
     create_tuner_ring, AudioGraph, EngineOutputs, ParamSnapshot, ParameterIndex, TransportContext,
     TunerConsumer, TunerProcessor, TunerTap, DEFAULT_TUNER_RING_CAPACITY, DELAY_BYPASS_ID,
@@ -437,20 +440,23 @@ impl AdaptiveRingReader {
     }
 }
 
-/// Number of extended parameters (`11` Gate + `5` Tuner + `16` Delay + `20` Reverb = `52`).
-pub const EXTENDED_PARAM_COUNT: usize =
-    GATE_PARAM_COUNT + TUNER_PARAM_COUNT + DELAY_PARAM_COUNT + REVERB_PARAM_COUNT;
+/// Number of extended parameters (`11` Gate + `5` Tuner + `16` Delay + `20` Reverb + `10` Drums = `62`).
+pub const EXTENDED_PARAM_COUNT: usize = GATE_PARAM_COUNT
+    + TUNER_PARAM_COUNT
+    + DELAY_PARAM_COUNT
+    + REVERB_PARAM_COUNT
+    + DRUM_PARAM_COUNT;
 
-/// Canonical IDs of all 52 extended parameters (`24..=34`, `35..=39`, `40..=55`, `56..=75`) in
-/// dense slot order.
+/// Canonical IDs of all 62 extended parameters (`24..=34`, `35..=39`, `40..=55`, `56..=75`,
+/// `77..=86`; slot `76` reserved for `OVERSAMPLING_ID`) in dense slot order.
 pub const EXTENDED_PARAM_IDS: [u32; EXTENDED_PARAM_COUNT] = [
     24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47,
     48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71,
-    72, 73, 74, 75,
+    72, 73, 74, 75, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86,
 ];
 
-/// Maps a canonical extended parameter ID (`24..=34`, `35..=39`, `40..=55`, `56..=75`) to its
-/// dense slot (`0..52`).
+/// Maps a canonical extended parameter ID (`24..=34`, `35..=39`, `40..=55`, `56..=75`, `77..=86`)
+/// to its dense slot (`0..62`). Slot `76` is intentionally unassigned.
 #[inline]
 pub const fn extended_id_to_slot(id: u32) -> Option<usize> {
     if id >= GATE_BYPASS_ID && id <= GATE_LOOKAHEAD_ID {
@@ -466,12 +472,20 @@ pub const fn extended_id_to_slot(id: u32) -> Option<usize> {
                 + DELAY_PARAM_COUNT
                 + (id - REVERB_BYPASS_ID) as usize,
         )
+    } else if id >= DRUM_PLAY_ID && id <= DRUM_PATTERN_IDX_ID {
+        Some(
+            GATE_PARAM_COUNT
+                + TUNER_PARAM_COUNT
+                + DELAY_PARAM_COUNT
+                + REVERB_PARAM_COUNT
+                + (id - DRUM_PLAY_ID) as usize,
+        )
     } else {
         None
     }
 }
 
-/// Wait-free UI -> audio thread bridge for all 21 legacy + 52 extended input parameters plus
+/// Wait-free UI -> audio thread bridge for all 21 legacy + 62 extended input parameters plus
 /// standalone internal BPM (`40.0..=300.0`, default `120.0`).
 pub struct AtomicParamBridge {
     values: [AtomicU32; 21],
@@ -501,8 +515,17 @@ impl AtomicParamBridge {
                 TUNER_PARAMETERS[slot - GATE_PARAM_COUNT].default
             } else if slot < GATE_PARAM_COUNT + TUNER_PARAM_COUNT + DELAY_PARAM_COUNT {
                 DELAY_PARAMETERS[slot - GATE_PARAM_COUNT - TUNER_PARAM_COUNT].default
-            } else {
+            } else if slot
+                < GATE_PARAM_COUNT + TUNER_PARAM_COUNT + DELAY_PARAM_COUNT + REVERB_PARAM_COUNT
+            {
                 REVERB_PARAMETERS[slot - GATE_PARAM_COUNT - TUNER_PARAM_COUNT - DELAY_PARAM_COUNT]
+                    .default
+            } else {
+                DRUM_PARAMETERS[slot
+                    - GATE_PARAM_COUNT
+                    - TUNER_PARAM_COUNT
+                    - DELAY_PARAM_COUNT
+                    - REVERB_PARAM_COUNT]
                     .default
             };
             let v = snapshot.get_extended_param(id).unwrap_or(default);
@@ -1664,11 +1687,17 @@ fn build_cpal_output_stream(
                 return;
             };
             if param_bridge.poll_into(&mut last_param_gen, &mut param_cache) {
+                // Standalone has no DAW host; always drive DrumEngine from DRUM_BPM.
+                param_cache.drums.host_sync = false;
+                graph.set_params(&param_cache);
+            } else if param_cache.drums.host_sync {
+                param_cache.drums.host_sync = false;
                 graph.set_params(&param_cache);
             }
             graph.set_transport(TransportContext {
                 tempo_bpm: Some(param_bridge.internal_bpm()),
                 is_playing: false,
+                pos_beats: None,
             });
 
             let armed = input_gate.load(Ordering::Relaxed);
@@ -1853,12 +1882,15 @@ impl MockAudioBackend {
         };
         if let Some(bridge) = &self.param_bridge {
             let mut snap = graph.params();
-            if bridge.poll_into(&mut self.last_gen, &mut snap) {
+            if bridge.poll_into(&mut self.last_gen, &mut snap) || snap.drums.host_sync {
+                // Standalone has no DAW host; always drive DrumEngine from DRUM_BPM.
+                snap.drums.host_sync = false;
                 graph.set_params(&snap);
             }
             graph.set_transport(TransportContext {
                 tempo_bpm: Some(bridge.internal_bpm()),
                 is_playing: false,
+                pos_beats: None,
             });
         }
         let armed = self
@@ -1877,12 +1909,15 @@ impl MockAudioBackend {
         };
         if let Some(bridge) = &self.param_bridge {
             let mut snap = graph.params();
-            if bridge.poll_into(&mut self.last_gen, &mut snap) {
+            if bridge.poll_into(&mut self.last_gen, &mut snap) || snap.drums.host_sync {
+                // Standalone has no DAW host; always drive DrumEngine from DRUM_BPM.
+                snap.drums.host_sync = false;
                 graph.set_params(&snap);
             }
             graph.set_transport(TransportContext {
                 tempo_bpm: Some(bridge.internal_bpm()),
                 is_playing: false,
+                pos_beats: None,
             });
         }
         let armed = self
