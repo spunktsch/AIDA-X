@@ -42,6 +42,7 @@ cargo build --release --locked -p aidadx_ios --target aarch64-apple-ios
 cargo build --release --locked -p aidadx_ios --target aarch64-apple-ios-sim
 
 SIM_LIB="target/aarch64-apple-ios-sim/release/libaidadx_ios.a"
+SIM_ARCH_ARGS=(ARCHS=arm64 ONLY_ACTIVE_ARCH=NO)
 if grep -qx "x86_64-apple-ios" <<<"$INSTALLED_TARGETS"; then
     echo "==> Building optional x86_64-apple-ios simulator slice"
     cargo build --release --locked -p aidadx_ios --target x86_64-apple-ios
@@ -51,6 +52,7 @@ if grep -qx "x86_64-apple-ios" <<<"$INSTALLED_TARGETS"; then
         target/x86_64-apple-ios/release/libaidadx_ios.a \
         -output "$BUILD_DIR/sim-universal/libaidadx_ios.a"
     SIM_LIB="$BUILD_DIR/sim-universal/libaidadx_ios.a"
+    SIM_ARCH_ARGS=()
 fi
 
 rm -rf "$BUILD_DIR/AidaXFFI.xcframework"
@@ -95,6 +97,7 @@ xcodebuild \
     -configuration Release \
     -destination "generic/platform=iOS Simulator" \
     -derivedDataPath "$BUILD_DIR/DerivedDataSim" \
+    ${SIM_ARCH_ARGS[@]+"${SIM_ARCH_ARGS[@]}"} \
     CODE_SIGNING_ALLOWED=NO \
     CODE_SIGNING_REQUIRED=NO \
     CODE_SIGN_IDENTITY="" \

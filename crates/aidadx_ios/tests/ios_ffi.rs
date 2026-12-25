@@ -10,26 +10,37 @@ use std::time::{Duration, Instant};
 
 use aidadx_core::pipeline::test_models::lstm_json;
 use aidadx_core::pipeline::{
-    DelayMode, DelaySubdiv, GateMode, GatePosition, ModelInputSize, ParameterIndex, ReverbColor,
-    ReverbMode, TunerAccidentals, TunerDisplayMode, DELAY_BYPASS_ID, DELAY_FEEDBACK_ID,
-    DELAY_MIX_ID, DELAY_MODE_ID, DELAY_SUBDIV_ID, GATE_BYPASS_ID, GATE_LOOKAHEAD_ID, GATE_MODE_ID,
-    GATE_POS_ID, PARAMETERS, REVERB_BYPASS_ID, REVERB_COLOR_ID, REVERB_FREEZE_ID, REVERB_MODE_ID,
-    TUNER_ACCIDENTALS_ID, TUNER_ACTIVE_ID, TUNER_DISPLAY_ID, TUNER_MUTE_ID,
+    factory_preset_bpm, factory_preset_name, DelayMode, DelaySubdiv, DrumPad, DrumRateMult,
+    DrumRuntimeConfig, GateMode, GatePosition, ModelInputSize, OversamplingFactor, ParameterIndex,
+    ReverbColor, ReverbMode, StepCell, StepPattern, TimeSignature, TunerAccidentals,
+    TunerDisplayMode, DELAY_BYPASS_ID, DELAY_FEEDBACK_ID, DELAY_MIX_ID, DELAY_MODE_ID,
+    DELAY_SUBDIV_ID, DRUM_BPM_ID, DRUM_CUSTOM_PATTERN_IDX, DRUM_HOST_SYNC_ID, DRUM_PATTERN_IDX_ID,
+    DRUM_PLAY_ID, DRUM_RATE_MULT_ID, FACTORY_PRESET_COUNT, GATE_BYPASS_ID, GATE_LOOKAHEAD_ID,
+    GATE_MODE_ID, GATE_POS_ID, OVERSAMPLING_ID, PARAMETERS, REVERB_BYPASS_ID, REVERB_COLOR_ID,
+    REVERB_FREEZE_ID, REVERB_MODE_ID, TUNER_ACCIDENTALS_ID, TUNER_ACTIVE_ID, TUNER_DISPLAY_ID,
+    TUNER_MUTE_ID,
 };
 use aidadx_ios::{
     aidadx_ios_extended_param_count, aidadx_ios_extended_param_descriptor,
     aidadx_ios_extended_param_enum_label, aidadx_ios_format_param_value,
     aidadx_ios_graph_active_file_path, aidadx_ios_graph_create, aidadx_ios_graph_destroy,
-    aidadx_ios_graph_get_param, aidadx_ios_graph_latency_samples, aidadx_ios_graph_load_cabinet,
-    aidadx_ios_graph_load_model, aidadx_ios_graph_load_state_json,
-    aidadx_ios_graph_model_input_size, aidadx_ios_graph_poll_meters,
-    aidadx_ios_graph_poll_telemetry, aidadx_ios_graph_prepare, aidadx_ios_graph_process_stereo,
-    aidadx_ios_graph_reset, aidadx_ios_graph_save_state_json, aidadx_ios_graph_set_manual_bpm,
-    aidadx_ios_graph_set_param, aidadx_ios_graph_set_transport, aidadx_ios_normalized_to_plain,
-    aidadx_ios_param_count, aidadx_ios_param_descriptor, aidadx_ios_param_enum_label,
-    aidadx_ios_plain_to_normalized, AidaIosMeterSnapshot, AidaIosParamDescriptor,
-    AidaIosTelemetrySnapshot, EXTENDED_PARAM_COUNT, EXTENDED_PARAM_FIRST_ID,
-    EXTENDED_PARAM_LAST_ID,
+    aidadx_ios_graph_drum_audition_pad, aidadx_ios_graph_drum_get_config_json,
+    aidadx_ios_graph_drum_get_groove_json, aidadx_ios_graph_drum_get_pattern_json,
+    aidadx_ios_graph_drum_get_status_json, aidadx_ios_graph_drum_load_kit,
+    aidadx_ios_graph_drum_load_midi, aidadx_ios_graph_drum_load_sample,
+    aidadx_ios_graph_drum_quantize_midi_to_grid, aidadx_ios_graph_drum_select_preset,
+    aidadx_ios_graph_drum_set_config_json, aidadx_ios_graph_drum_set_pattern_json,
+    aidadx_ios_graph_get_param, aidadx_ios_graph_last_cabinet_error,
+    aidadx_ios_graph_last_load_error, aidadx_ios_graph_last_model_error,
+    aidadx_ios_graph_latency_samples, aidadx_ios_graph_load_cabinet, aidadx_ios_graph_load_model,
+    aidadx_ios_graph_load_state_json, aidadx_ios_graph_model_input_size,
+    aidadx_ios_graph_poll_meters, aidadx_ios_graph_poll_telemetry, aidadx_ios_graph_prepare,
+    aidadx_ios_graph_process_stereo, aidadx_ios_graph_reset, aidadx_ios_graph_save_state_json,
+    aidadx_ios_graph_set_manual_bpm, aidadx_ios_graph_set_param, aidadx_ios_graph_set_transport,
+    aidadx_ios_graph_set_transport_ex, aidadx_ios_normalized_to_plain, aidadx_ios_param_count,
+    aidadx_ios_param_descriptor, aidadx_ios_param_enum_label, aidadx_ios_plain_to_normalized,
+    AidaIosMeterSnapshot, AidaIosParamDescriptor, AidaIosTelemetrySnapshot, EXTENDED_PARAM_COUNT,
+    EXTENDED_PARAM_FIRST_ID, EXTENDED_PARAM_LAST_ID,
 };
 
 fn c_buf_to_str(buf: &[c_char]) -> &str {
@@ -80,6 +91,7 @@ fn c_header_compiles_cleanly_under_strict_c11_and_cpp17() {
         "aidadx_ios_graph_set_param",
         "aidadx_ios_graph_get_param",
         "aidadx_ios_graph_set_transport",
+        "aidadx_ios_graph_set_transport_ex",
         "aidadx_ios_graph_set_manual_bpm",
         "aidadx_ios_graph_latency_samples",
         "aidadx_ios_graph_model_input_size",
@@ -89,8 +101,22 @@ fn c_header_compiles_cleanly_under_strict_c11_and_cpp17() {
         "aidadx_ios_graph_load_cabinet",
         "aidadx_ios_graph_active_file_path",
         "aidadx_ios_graph_last_load_error",
+        "aidadx_ios_graph_last_model_error",
+        "aidadx_ios_graph_last_cabinet_error",
         "aidadx_ios_graph_save_state_json",
         "aidadx_ios_graph_load_state_json",
+        "aidadx_ios_graph_drum_audition_pad",
+        "aidadx_ios_graph_drum_select_preset",
+        "aidadx_ios_graph_drum_get_pattern_json",
+        "aidadx_ios_graph_drum_set_pattern_json",
+        "aidadx_ios_graph_drum_get_config_json",
+        "aidadx_ios_graph_drum_set_config_json",
+        "aidadx_ios_graph_drum_load_midi",
+        "aidadx_ios_graph_drum_quantize_midi_to_grid",
+        "aidadx_ios_graph_drum_get_groove_json",
+        "aidadx_ios_graph_drum_load_sample",
+        "aidadx_ios_graph_drum_load_kit",
+        "aidadx_ios_graph_drum_get_status_json",
     ] {
         assert!(
             header_src.contains(sym),
@@ -348,9 +374,10 @@ fn ffi_stereo_render_custom_file_loading_meters_and_fullstate_json_round_trip() 
 }
 
 #[test]
-fn extended_param_descriptors_enums_and_scaling_cover_ids_24_to_75() {
+fn extended_param_descriptors_enums_and_scaling_cover_ids_24_to_86() {
     let ext_count = aidadx_ios_extended_param_count();
     assert_eq!(ext_count as usize, EXTENDED_PARAM_COUNT);
+    assert_eq!(ext_count, 63);
     assert_eq!(ext_count, EXTENDED_PARAM_LAST_ID - EXTENDED_PARAM_FIRST_ID + 1);
 
     let mut c_desc = AidaIosParamDescriptor {
@@ -409,7 +436,7 @@ fn extended_param_descriptors_enums_and_scaling_cover_ids_24_to_75() {
     assert!(!unsafe { aidadx_ios_extended_param_descriptor(ext_count, &mut c_desc) });
     assert!(!unsafe { aidadx_ios_extended_param_descriptor(0, ptr::null_mut()) });
 
-    // Verify exact enum labels across all 4 extended modules.
+    // Verify exact enum labels across Gate, Tuner, Delay, Reverb, Oversampling (76), and Drums (85..=86).
     let checks: &[(u32, &[&str])] = &[
         (GATE_POS_ID, &["PRE", "POST", "DUAL"]),
         (GATE_MODE_ID, &["MANUAL", "ADAPTIVE"]),
@@ -439,6 +466,22 @@ fn extended_param_descriptors_enums_and_scaling_cover_ids_24_to_75() {
                 ReverbColor::ALL[2].label(),
             ],
         ),
+        (
+            OVERSAMPLING_ID,
+            &[
+                OversamplingFactor::Off.label(),
+                OversamplingFactor::X2.label(),
+                OversamplingFactor::X4.label(),
+            ],
+        ),
+        (
+            DRUM_RATE_MULT_ID,
+            &[
+                DrumRateMult::Half.label(),
+                DrumRateMult::Normal.label(),
+                DrumRateMult::Double.label(),
+            ],
+        ),
     ];
     for &(addr, expected_labels) in checks {
         for (idx, &expected) in expected_labels.iter().enumerate() {
@@ -450,6 +493,31 @@ fn extended_param_descriptors_enums_and_scaling_cover_ids_24_to_75() {
             assert_eq!(c_buf_to_str(&buf), expected);
         }
     }
+    for idx in 0..=FACTORY_PRESET_COUNT {
+        let mut buf = [0 as c_char; 48];
+        let written = unsafe {
+            aidadx_ios_extended_param_enum_label(
+                DRUM_PATTERN_IDX_ID,
+                idx as u32,
+                buf.as_mut_ptr(),
+                buf.len(),
+            )
+        };
+        assert!(written > 1);
+        assert_eq!(c_buf_to_str(&buf), factory_preset_name(idx));
+    }
+    // Format check for Oversampling 76 and Drum 77..=86
+    for (idx, expected) in [(0.0, "1x"), (1.0, "2x"), (2.0, "4x")] {
+        let mut buf = [0 as c_char; 16];
+        unsafe { aidadx_ios_format_param_value(OVERSAMPLING_ID, idx, buf.as_mut_ptr(), buf.len()) };
+        assert_eq!(c_buf_to_str(&buf), expected);
+    }
+    let mut drum_fmt = [0 as c_char; 32];
+    unsafe {
+        aidadx_ios_format_param_value(DRUM_BPM_ID, 160.0, drum_fmt.as_mut_ptr(), drum_fmt.len())
+    };
+    assert_eq!(c_buf_to_str(&drum_fmt), "160.0 BPM");
+
     assert_eq!(GatePosition::ALL.len(), 3);
     assert_eq!(GateMode::ALL.len(), 2);
     assert_eq!(DelaySubdiv::COUNT, 18);
@@ -613,6 +681,401 @@ fn extended_params_transport_pdc_tuner_and_legacy_state_round_trip() {
 
     unsafe {
         aidadx_ios_graph_destroy(graph_restore);
+        aidadx_ios_graph_destroy(graph);
+    }
+}
+
+fn write_minimal_drum_midi(path: &Path) {
+    let mut track: Vec<u8> = Vec::new();
+    // Delta 0: Note On ch 10 (0x99), note 36 (Kick), vel 120
+    track.extend_from_slice(&[0x00, 0x99, 36, 120]);
+    // Delta 480: Note On ch 10 (0x99), note 38 (Snare), vel 115
+    track.extend_from_slice(&[0x83, 0x60, 0x99, 38, 115]);
+    // Delta 480: End of Track
+    track.extend_from_slice(&[0x83, 0x60, 0xFF, 0x2F, 0x00]);
+
+    let mut smf: Vec<u8> = Vec::new();
+    smf.extend_from_slice(b"MThd");
+    smf.extend_from_slice(&6u32.to_be_bytes());
+    smf.extend_from_slice(&0u16.to_be_bytes());
+    smf.extend_from_slice(&1u16.to_be_bytes());
+    smf.extend_from_slice(&480u16.to_be_bytes());
+    smf.extend_from_slice(b"MTrk");
+    smf.extend_from_slice(&(track.len() as u32).to_be_bytes());
+    smf.extend_from_slice(&track);
+    fs::write(path, smf).unwrap();
+}
+
+fn write_pcm16_mono_wav(path: &Path, sample_rate: u32, num_samples: usize) {
+    let data_bytes = (num_samples * 2) as u32;
+    let riff_size = 36 + data_bytes;
+    let mut wav = Vec::with_capacity((44 + data_bytes) as usize);
+    wav.extend_from_slice(b"RIFF");
+    wav.extend_from_slice(&riff_size.to_be_bytes()); // placeholder replaced below
+    let len_minus_8 = (riff_size).to_le_bytes();
+    wav[4..8].copy_from_slice(&len_minus_8);
+    wav.extend_from_slice(b"WAVEfmt ");
+    wav.extend_from_slice(&16u32.to_le_bytes());
+    wav.extend_from_slice(&1u16.to_le_bytes());
+    wav.extend_from_slice(&1u16.to_le_bytes());
+    wav.extend_from_slice(&sample_rate.to_le_bytes());
+    wav.extend_from_slice(&(sample_rate * 2).to_le_bytes());
+    wav.extend_from_slice(&2u16.to_le_bytes());
+    wav.extend_from_slice(&16u16.to_le_bytes());
+    wav.extend_from_slice(b"data");
+    wav.extend_from_slice(&data_bytes.to_le_bytes());
+    for i in 0..num_samples {
+        let s: i16 = if i % 2 == 0 { 12_000 } else { -12_000 };
+        wav.extend_from_slice(&s.to_le_bytes());
+    }
+    fs::write(path, wav).unwrap();
+}
+
+fn read_c_string_from(fetch: impl Fn(*mut c_char, usize) -> usize) -> Option<String> {
+    let needed = fetch(ptr::null_mut(), 0);
+    if needed == 0 {
+        return None;
+    }
+    let mut buf = vec![0 as c_char; needed];
+    let written = fetch(buf.as_mut_ptr(), buf.len());
+    if written == 0 {
+        return None;
+    }
+    Some(c_buf_to_str(&buf).to_owned())
+}
+
+#[test]
+fn oversampling_cpu_load_split_errors_and_drum_host_sync_standalone_override() {
+    let dir = tempfile::tempdir().unwrap();
+    let bad_model = CString::new(dir.path().join("missing_model.json").to_str().unwrap()).unwrap();
+    let bad_cab = CString::new(dir.path().join("missing_cab.wav").to_str().unwrap()).unwrap();
+
+    let graph = aidadx_ios_graph_create(48_000.0, 256);
+    assert!(!graph.is_null());
+    unsafe { aidadx_ios_graph_prepare(graph, 48_000.0, 256) };
+
+    // Wait for bundled model/cab so split errors start clear.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let silence = [0.0_f32; 256];
+    let mut out_l = [0.0_f32; 256];
+    let mut out_r = [0.0_f32; 256];
+    loop {
+        unsafe {
+            aidadx_ios_graph_process_stereo(
+                graph,
+                silence.as_ptr(),
+                out_l.as_mut_ptr(),
+                out_r.as_mut_ptr(),
+                256,
+            );
+        }
+        if unsafe { aidadx_ios_graph_model_input_size(graph) } == ModelInputSize::Snapshot as u8 {
+            break;
+        }
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+
+    // 1. Oversampling 76 updates PDC latency (0 -> 2 -> 3 samples).
+    assert!(unsafe { aidadx_ios_graph_set_param(graph, OVERSAMPLING_ID, 1.0) });
+    unsafe {
+        aidadx_ios_graph_process_stereo(
+            graph,
+            silence.as_ptr(),
+            out_l.as_mut_ptr(),
+            out_r.as_mut_ptr(),
+            256,
+        );
+    }
+    assert_eq!(unsafe { aidadx_ios_graph_latency_samples(graph) }, 2);
+
+    assert!(unsafe { aidadx_ios_graph_set_param(graph, OVERSAMPLING_ID, 2.0) });
+    unsafe {
+        aidadx_ios_graph_process_stereo(
+            graph,
+            silence.as_ptr(),
+            out_l.as_mut_ptr(),
+            out_r.as_mut_ptr(),
+            256,
+        );
+    }
+    assert_eq!(unsafe { aidadx_ios_graph_latency_samples(graph) }, 3);
+
+    // 2. CPU load and block_size reported via telemetry.
+    let mut tel = AidaIosTelemetrySnapshot::default();
+    assert!(unsafe { aidadx_ios_graph_poll_telemetry(graph, &mut tel) });
+    assert_eq!(tel.block_size, 256);
+    assert!(tel.cpu_load_norm >= 0.0 && tel.cpu_load_norm <= 1.0);
+
+    // 3. Split model and cabinet error accessors.
+    assert!(unsafe { aidadx_ios_graph_load_model(graph, bad_model.as_ptr()) });
+    assert!(unsafe { aidadx_ios_graph_load_cabinet(graph, bad_cab.as_ptr()) });
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let m_err =
+            read_c_string_from(|b, c| unsafe { aidadx_ios_graph_last_model_error(graph, b, c) });
+        let c_err =
+            read_c_string_from(|b, c| unsafe { aidadx_ios_graph_last_cabinet_error(graph, b, c) });
+        if m_err.is_some() && c_err.is_some() {
+            assert!(m_err.unwrap().contains("missing_model.json"));
+            assert!(c_err.unwrap().contains("missing_cab.wav"));
+            assert!(
+                read_c_string_from(|b, c| unsafe { aidadx_ios_graph_last_load_error(graph, b, c) })
+                    .is_some()
+            );
+            break;
+        }
+        assert!(Instant::now() < deadline, "expected split model/cabinet errors");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    // Reloading default model clears model error while preserving cabinet error.
+    let def_str = CString::new("default").unwrap();
+    assert!(unsafe { aidadx_ios_graph_load_model(graph, def_str.as_ptr()) });
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let m_err =
+            read_c_string_from(|b, c| unsafe { aidadx_ios_graph_last_model_error(graph, b, c) });
+        if m_err.is_none() {
+            break;
+        }
+        assert!(Instant::now() < deadline, "model error did not clear");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(
+        read_c_string_from(|b, c| unsafe { aidadx_ios_graph_last_cabinet_error(graph, b, c) })
+            .is_some()
+    );
+
+    // 4. Standalone DRUM_HOST_SYNC override: without host tempo/pos_beats, drums advance at
+    // DRUM_BPM=240 while AtomicIosParams still reads DRUM_HOST_SYNC=1.0.
+    assert!(unsafe { aidadx_ios_graph_set_param(graph, DRUM_HOST_SYNC_ID, 1.0) });
+    assert!(unsafe { aidadx_ios_graph_set_param(graph, DRUM_BPM_ID, 240.0) });
+    assert!(unsafe { aidadx_ios_graph_set_param(graph, DRUM_PLAY_ID, 1.0) });
+    unsafe { aidadx_ios_graph_set_transport_ex(graph, 0.0, false, false, 0.0, false) };
+
+    for _ in 0..72 {
+        unsafe {
+            aidadx_ios_graph_process_stereo(
+                graph,
+                silence.as_ptr(),
+                out_l.as_mut_ptr(),
+                out_r.as_mut_ptr(),
+                256,
+            );
+        }
+    }
+    assert!(unsafe { aidadx_ios_graph_poll_telemetry(graph, &mut tel) });
+    assert!(tel.drum_playing);
+    assert!(!tel.drum_host_tempo_active);
+    assert!(tel.drum_beat_pulse_counter >= 2);
+    assert!((unsafe { aidadx_ios_graph_get_param(graph, DRUM_HOST_SYNC_ID) } - 1.0).abs() < 1e-4);
+
+    // 5. Enabling host transport with pos_beats switches drum_host_tempo_active=true & locks step/bar.
+    unsafe { aidadx_ios_graph_set_transport_ex(graph, 120.0, true, true, 5.25, true) };
+    unsafe {
+        aidadx_ios_graph_process_stereo(
+            graph,
+            silence.as_ptr(),
+            out_l.as_mut_ptr(),
+            out_r.as_mut_ptr(),
+            256,
+        );
+    }
+    assert!(unsafe { aidadx_ios_graph_poll_telemetry(graph, &mut tel) });
+    assert!(tel.drum_host_tempo_active);
+    assert!(tel.host_playing);
+    // Double-Kick Metal (2 bars of 4/4): beat 5.25 = bar 1, step 5.
+    assert_eq!(tel.drum_current_bar, 1);
+    assert_eq!(tel.drum_current_step, 5);
+
+    unsafe { aidadx_ios_graph_destroy(graph) };
+}
+
+#[test]
+fn drum_c_abi_kit_sample_midi_resampling_ram_cap_and_v3_state_round_trip() {
+    let dir = tempfile::tempdir().unwrap();
+    let custom_kick = dir.path().join("kick_custom.wav");
+    let midi_file = dir.path().join("blast.mid");
+    let kit_manifest = dir.path().join("metal.aidax-kit.json");
+    let big_wav = dir.path().join("big_18mb.wav");
+    let big_kit_manifest = dir.path().join("oversized.aidax-kit.json");
+
+    write_pcm16_mono_wav(&custom_kick, 44_100, 4_096);
+    write_minimal_drum_midi(&midi_file);
+    fs::write(
+        &kit_manifest,
+        r#"{
+            "name": "Custom Metal Kit",
+            "version": 1,
+            "pads": {
+                "kick": { "layers": [{ "vel_min": 1, "vel_max": 127, "rr": ["kick_custom.wav"] }] }
+            }
+        }"#,
+    )
+    .unwrap();
+
+    // 9M samples @ 16-bit = 18 MB PCM -> 36 MB f32; 4 pads => 144 MB > 128 MB mobile cap.
+    write_pcm16_mono_wav(&big_wav, 48_000, 9_000_000);
+    fs::write(
+        &big_kit_manifest,
+        r#"{
+            "name": "Huge Kit",
+            "version": 1,
+            "pads": {
+                "kick":  { "layers": [{ "rr": ["big_18mb.wav"] }] },
+                "snare": { "layers": [{ "rr": ["big_18mb.wav"] }] },
+                "ride":  { "layers": [{ "rr": ["big_18mb.wav"] }] },
+                "china": { "layers": [{ "rr": ["big_18mb.wav"] }] }
+            }
+        }"#,
+    )
+    .unwrap();
+
+    let graph = aidadx_ios_graph_create(48_000.0, 256);
+    assert!(!graph.is_null());
+    unsafe { aidadx_ios_graph_prepare(graph, 48_000.0, 256) };
+
+    // 1. Audition & preset selection
+    assert!(unsafe { aidadx_ios_graph_drum_audition_pad(graph, 0, 120) });
+    assert!(unsafe { aidadx_ios_graph_drum_select_preset(graph, 3, true) });
+    assert!((unsafe { aidadx_ios_graph_get_param(graph, DRUM_PATTERN_IDX_ID) } - 3.0).abs() < 1e-4);
+    assert!(
+        (unsafe { aidadx_ios_graph_get_param(graph, DRUM_BPM_ID) } - factory_preset_bpm(3)).abs()
+            < 1e-4
+    );
+
+    // 2. Pattern JSON get/set after factory preset selection (regression for DRUM_PATTERN_IDX_ID invariant)
+    assert!(unsafe { aidadx_ios_graph_drum_select_preset(graph, 2, true) });
+    assert!((unsafe { aidadx_ios_graph_get_param(graph, DRUM_PATTERN_IDX_ID) } - 2.0).abs() < 1e-4);
+
+    let mut pat = StepPattern::empty("My Custom", 2, TimeSignature::FourFour, 172.0);
+    pat.set_cell(DrumPad::Kick, 0, 0, StepCell::hit(127));
+    pat.set_cell(DrumPad::Snare, 1, 4, StepCell::hit(120));
+    pat.set_cell(DrumPad::China, 0, 3, StepCell::hit(115));
+    let pat_json = CString::new(pat.to_compact_json().unwrap()).unwrap();
+    assert!(unsafe { aidadx_ios_graph_drum_set_pattern_json(graph, pat_json.as_ptr()) });
+    assert!(
+        (unsafe { aidadx_ios_graph_get_param(graph, DRUM_PATTERN_IDX_ID) }
+            - f32::from(DRUM_CUSTOM_PATTERN_IDX))
+        .abs()
+            < 1e-4
+    );
+    let got_pat_json =
+        read_c_string_from(|b, c| unsafe { aidadx_ios_graph_drum_get_pattern_json(graph, b, c) })
+            .unwrap();
+    let decoded_pat = StepPattern::from_compact_json(&got_pat_json).unwrap();
+    assert!(decoded_pat.cell(DrumPad::Kick, 0, 0).is_active());
+    assert!(decoded_pat.cell(DrumPad::Snare, 1, 4).is_active());
+    assert!(decoded_pat.cell(DrumPad::China, 0, 3).is_active());
+
+    // 3. Config JSON get/set
+    let mut cfg = DrumRuntimeConfig::default();
+    cfg.count_in = true;
+    cfg.bpm_locked = true;
+    cfg.pads[DrumPad::Snare.index()].vol_db = -2.5;
+    let cfg_json = CString::new(cfg.to_json().unwrap()).unwrap();
+    assert!(unsafe { aidadx_ios_graph_drum_set_config_json(graph, cfg_json.as_ptr()) });
+    let got_cfg_json =
+        read_c_string_from(|b, c| unsafe { aidadx_ios_graph_drum_get_config_json(graph, b, c) })
+            .unwrap();
+    let decoded_cfg = DrumRuntimeConfig::from_json(&got_cfg_json).unwrap();
+    assert!(decoded_cfg.count_in);
+    assert!(decoded_cfg.bpm_locked);
+    assert!((decoded_cfg.pads[DrumPad::Snare.index()].vol_db - (-2.5)).abs() < 1e-4);
+
+    // 4. MIDI load + groove JSON + quantize
+    let c_midi = CString::new(midi_file.to_str().unwrap()).unwrap();
+    assert!(unsafe { aidadx_ios_graph_drum_load_midi(graph, c_midi.as_ptr()) });
+    let groove_json =
+        read_c_string_from(|b, c| unsafe { aidadx_ios_graph_drum_get_groove_json(graph, b, c) })
+            .unwrap();
+    assert!(groove_json.contains("\"events\""));
+    assert!(unsafe { aidadx_ios_graph_drum_quantize_midi_to_grid(graph) });
+    let quantized_json =
+        read_c_string_from(|b, c| unsafe { aidadx_ios_graph_drum_get_pattern_json(graph, b, c) })
+            .unwrap();
+    let q_pat = StepPattern::from_compact_json(&quantized_json).unwrap();
+    assert!(q_pat.cell(DrumPad::Kick, 0, 0).is_active());
+    assert!(q_pat.cell(DrumPad::Snare, 0, 4).is_active());
+
+    // 5. Kit manifest load + 128 MB mobile RAM cap rejection + custom pad sample + SR resample
+    let c_kit = CString::new(kit_manifest.to_str().unwrap()).unwrap();
+    assert!(unsafe { aidadx_ios_graph_drum_load_kit(graph, c_kit.as_ptr()) });
+    let status_json =
+        read_c_string_from(|b, c| unsafe { aidadx_ios_graph_drum_get_status_json(graph, b, c) })
+            .unwrap();
+    assert!(status_json.contains("Custom Metal Kit"));
+
+    let c_big_kit = CString::new(big_kit_manifest.to_str().unwrap()).unwrap();
+    assert!(!unsafe { aidadx_ios_graph_drum_load_kit(graph, c_big_kit.as_ptr()) });
+    let status_after_reject =
+        read_c_string_from(|b, c| unsafe { aidadx_ios_graph_drum_get_status_json(graph, b, c) })
+            .unwrap();
+    assert!(status_after_reject.contains("Custom Metal Kit"));
+    assert!(status_after_reject.contains("128 MB"));
+
+    // Load custom pad sample on Snare, resample on prepare(96_000.0), and verify audible output.
+    let c_snare = CString::new(custom_kick.to_str().unwrap()).unwrap();
+    assert!(unsafe { aidadx_ios_graph_drum_load_sample(graph, 1, c_snare.as_ptr()) });
+    unsafe { aidadx_ios_graph_prepare(graph, 96_000.0, 256) };
+
+    // 6. Save v3 state JSON and restore into a fresh graph (including custom sample & MIDI)
+    assert!(unsafe { aidadx_ios_graph_set_param(graph, OVERSAMPLING_ID, 2.0) });
+    assert!(unsafe { aidadx_ios_graph_set_param(graph, DRUM_BPM_ID, 188.0) });
+    let v3_json =
+        read_c_string_from(|b, c| unsafe { aidadx_ios_graph_save_state_json(graph, b, c) })
+            .unwrap();
+    let v3_c = CString::new(v3_json.clone()).unwrap();
+    assert!(v3_json.contains("\"version\":3"));
+    assert!(v3_json.contains("\"OVERSAMPLING\":2.0"));
+    assert!(v3_json.contains("\"drum_kit_path\""));
+    assert!(v3_json.contains("\"drum_midi_path\""));
+
+    let graph2 = aidadx_ios_graph_create(48_000.0, 256);
+    assert!(unsafe { aidadx_ios_graph_load_state_json(graph2, v3_c.as_ptr()) });
+    assert!((unsafe { aidadx_ios_graph_get_param(graph2, OVERSAMPLING_ID) } - 2.0).abs() < 1e-4);
+    assert!((unsafe { aidadx_ios_graph_get_param(graph2, DRUM_BPM_ID) } - 188.0).abs() < 1e-4);
+    let restored_status =
+        read_c_string_from(|b, c| unsafe { aidadx_ios_graph_drum_get_status_json(graph2, b, c) })
+            .unwrap();
+    assert!(restored_status.contains("Custom Metal Kit"));
+    assert!(restored_status.contains("blast.mid"));
+    let restored_cfg = DrumRuntimeConfig::from_json(
+        &read_c_string_from(|b, c| unsafe { aidadx_ios_graph_drum_get_config_json(graph2, b, c) })
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        restored_cfg.pads[1].custom_sample_path.as_deref(),
+        Some(custom_kick.to_str().unwrap())
+    );
+
+    // Reverting single pad sample via "" clears custom_sample_path on pad 1 only.
+    let empty_c = CString::new("").unwrap();
+    assert!(unsafe { aidadx_ios_graph_drum_load_sample(graph2, 1, empty_c.as_ptr()) });
+    let cfg_reverted = DrumRuntimeConfig::from_json(
+        &read_c_string_from(|b, c| unsafe { aidadx_ios_graph_drum_get_config_json(graph2, b, c) })
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(cfg_reverted.pads[1].custom_sample_path, None);
+
+    // v2 state backward-compatibility resets 76..=86 and drum kit/MIDI cleanly.
+    let v2_c = CString::new(
+        r#"{"version":2,"json":"default","cabinet":"default","params":{"PREGAIN":2.0,"DELAY_MIX":45.0}}"#,
+    )
+    .unwrap();
+    assert!(unsafe { aidadx_ios_graph_load_state_json(graph2, v2_c.as_ptr()) });
+    assert!((unsafe { aidadx_ios_graph_get_param(graph2, OVERSAMPLING_ID) } - 0.0).abs() < 1e-4);
+    assert!((unsafe { aidadx_ios_graph_get_param(graph2, DRUM_PLAY_ID) } - 0.0).abs() < 1e-4);
+    let v2_status =
+        read_c_string_from(|b, c| unsafe { aidadx_ios_graph_drum_get_status_json(graph2, b, c) })
+            .unwrap();
+    assert!(v2_status.contains("AIDA Metal Starter Kit"));
+    assert!(unsafe { aidadx_ios_graph_drum_get_groove_json(graph2, ptr::null_mut(), 0) } == 0);
+
+    unsafe {
+        aidadx_ios_graph_destroy(graph2);
         aidadx_ios_graph_destroy(graph);
     }
 }

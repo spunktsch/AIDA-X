@@ -17,7 +17,7 @@ public final class AidaAudioUnitViewController: AUViewController, AUAudioUnitFac
         preferredContentSize = CGSize(width: 960, height: 540)
         installHostingViewIfNeeded()
         if let unit = audioUnit {
-            viewModel?.attach(audioUnit: unit)
+            viewModel?.attach(audioUnit: unit, standaloneAudio: nil)
         }
     }
 
@@ -27,7 +27,7 @@ public final class AidaAudioUnitViewController: AUViewController, AUAudioUnitFac
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
             self.installHostingViewIfNeeded()
-            self.viewModel?.attach(audioUnit: unit)
+            self.viewModel?.attach(audioUnit: unit, standaloneAudio: nil)
         }
         return unit
     }

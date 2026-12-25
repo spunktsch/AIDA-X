@@ -9,6 +9,8 @@ public struct AidaTunerOverlayView: View {
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var wasInTuneLock: Bool = false
+    @State private var strobePhase: Double = 0.0
+    @State private var lastStrobeDate: Date = Date()
 
     public init(viewModel: AidaViewModel, onDismiss: @escaping () -> Void) {
         self.viewModel = viewModel
@@ -17,7 +19,9 @@ public struct AidaTunerOverlayView: View {
 
     public var body: some View {
         let tel = viewModel.telemetrySnapshot
-        let isLocked = tel.tuner_locked && tel.tuner_midi_note >= 0
+        let hasNote = tel.tuner_midi_note >= 0 && tel.tuner_midi_note <= 127
+        let isLocked = tel.tuner_locked && hasNote
+        let isHolding = hasNote && !tel.tuner_locked
         let cents = Double(tel.tuner_cents)
         let absCents = abs(cents)
         let inTune = isLocked && absCents <= 2.0
@@ -25,11 +29,13 @@ public struct AidaTunerOverlayView: View {
         let isStrobe = viewModel.plainValue(address: AidaExtParamAddr.tunerDisplay) > 0.5
         let refA4 = viewModel.plainValue(address: AidaExtParamAddr.tunerRefA4)
 
-        let tint: Color = !isLocked
+        let tint: Color = !hasNote
             ? AidaTheme.silkscreenMuted
-            : (inTune ? AidaTheme.acidLimeFocus : (absCents <= 15.0 ? AidaTheme.warnAmber : AidaTheme.muteRed))
+            : (isHolding
+                ? AidaTheme.tunerHoldDim
+                : (inTune ? AidaTheme.acidLimeFocus : (absCents <= 15.0 ? AidaTheme.warnAmber : AidaTheme.muteRed)))
 
-        let noteParts = isLocked ? Self.noteNameAndOctave(midi: Int(tel.tuner_midi_note), flat: useFlat) : ("--", "")
+        let noteParts = hasNote ? Self.noteNameAndOctave(midi: Int(tel.tuner_midi_note), flat: useFlat) : ("--", "")
 
         VStack(spacing: 18) {
             // Header
@@ -78,9 +84,9 @@ public struct AidaTunerOverlayView: View {
             // Display Arc (Needle) or Strobe Bar
             Group {
                 if isStrobe {
-                    strobeBarView(cents: cents, isLocked: isLocked, tint: tint, reduceMotion: reduceMotion)
+                    strobeBarView(cents: cents, hasNote: hasNote, isLocked: isLocked, tint: tint, reduceMotion: reduceMotion)
                 } else {
-                    needleArcView(cents: cents, isLocked: isLocked, tint: tint, reduceMotion: reduceMotion)
+                    needleArcView(cents: cents, isLocked: hasNote, tint: tint, reduceMotion: reduceMotion)
                 }
             }
             .frame(maxWidth: 340)
@@ -99,16 +105,16 @@ public struct AidaTunerOverlayView: View {
                 .shadow(color: inTune ? AidaTheme.acidLimeFocus.opacity(0.45) : .clear, radius: 12)
 
                 Text(
-                    isLocked
-                        ? String(format: "%+.1f ct · %.2f Hz%@", tel.tuner_cents, tel.tuner_freq_hz, inTune ? " · IN TUNE" : "")
+                    hasNote
+                        ? String(format: "%+.1f ct · %.2f Hz%@", tel.tuner_cents, tel.tuner_freq_hz, inTune ? " · IN TUNE" : (isHolding ? " · HOLD" : ""))
                         : "Play a single string…"
                 )
                 .font(AidaTheme.monoReadoutFont(14, weight: .semibold))
                 .foregroundStyle(tint)
             }
             .accessibilityElement(children: .ignore)
-            .accessibilityLabel(isLocked ? "Detected note \(noteParts.0)\(noteParts.1)" : "No note detected")
-            .accessibilityValue(isLocked ? String(format: "%+.1f cents, %.1f Hertz%@", tel.tuner_cents, tel.tuner_freq_hz, inTune ? ", in tune" : "") : "Listening")
+            .accessibilityLabel(hasNote ? "Detected note \(noteParts.0)\(noteParts.1)" : "No note detected")
+            .accessibilityValue(hasNote ? String(format: "%+.1f cents, %.1f Hertz%@", tel.tuner_cents, tel.tuner_freq_hz, inTune ? ", in tune" : "") : "Listening")
 
             Spacer(minLength: 4)
 
@@ -220,23 +226,45 @@ public struct AidaTunerOverlayView: View {
         .animation(reduceMotion ? nil : .easeOut(duration: 0.08), value: angleDeg)
     }
 
-    private func strobeBarView(cents: Double, isLocked: Bool, tint: Color, reduceMotion: Bool) -> some View {
-        let count = 13
+    private func strobeBarView(cents: Double, hasNote: Bool, isLocked: Bool, tint: Color, reduceMotion: Bool) -> some View {
         let clamped = min(max(cents, -50.0), 50.0)
         return VStack(spacing: 12) {
-            HStack(spacing: 6) {
-                ForEach(0..<count, id: \.self) { idx in
-                    let normIdx = Double(idx - count / 2) / Double(count / 2) // -1..+1
-                    let targetNorm = clamped / 50.0
-                    let dist = abs(normIdx - targetNorm)
-                    let lit = isLocked && (reduceMotion ? dist < 0.22 : dist < 0.35)
-                    RoundedRectangle(cornerRadius: 4)
-                        .fill(lit ? tint : AidaTheme.meterUnlit)
-                        .frame(maxWidth: .infinity)
-                        .frame(height: idx == count / 2 ? 44 : 28)
+            TimelineView(.animation(minimumInterval: 1.0 / 60.0, paused: reduceMotion)) { ctx in
+                let dt = min(max(ctx.date.timeIntervalSince(lastStrobeDate), 0.0), 0.05)
+                let velocity = (isLocked && clamped.isFinite && abs(clamped) > 0.5) ? clamped * 0.06 : 0.0
+                let raw = (strobePhase + velocity * dt).truncatingRemainder(dividingBy: 1.0)
+                let phase = raw < 0 ? raw + 1.0 : raw
+                let _ = DispatchQueue.main.async {
+                    lastStrobeDate = ctx.date
+                    strobePhase = phase
                 }
+                let bandColor = hasNote ? tint : AidaTheme.meterUnlit
+                Canvas { context, size in
+                    let inner = CGRect(x: 8, y: 8, width: max(size.width - 16, 20), height: max(size.height - 16, 20))
+                    let upperH = inner.height * 0.48
+                    let lowerH = inner.height * 0.30
+                    let upperY = inner.minY
+                    let lowerY = inner.minY + upperH + 6
+
+                    let periodU = inner.width / 10.0
+                    let shiftU = CGFloat(phase) * periodU
+                    for k in -1...11 {
+                        let x = inner.minX + CGFloat(k) * periodU + shiftU
+                        let rect = CGRect(x: x, y: upperY, width: periodU * 0.56, height: upperH)
+                        context.fill(Path(roundedRect: rect, cornerRadius: 3), with: .color(bandColor))
+                    }
+
+                    let periodL = inner.width / 20.0
+                    let shiftL = CGFloat((phase * 2.0).truncatingRemainder(dividingBy: 1.0)) * periodL
+                    for k in -1...21 {
+                        let x = inner.minX + CGFloat(k) * periodL + shiftL
+                        let rect = CGRect(x: x, y: lowerY, width: periodL * 0.52, height: lowerH)
+                        context.fill(Path(roundedRect: rect, cornerRadius: 2), with: .color(bandColor.opacity(0.62)))
+                    }
+                }
+                .clipped()
             }
-            .padding(12)
+            .frame(height: 92)
             .background(AidaTheme.chainStripBg, in: RoundedRectangle(cornerRadius: 12))
             .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(AidaTheme.slotBorder, lineWidth: 1))
 

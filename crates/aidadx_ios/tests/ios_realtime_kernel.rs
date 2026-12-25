@@ -7,13 +7,14 @@ use std::ptr;
 use std::time::{Duration, Instant};
 
 use aidadx_core::pipeline::{
-    ModelInputSize, DELAY_BYPASS_ID, DELAY_MIX_ID, GATE_BYPASS_ID, GATE_LOOKAHEAD_ID,
-    REVERB_BYPASS_ID, REVERB_MIX_ID,
+    ModelInputSize, DELAY_BYPASS_ID, DELAY_MIX_ID, DRUM_HOST_SYNC_ID, DRUM_PLAY_ID,
+    GATE_BYPASS_ID, GATE_LOOKAHEAD_ID, OVERSAMPLING_ID, REVERB_BYPASS_ID, REVERB_MIX_ID,
 };
 use aidadx_ios::{
-    aidadx_ios_graph_create, aidadx_ios_graph_destroy, aidadx_ios_graph_latency_samples,
-    aidadx_ios_graph_model_input_size, aidadx_ios_graph_prepare, aidadx_ios_graph_process_stereo,
-    aidadx_ios_graph_set_manual_bpm, aidadx_ios_graph_set_param, aidadx_ios_graph_set_transport,
+    aidadx_ios_graph_create, aidadx_ios_graph_destroy, aidadx_ios_graph_drum_audition_pad,
+    aidadx_ios_graph_latency_samples, aidadx_ios_graph_model_input_size, aidadx_ios_graph_prepare,
+    aidadx_ios_graph_process_stereo, aidadx_ios_graph_set_manual_bpm, aidadx_ios_graph_set_param,
+    aidadx_ios_graph_set_transport, aidadx_ios_graph_set_transport_ex,
 };
 
 struct CountingAllocator;
@@ -147,6 +148,84 @@ fn extended_fx_transport_and_pdc_ffi_never_allocate_on_render_thread() {
     unsafe { aidadx_ios_graph_destroy(graph) };
 }
 
+#[test]
+fn drum_machine_oversampling_cpu_load_and_pos_beats_never_allocate_on_render_thread() {
+    let graph = aidadx_ios_graph_create(48_000.0, 256);
+    assert!(!graph.is_null());
+    unsafe { aidadx_ios_graph_prepare(graph, 48_000.0, 256) };
+
+    let in_buf = [0.08_f32; 128];
+    let mut out_l = [0.0_f32; 128];
+    let mut out_r = [0.0_f32; 128];
+
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        unsafe {
+            aidadx_ios_graph_process_stereo(
+                graph,
+                in_buf.as_ptr(),
+                out_l.as_mut_ptr(),
+                out_r.as_mut_ptr(),
+                128,
+            );
+        }
+        if unsafe { aidadx_ios_graph_model_input_size(graph) } == ModelInputSize::Snapshot as u8 {
+            break;
+        }
+        assert!(Instant::now() < deadline, "bundled model handoff timed out");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+
+    // Enable 4x Oversampling, Drum playback, Host Sync, and warm up.
+    unsafe {
+        assert!(aidadx_ios_graph_set_param(graph, OVERSAMPLING_ID, 2.0));
+        assert!(aidadx_ios_graph_set_param(graph, DRUM_PLAY_ID, 1.0));
+        assert!(aidadx_ios_graph_set_param(graph, DRUM_HOST_SYNC_ID, 1.0));
+        aidadx_ios_graph_set_transport_ex(graph, 160.0, true, true, 0.0, true);
+        assert!(aidadx_ios_graph_drum_audition_pad(graph, 0, 120));
+    }
+    for step in 0..8u32 {
+        unsafe {
+            aidadx_ios_graph_set_transport_ex(graph, 160.0, true, true, f64::from(step) * 0.25, true);
+            aidadx_ios_graph_process_stereo(
+                graph,
+                in_buf.as_ptr(),
+                out_l.as_mut_ptr(),
+                out_r.as_mut_ptr(),
+                128,
+            );
+        }
+    }
+
+    let (allocs, frees, ()) = count_allocs(|| {
+        for step in 0..64u32 {
+            unsafe {
+                aidadx_ios_graph_set_transport_ex(
+                    graph,
+                    160.0,
+                    true,
+                    true,
+                    2.0 + f64::from(step) * 0.125,
+                    true,
+                );
+                let _ = aidadx_ios_graph_drum_audition_pad(graph, (step % 12) as u8, 110);
+                aidadx_ios_graph_process_stereo(
+                    graph,
+                    in_buf.as_ptr(),
+                    out_l.as_mut_ptr(),
+                    out_r.as_mut_ptr(),
+                    128,
+                );
+            }
+        }
+    });
+
+    assert_eq!(allocs, 0, "4x OS + Drum render path allocated {allocs} times");
+    assert_eq!(frees, 0, "4x OS + Drum render path freed {frees} times");
+
+    unsafe { aidadx_ios_graph_destroy(graph) };
+}
+
 #[cfg(target_os = "macos")]
 #[test]
 fn objc_realtime_kernel_handles_channel_counts_errors_events_and_zero_allocs() {
@@ -194,6 +273,12 @@ static struct {
     uint32_t last_frames;
     int set_param_calls;
     int set_transport_calls;
+    int set_transport_ex_calls;
+    double last_tempo;
+    bool last_has_tempo;
+    bool last_is_playing;
+    double last_pos_beats;
+    bool last_has_pos_beats;
 } g_mock;
 
 bool aidadx_ios_graph_set_param(const AidaIosGraph *h, uint32_t addr, float val) {
@@ -202,8 +287,20 @@ bool aidadx_ios_graph_set_param(const AidaIosGraph *h, uint32_t addr, float val)
     return true;
 }
 void aidadx_ios_graph_set_transport(const AidaIosGraph *h, double bpm, bool has, bool play) {
-    (void)h; (void)bpm; (void)has; (void)play;
+    (void)h;
     g_mock.set_transport_calls++;
+    g_mock.last_tempo = bpm;
+    g_mock.last_has_tempo = has;
+    g_mock.last_is_playing = play;
+}
+void aidadx_ios_graph_set_transport_ex(const AidaIosGraph *h, double bpm, bool has, bool play, double pos_beats, bool has_pos_beats) {
+    (void)h;
+    g_mock.set_transport_ex_calls++;
+    g_mock.last_tempo = bpm;
+    g_mock.last_has_tempo = has;
+    g_mock.last_is_playing = play;
+    g_mock.last_pos_beats = pos_beats;
+    g_mock.last_has_pos_beats = has_pos_beats;
 }
 void aidadx_ios_graph_process_stereo(AidaIosGraph *h, const float *in_l, float *out_l, float *out_r, uint32_t frames) {
     (void)h;
@@ -256,8 +353,11 @@ int main(void) {
         pulls++;
         bufs = inData->mNumberBuffers;
         if (pullSt != noErr) return pullSt;
-        float *p = (float *)inData->mBuffers[0].mData;
-        for (AUAudioFrameCount i = 0; i < fc; i++) p[i] = 0.25f;
+        for (UInt32 b = 0; b < inData->mNumberBuffers; b++) {
+            float *p = (float *)inData->mBuffers[b].mData;
+            float val = 0.25f * (float)(b + 1);
+            for (AUAudioFrameCount i = 0; i < fc; i++) p[i] = val;
+        }
         return noErr;
     };
 
@@ -276,6 +376,29 @@ int main(void) {
     assert(blk(&flags, &ts, 128, 0, (AudioBufferList *)&outList, NULL, pull) == noErr);
     assert(pulls == 1 && bufs == 2 && g_mock.last_in_left == scratch.input_left);
 
+    // Multi-channel CH 3..N routing (`input_channels = 4`, `input_channel_mode = 3` -> ch2 = 0.75f)
+    assert(AidaRenderScratchInit(&scratch, 256, 4));
+    scratch.input_channel_mode = 3;
+    memset(&g_mock, 0, sizeof(g_mock)); pulls = 0;
+    __atomic_store_n(&g_allocs, 0, __ATOMIC_SEQ_CST);
+    __atomic_store_n(&g_frees, 0, __ATOMIC_SEQ_CST);
+    g_counting = 1;
+    assert(blk(&flags, &ts, 128, 0, (AudioBufferList *)&outList, NULL, pull) == noErr);
+    g_counting = 0;
+    assert(__atomic_load_n(&g_allocs, __ATOMIC_SEQ_CST) == 0);
+    assert(__atomic_load_n(&g_frees, __ATOMIC_SEQ_CST) == 0);
+    assert(pulls == 1 && bufs == 4);
+    assert(g_mock.last_in_left == scratch.input_channels_buf[2]);
+    assert(fabsf(outL[0] - 0.75f) < 1e-6f);
+
+    // Out-of-range channel mode falls back safely to ch0.
+    scratch.input_channel_mode = 6;
+    memset(&g_mock, 0, sizeof(g_mock)); pulls = 0;
+    assert(blk(&flags, &ts, 128, 0, (AudioBufferList *)&outList, NULL, pull) == noErr);
+    assert(g_mock.last_in_left == scratch.input_left);
+    assert(fabsf(outL[0] - 0.25f) < 1e-6f);
+    scratch.input_channel_mode = 0;
+
     memset(&g_mock, 0, sizeof(g_mock)); pullSt = kAudioUnitErr_InvalidParameter;
     assert(blk(&flags, &ts, 128, 0, (AudioBufferList *)&outList, NULL, pull) == noErr);
     assert(g_mock.last_in_left == NULL);
@@ -290,6 +413,37 @@ int main(void) {
     g_counting = 0;
     assert(__atomic_load_n(&g_allocs, __ATOMIC_SEQ_CST) == 0);
     assert(__atomic_load_n(&g_frees, __ATOMIC_SEQ_CST) == 0);
+
+    // Verify musicalContextBlock currentBeat & transportStateBlock forwarding with 0 allocs.
+    AUHostMusicalContextBlock musical = ^BOOL(double *outTempo, double *outTsNum, NSInteger *outTsDen, double *outBeat, NSInteger *outOffset, double *outCycle) {
+        if (outTempo) *outTempo = 148.0;
+        if (outTsNum) *outTsNum = 4.0;
+        if (outTsDen) *outTsDen = 4;
+        if (outBeat) *outBeat = 12.5;
+        if (outOffset) *outOffset = 0;
+        if (outCycle) *outCycle = 0.0;
+        return YES;
+    };
+    AUHostTransportStateBlock transport = ^BOOL(AUHostTransportStateFlags *outFlags, double *outSamplePos, double *outCycleStart, double *outCycleEnd) {
+        if (outFlags) *outFlags = AUHostTransportStateMoving;
+        if (outSamplePos) *outSamplePos = 0.0;
+        if (outCycleStart) *outCycleStart = 0.0;
+        if (outCycleEnd) *outCycleEnd = 0.0;
+        return YES;
+    };
+    AUInternalRenderBlock blkWithTransport = AidaCreateInternalRenderBlock(&g, &scratch, musical, transport);
+    memset(&g_mock, 0, sizeof(g_mock));
+    __atomic_store_n(&g_allocs, 0, __ATOMIC_SEQ_CST);
+    __atomic_store_n(&g_frees, 0, __ATOMIC_SEQ_CST);
+    g_counting = 1;
+    assert(blkWithTransport(&flags, &ts, 128, 0, (AudioBufferList *)&outList, NULL, pull) == noErr);
+    g_counting = 0;
+    assert(__atomic_load_n(&g_allocs, __ATOMIC_SEQ_CST) == 0);
+    assert(__atomic_load_n(&g_frees, __ATOMIC_SEQ_CST) == 0);
+    assert(g_mock.set_transport_ex_calls == 1);
+    assert(fabs(g_mock.last_tempo - 148.0) < 1e-6 && g_mock.last_has_tempo);
+    assert(g_mock.last_is_playing);
+    assert(fabs(g_mock.last_pos_beats - 12.5) < 1e-6 && g_mock.last_has_pos_beats);
 
     AidaRenderScratchFree(&scratch);
     return 0;

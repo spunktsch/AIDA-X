@@ -35,16 +35,19 @@ targets:
       - path: Shared/UI
       - path: Shared/GeneratedAssets/Assets.xcassets
       - path: AidaXApp/Assets.xcassets
-    info:
-      path: AidaXApp/Info.plist
     entitlements:
       path: AidaXApp/AidaXApp.entitlements
     settings:
       base:
+        PRODUCT_NAME: AIDA-X
+        INFOPLIST_FILE: AidaXApp/Info.plist
         PRODUCT_BUNDLE_IDENTIFIER: cc.aidadsp.rt-neural-loader
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         TARGETED_DEVICE_FAMILY: "1,2"
         SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD: NO
+      configs:
+        Debug:
+          ENABLE_TESTABILITY: YES
     dependencies:
       - target: AidaXAUv3
         embed: true
@@ -68,12 +71,11 @@ targets:
       - path: Shared/Audio
       - path: Shared/UI
       - path: Shared/GeneratedAssets/Assets.xcassets
-    info:
-      path: AidaXAUv3/Info.plist
     entitlements:
       path: AidaXAUv3/AidaXAUv3.entitlements
     settings:
       base:
+        INFOPLIST_FILE: AidaXAUv3/Info.plist
         PRODUCT_BUNDLE_IDENTIFIER: cc.aidadsp.rt-neural-loader.AUv3
         TARGETED_DEVICE_FAMILY: "1,2"
         SKIP_INSTALL: YES
@@ -90,6 +92,21 @@ targets:
       - sdk: UniformTypeIdentifiers.framework
       - sdk: libc++.tbd
 
+  AidaXTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: Tests
+    dependencies:
+      - target: AidaXApp
+    settings:
+      base:
+        SWIFT_OBJC_BRIDGING_HEADER: ""
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_HOST: "$(BUILT_PRODUCTS_DIR)/AIDA-X.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/AIDA-X"
+        BUNDLE_LOADER: "$(TEST_HOST)"
+        IPHONEOS_DEPLOYMENT_TARGET: "17.0"
+
 schemes:
   AidaXApp:
     build:
@@ -99,6 +116,8 @@ schemes:
       config: Debug
     test:
       config: Debug
+      targets:
+        - AidaXTests
     profile:
       config: Release
     analyze:

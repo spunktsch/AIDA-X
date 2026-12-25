@@ -26,9 +26,11 @@ public struct AidaBridgedParamSpec: Identifiable, Equatable {
 /// `aidadx_ios_extended_param_descriptor` so zero parameter tables, ranges, defaults, or enum
 /// strings are duplicated in Swift (`TICKET-011`, `TICKET-039`).
 public enum AidaParameterTreeBuilder {
-    /// Addresses whose updates can change algorithmic Gate lookahead PDC latency.
+    /// Addresses whose updates can change algorithmic PDC latency (Neural bypass, Gate lookahead, Oversampling).
+    public static let netBypassAddress: AUParameterAddress = 2
     public static let gateBypassAddress: AUParameterAddress = 24
     public static let gateLookaheadAddress: AUParameterAddress = 34
+    public static let oversamplingAddress: AUParameterAddress = 76
 
     public static func introspectAllParameters() -> [AidaBridgedParamSpec] {
         var specs: [AidaBridgedParamSpec] = []
@@ -69,15 +71,17 @@ public enum AidaParameterTreeBuilder {
         var tunerGroup: [AUParameter] = []
         var delayGroup: [AUParameter] = []
         var reverbGroup: [AUParameter] = []
+        var drumGroup: [AUParameter] = []
 
         for spec in specs {
             let param = createAUParameter(from: spec)
             switch spec.address {
-            case 0...23: ampGroup.append(param)
+            case 0...23, 76: ampGroup.append(param)
             case 24...34: gateGroup.append(param)
             case 35...39: tunerGroup.append(param)
             case 40...55: delayGroup.append(param)
             case 56...75: reverbGroup.append(param)
+            case 77...86: drumGroup.append(param)
             default: ampGroup.append(param)
             }
         }
@@ -96,12 +100,18 @@ public enum AidaParameterTreeBuilder {
         if !reverbGroup.isEmpty {
             children.append(AUParameterTree.createGroup(withIdentifier: "reverb", name: "Vintage Reverb", children: reverbGroup))
         }
+        if !drumGroup.isEmpty {
+            children.append(AUParameterTree.createGroup(withIdentifier: "drums", name: "Drum Machine", children: drumGroup))
+        }
 
         let tree = AUParameterTree.createTree(withChildren: children)
 
         tree.implementorValueObserver = { param, value in
             _ = aidadx_ios_graph_set_param(graph, UInt32(param.address), value)
-            if param.address == gateBypassAddress || param.address == gateLookaheadAddress {
+            if param.address == netBypassAddress
+                || param.address == gateBypassAddress
+                || param.address == gateLookaheadAddress
+                || param.address == oversamplingAddress {
                 onLatencyParamChanged?()
             }
         }

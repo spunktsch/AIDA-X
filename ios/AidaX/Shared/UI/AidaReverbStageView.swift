@@ -20,7 +20,7 @@ public struct AidaReverbStageView: View {
         let freezeActive = viewModel.isReverbFrozen
         let knobSize: CGFloat = isCompact ? 54 : 62
         let modeLabels = viewModel.specsByAddress[AidaExtParamAddr.reverbMode]?.enumLabels
-            ?? ["CONCERT HALL", "BRIGHT HALL", "PLATE", "ROOM", "CHAMBER", "RANDOM SPACE", "CHORUS SPACE", "AMBIENCE"]
+            ?? ["CONCERT HALL", "PLATE", "ROOM", "CHAMBER", "AMBIENCE", "DIRTY HALL", "NONLIN", "CATHEDRAL"]
         let currentMode = Int(viewModel.plainValue(address: AidaExtParamAddr.reverbMode).rounded())
         let modeTitle = modeLabels.indices.contains(currentMode) ? modeLabels[currentMode] : "CONCERT HALL"
 

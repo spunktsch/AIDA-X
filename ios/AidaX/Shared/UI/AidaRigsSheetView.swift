@@ -18,11 +18,24 @@ public struct AidaRigsSheetView: View {
     public var body: some View {
         NavigationStack {
             List {
-                if let err = viewModel.loaderErrorBanner {
-                    Section {
-                        Text(err)
-                            .font(AidaTheme.monoReadoutFont(11))
-                            .foregroundStyle(AidaTheme.meterRed)
+                if viewModel.modelErrorBanner != nil || viewModel.cabinetErrorBanner != nil || viewModel.loaderErrorBanner != nil {
+                    Section("Load Errors") {
+                        if let mErr = viewModel.modelErrorBanner {
+                            Text("AMP: \(mErr)")
+                                .font(AidaTheme.monoReadoutFont(11))
+                                .foregroundStyle(AidaTheme.meterRed)
+                        }
+                        if let cErr = viewModel.cabinetErrorBanner {
+                            Text("CAB: \(cErr)")
+                                .font(AidaTheme.monoReadoutFont(11))
+                                .foregroundStyle(AidaTheme.meterRed)
+                        }
+                        if viewModel.modelErrorBanner == nil && viewModel.cabinetErrorBanner == nil,
+                           let err = viewModel.loaderErrorBanner {
+                            Text(err)
+                                .font(AidaTheme.monoReadoutFont(11))
+                                .foregroundStyle(AidaTheme.meterRed)
+                        }
                     }
                 }
 
@@ -86,6 +99,39 @@ public struct AidaRigsSheetView: View {
 
                 // Neural Amp Models
                 Section("Neural Amp Model (.aidax / .json)") {
+                    if !viewModel.recentModelDirs.isEmpty || viewModel.defaultModelDir != nil {
+                        DisclosureGroup("Recent Folders (\(viewModel.recentModelDirs.count))") {
+                            ForEach(viewModel.recentModelDirs, id: \.self) { dir in
+                                let isDef = (viewModel.defaultModelDir == dir)
+                                Button {
+                                    viewModel.selectRecentModelFolder(dir)
+                                    AidaHaptics.lightTap()
+                                } label: {
+                                    HStack {
+                                        Text(URL(fileURLWithPath: dir).lastPathComponent)
+                                            .font(AidaTheme.monoReadoutFont(12))
+                                            .foregroundStyle(isDef ? AidaTheme.acidLimeFocus : AidaTheme.silkscreenIvory)
+                                        Spacer()
+                                        if isDef {
+                                            Text("★ DEFAULT")
+                                                .font(AidaTheme.silkscreenFont(10, weight: .bold))
+                                                .foregroundStyle(AidaTheme.acidLimeFocus)
+                                        }
+                                    }
+                                    .frame(minHeight: 40)
+                                }
+                            }
+                            if viewModel.defaultModelDir != nil {
+                                Button(role: .destructive) {
+                                    viewModel.clearDefaultModelFolder()
+                                } label: {
+                                    Label("Clear Default Model Folder", systemImage: "xmark.circle")
+                                }
+                            }
+                        }
+                        .tint(AidaTheme.acidLimeFocus)
+                    }
+
                     ForEach(Array(viewModel.modelPresets.enumerated()), id: \.element.id) { idx, item in
                         Button {
                             viewModel.selectModelPreset(at: idx)
@@ -114,10 +160,51 @@ public struct AidaRigsSheetView: View {
                             .foregroundStyle(AidaTheme.acidLime)
                             .frame(minHeight: 44)
                     }
+                    Button {
+                        viewModel.pendingDocumentPicker = .modelFolder
+                        onDismiss()
+                    } label: {
+                        Label("Select Default Model Folder...", systemImage: "folder.badge.plus")
+                            .foregroundStyle(AidaTheme.silkscreenBrass)
+                            .frame(minHeight: 44)
+                    }
                 }
 
                 // Cabinet IRs
                 Section("Cabinet IR (.wav / .flac)") {
+                    if !viewModel.recentCabinetDirs.isEmpty || viewModel.defaultCabinetDir != nil {
+                        DisclosureGroup("Recent Folders (\(viewModel.recentCabinetDirs.count))") {
+                            ForEach(viewModel.recentCabinetDirs, id: \.self) { dir in
+                                let isDef = (viewModel.defaultCabinetDir == dir)
+                                Button {
+                                    viewModel.selectRecentCabinetFolder(dir)
+                                    AidaHaptics.lightTap()
+                                } label: {
+                                    HStack {
+                                        Text(URL(fileURLWithPath: dir).lastPathComponent)
+                                            .font(AidaTheme.monoReadoutFont(12))
+                                            .foregroundStyle(isDef ? AidaTheme.acidLimeFocus : AidaTheme.silkscreenIvory)
+                                        Spacer()
+                                        if isDef {
+                                            Text("★ DEFAULT")
+                                                .font(AidaTheme.silkscreenFont(10, weight: .bold))
+                                                .foregroundStyle(AidaTheme.acidLimeFocus)
+                                        }
+                                    }
+                                    .frame(minHeight: 40)
+                                }
+                            }
+                            if viewModel.defaultCabinetDir != nil {
+                                Button(role: .destructive) {
+                                    viewModel.clearDefaultCabinetFolder()
+                                } label: {
+                                    Label("Clear Default Cabinet Folder", systemImage: "xmark.circle")
+                                }
+                            }
+                        }
+                        .tint(AidaTheme.acidLimeFocus)
+                    }
+
                     ForEach(Array(viewModel.cabinetPresets.enumerated()), id: \.element.id) { idx, item in
                         Button {
                             viewModel.selectCabinetPreset(at: idx)
@@ -143,6 +230,14 @@ public struct AidaRigsSheetView: View {
                     } label: {
                         Label("Import Cabinet IR (.wav / .flac)", systemImage: "plus.circle")
                             .foregroundStyle(AidaTheme.acidLime)
+                            .frame(minHeight: 44)
+                    }
+                    Button {
+                        viewModel.pendingDocumentPicker = .cabinetFolder
+                        onDismiss()
+                    } label: {
+                        Label("Select Default Cabinet Folder...", systemImage: "folder.badge.plus")
+                            .foregroundStyle(AidaTheme.silkscreenBrass)
                             .frame(minHeight: 44)
                     }
                 }
