@@ -40,6 +40,7 @@ use super::gate::NoiseGate;
 use super::meter::meter_frame_count;
 pub use super::meter::MINIMUM_METER_DB;
 use super::outputs::EngineOutputs;
+use super::oversampling::{sanitize_audio_buffer, NeuralOversampler, OversamplingFactor};
 use super::params::{EqPosition, MidType, ParamSnapshot};
 use super::reverb::VintageReverb;
 use super::tuner::{
@@ -157,6 +158,8 @@ pub struct AidaEngine {
 
     /// Active neural model (`model`), owned by the audio thread.
     model: Option<Box<DynamicModel>>,
+    /// Zero-allocation polyphase half-band IIR oversampler around `model` (`TICKET-043`).
+    oversampler: NeuralOversampler,
     model_slot: Arc<ModelSlot>,
     /// `paramFirstRun`: jump PARAM1/PARAM2 smoothers to their targets on the next block.
     param_first_run: bool,
@@ -221,6 +224,7 @@ impl AidaEngine {
             tuner_processor: TunerProcessor::new(48_000.0),
             tuner_mute: TunerMuteRamp::new(48_000.0),
             model: None,
+            oversampler: NeuralOversampler::new(),
             model_slot: Arc::new(ModelSlot::new()),
             param_first_run: true,
             cabinet: None,
@@ -286,11 +290,24 @@ impl AidaEngine {
         &self.params
     }
 
-    /// Returns the current algorithmic latency in samples (e.g. from Noise Gate
-    /// lookahead). Returns `0` when bypassed or lookahead is disabled.
+    /// Returns the effective oversampling factor for the currently loaded model
+    /// (`Off` when `net_bypass` is active or when a WaveNet model with fixed dilations is loaded).
+    #[inline]
+    pub fn active_oversampling(&self) -> OversamplingFactor {
+        if self.params.net_bypass {
+            return OversamplingFactor::Off;
+        }
+        match self.model.as_deref() {
+            Some(m) if m.supports_oversampling() => self.params.oversampling,
+            _ => OversamplingFactor::Off,
+        }
+    }
+
+    /// Returns the current algorithmic latency in samples (Noise Gate lookahead + active
+    /// neural oversampling filter delay). Returns `0` when both are inactive.
     #[inline]
     pub fn latency_samples(&self) -> usize {
-        self.gate.latency_samples()
+        self.gate.latency_samples() + self.active_oversampling().latency_samples()
     }
 
     /// Returns `true` when the Noise Gate is bypassed and its crossfade has settled.
@@ -428,9 +445,16 @@ impl AidaEngine {
         self.tuner_processor.prepare(sr);
         self.tuner_processor.set_ref_a4(p.tuner.ref_a4);
         self.tuner_mute.prepare(sr);
+        self.oversampler.prepare(cap);
 
+        let os_mult = p.oversampling.multiplier() as f64;
         if let Some(model) = self.model.as_deref_mut() {
-            model.prepare_sample_rate(sr);
+            let eff_sr = if model.supports_oversampling() {
+                sr * os_mult
+            } else {
+                sr
+            };
+            model.prepare_sample_rate(eff_sr);
         }
 
         self.reset();
@@ -516,9 +540,16 @@ impl AidaEngine {
     /// objects are parked for the loader thread to free (see [`Handoff`]).
     fn take_pending(&mut self, outputs: &EngineOutputs) {
         if self.model_slot.take(&mut self.model) {
+            let os_mult = self.params.oversampling.multiplier() as f64;
             if let Some(model) = self.model.as_deref_mut() {
-                model.prepare_sample_rate(self.sample_rate);
+                let eff_sr = if model.supports_oversampling() {
+                    self.sample_rate * os_mult
+                } else {
+                    self.sample_rate
+                };
+                model.prepare_sample_rate(eff_sr);
             }
+            self.oversampler.reset();
             // The loader already reset and pre-warmed the model with the PARAM1/PARAM2
             // targets (`loadModelFromStream`); jump the smoothers like C++ does.
             self.param_first_run = true;
@@ -590,6 +621,7 @@ impl AidaEngine {
         self.delay.reset();
         self.reverb.reset();
         self.drums.reset();
+        self.oversampler.reset();
         self.tuner_consumer.discard_all();
         self.tuner_processor.reset();
         self.tuner_mute.reset(self.params.tuner.should_mute());
@@ -715,6 +747,18 @@ impl AidaEngine {
             if p.tuner.active != old.tuner.active {
                 self.tuner_consumer.discard_all();
                 self.tuner_processor.reset();
+            }
+        }
+        if p.oversampling != old.oversampling {
+            self.oversampler.reset();
+            let os_mult = p.oversampling.multiplier() as f64;
+            if let Some(model) = self.model.as_deref_mut() {
+                let eff_sr = if model.supports_oversampling() {
+                    sr * os_mult
+                } else {
+                    sr
+                };
+                model.prepare_sample_rate(eff_sr);
             }
         }
         // NETBYPASS, EQBYPASS, EQPOS and DCBLOCKER are read from `self.params` in process().
@@ -957,6 +1001,7 @@ impl AidaEngine {
         if n == 0 {
             return;
         }
+        sanitize_audio_buffer(out);
         self.dry[..n].copy_from_slice(out);
         if self.params.tuner.active {
             self.tuner_tap.push_slice(&self.dry[..n]);
@@ -1075,6 +1120,7 @@ impl AidaEngine {
             return;
         }
 
+        sanitize_audio_buffer(left);
         self.dry[..n].copy_from_slice(left);
         if self.params.tuner.active {
             self.tuner_tap.push_slice(&self.dry[..n]);
@@ -1223,6 +1269,9 @@ impl AidaEngine {
     /// 3-input models, and each smoother only advances if the model consumes it, as in
     /// C++. While the consumed smoothers are settled the whole block runs with constant
     /// conditioning, which is identical to the per-sample loop but avoids per-sample FFI.
+    ///
+    /// When `params.oversampling` is `2x` or `4x` and the loaded model supports `CubicInterp`
+    /// sample-rate scaling (recurrent architectures), wraps inference in [`NeuralOversampler`].
     fn apply_model(&mut self, buf: &mut [f32]) {
         let Some(model) = self.model.as_deref_mut() else {
             return;
@@ -1232,25 +1281,38 @@ impl AidaEngine {
             self.param1.clear_to_target_value();
             self.param2.clear_to_target_value();
         }
-        let input_size = model.input_size();
-        let ramping = (input_size >= 2 && !is_settled(&self.param1))
-            || (input_size >= 3 && !is_settled(&self.param2));
-        // `process` only fails on the candle backend (never with RTNeural).
-        if !ramping {
-            let p1 = self.param1.target_value() as f32;
-            let p2 = self.param2.target_value() as f32;
-            let _ = model.process(buf, p1, p2);
+        let effective_os = if model.supports_oversampling() {
+            self.params.oversampling
         } else {
-            for i in 0..buf.len() {
-                let p1 = self.param1.next_f32();
-                let p2 = if input_size >= 3 {
-                    self.param2.next_f32()
+            OversamplingFactor::Off
+        };
+        let mult = effective_os.multiplier();
+        let input_size = model.input_size();
+        let param1 = &mut self.param1;
+        let param2 = &mut self.param2;
+
+        self.oversampler
+            .process_in_place(buf, effective_os, |up_buf| {
+                let ramping = (input_size >= 2 && !is_settled(param1))
+                    || (input_size >= 3 && !is_settled(param2));
+                // `process` only fails on the candle backend (never with RTNeural).
+                if !ramping {
+                    let p1 = param1.target_value() as f32;
+                    let p2 = param2.target_value() as f32;
+                    let _ = model.process(up_buf, p1, p2);
                 } else {
-                    0.0
-                };
-                let _ = model.process(&mut buf[i..i + 1], p1, p2);
-            }
-        }
+                    for chunk in up_buf.chunks_mut(mult) {
+                        let p1 = param1.next_f32();
+                        let p2 = if input_size >= 3 {
+                            param2.next_f32()
+                        } else {
+                            0.0
+                        };
+                        let _ = model.process(chunk, p1, p2);
+                    }
+                }
+            });
+        sanitize_audio_buffer(buf);
     }
 
     /// Cabinet IR stage: convolve, then the smooth CABSIMBYPASS crossfade with -12 dB
@@ -1301,6 +1363,7 @@ impl AidaEngine {
             let b = self.cabsim_gain.next_f32();
             *s = *s * b + *d * ((CABINET_MAX_GAIN_F32 - b) / CABINET_MAX_GAIN_F32);
         }
+        sanitize_audio_buffer(buf);
     }
 }
 

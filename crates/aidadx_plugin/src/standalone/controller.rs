@@ -64,6 +64,8 @@ pub struct StandaloneController {
     last_model_dir: Option<PathBuf>,
     last_cabinet_dir: Option<PathBuf>,
     pre_frame_audio_snapshot: Option<AudioSelectionSnapshot>,
+    last_auto_restart: Option<std::time::Instant>,
+    last_xrun_counts: (u64, u64),
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -178,6 +180,8 @@ impl StandaloneController {
             last_model_dir: None,
             last_cabinet_dir: None,
             pre_frame_audio_snapshot: None,
+            last_auto_restart: None,
+            last_xrun_counts: (0, 0),
         };
 
         if let Some(model_path) = &options.initial_model_path {
@@ -212,6 +216,18 @@ impl StandaloneController {
         let mut set_denied_msg = false;
         let mut set_granted_ready_msg = false;
 
+        if self.audio_backend.take_stream_error_restart_request() {
+            let now = std::time::Instant::now();
+            let cooled_down = self
+                .last_auto_restart
+                .map_or(true, |prev| now.duration_since(prev).as_secs() >= 1);
+            if cooled_down {
+                self.last_auto_restart = Some(now);
+                should_refresh = true;
+                should_restart = true;
+            }
+        }
+
         if let Some(audio) = &mut self.ui_model.standalone_audio {
             audio.mic_permission = live_perm;
             if prev_perm != MicrophonePermissionState::Granted
@@ -244,6 +260,7 @@ impl StandaloneController {
         }
         if should_restart {
             self.restart_audio_streams();
+            self.last_xrun_counts = (0, 0);
         }
         if set_denied_msg {
             if let Some(audio) = &mut self.ui_model.standalone_audio {
@@ -255,6 +272,20 @@ impl StandaloneController {
             if let Some(audio) = &mut self.ui_model.standalone_audio {
                 audio.status_message =
                     "Microphone permission granted — enable input when ready".to_owned();
+            }
+        }
+
+        let xruns = self.audio_backend.xrun_counts();
+        if xruns != self.last_xrun_counts && (xruns.0 > 0 || xruns.1 > 0) {
+            self.last_xrun_counts = xruns;
+            if let Some(audio) = &mut self.ui_model.standalone_audio {
+                let base = audio
+                    .status_message
+                    .split(" · XRuns:")
+                    .next()
+                    .unwrap_or(&audio.status_message)
+                    .to_owned();
+                audio.status_message = format!("{base} · XRuns: {}u/{}o", xruns.0, xruns.1);
             }
         }
 

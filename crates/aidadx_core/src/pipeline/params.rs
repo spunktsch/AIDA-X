@@ -735,8 +735,10 @@ pub struct ParamSnapshot {
     pub delay: DelayParams,
     /// Algorithmic Stereo Reverb parameters (`56..=75`, default: bypassed).
     pub reverb: ReverbParams,
-    /// Rock & Metal Drum Machine parameters (`77..=86`, default: stopped; slot `76` reserved for `OVERSAMPLING_ID`).
+    /// Rock & Metal Drum Machine parameters (`77..=86`, default: stopped; slot `76` = `OVERSAMPLING_ID`).
     pub drums: DrumParams,
+    /// Neural model oversampling factor (`76`, default: `1x` / `Off`).
+    pub oversampling: super::oversampling::OversamplingFactor,
 }
 
 impl ParamSnapshot {
@@ -777,6 +779,7 @@ impl ParamSnapshot {
             delay: DelayParams::new(),
             reverb: ReverbParams::new(),
             drums: DrumParams::new(),
+            oversampling: super::oversampling::OversamplingFactor::Off,
         }
     }
 
@@ -894,10 +897,14 @@ impl ParamSnapshot {
     }
 
     /// Reads an extended (non-legacy-DPF) parameter by canonical ID
-    /// (`24..=34` Gate, `35..=39` Tuner, `40..=55` Delay, `56..=75` Reverb, `77..=86` Drums).
-    /// Returns `None` for legacy DPF IDs (`0..=23`), reserved gap `76`, or unknown IDs.
+    /// (`24..=34` Gate, `35..=39` Tuner, `40..=55` Delay, `56..=75` Reverb,
+    /// `76` Oversampling, `77..=86` Drums).
+    /// Returns `None` for legacy DPF IDs (`0..=23`) or unknown IDs.
     #[inline]
     pub fn get_extended_param(&self, id: u32) -> Option<f32> {
+        if id == super::oversampling::OVERSAMPLING_ID {
+            return Some(self.oversampling.as_param());
+        }
         self.gate
             .get(id)
             .or_else(|| self.tuner.get(id))
@@ -907,11 +914,18 @@ impl ParamSnapshot {
     }
 
     /// Writes an extended (non-legacy-DPF) parameter by canonical ID
-    /// (`24..=34` Gate, `35..=39` Tuner, `40..=55` Delay, `56..=75` Reverb, `77..=86` Drums),
-    /// clamping to its canonical descriptor range and rejecting `NaN`. Returns `true` if `id`
-    /// matched and was updated.
+    /// (`24..=34` Gate, `35..=39` Tuner, `40..=55` Delay, `56..=75` Reverb,
+    /// `76` Oversampling, `77..=86` Drums), clamping to its canonical descriptor range
+    /// and rejecting `NaN`. Returns `true` if `id` matched and was updated.
     #[inline]
     pub fn set_extended_param(&mut self, id: u32, value: f32) -> bool {
+        if id == super::oversampling::OVERSAMPLING_ID {
+            if !value.is_finite() {
+                return false;
+            }
+            self.oversampling = super::oversampling::OversamplingFactor::from_param(value);
+            return true;
+        }
         self.gate.set(id, value)
             || self.tuner.set(id, value)
             || self.delay.set(id, value)
@@ -1423,12 +1437,13 @@ mod tests {
         assert!(s.reverb.bypass);
         assert!(!s.drums.play);
 
-        // Every gate (24..=34), tuner (35..=39), delay (40..=55), reverb (56..=75), and drums (77..=86) parameter reads its default.
+        // Every gate (24..=34), tuner (35..=39), delay (40..=55), reverb (56..=75), oversampling (76), and drums (77..=86) parameter reads its default.
         for desc in GATE_PARAMETERS
             .iter()
             .chain(TUNER_PARAMETERS.iter())
             .chain(DELAY_PARAMETERS.iter())
             .chain(REVERB_PARAMETERS.iter())
+            .chain(std::iter::once(&super::super::oversampling::OVERSAMPLING_DESCRIPTOR))
             .chain(DRUM_PARAMETERS.iter())
         {
             assert_eq!(
@@ -1439,11 +1454,21 @@ mod tests {
             );
         }
 
-        // Legacy DPF IDs (0..=23) and unassigned gap IDs (including reserved slot 76) return None / false.
-        for id in [0u32, 17, 23, 76, 87, 999] {
+        // Legacy DPF IDs (0..=23) and unassigned gap IDs return None / false.
+        for id in [0u32, 17, 23, 87, 999] {
             assert_eq!(s.get_extended_param(id), None);
             assert!(!s.set_extended_param(id, 1.0));
         }
+
+        // Oversampling (76) round-trip, clamping, and NaN rejection.
+        assert!(s.set_extended_param(76, 1.0));
+        assert_eq!(s.get_extended_param(76), Some(1.0));
+        assert!(s.set_extended_param(76, 5.0));
+        assert_eq!(s.get_extended_param(76), Some(2.0));
+        assert!(!s.set_extended_param(76, f32::NAN));
+        assert_eq!(s.get_extended_param(76), Some(2.0));
+        assert!(s.set_extended_param(76, 0.0));
+        assert_eq!(s.get_extended_param(76), Some(0.0));
 
         // Gate round-trip, clamping, and NaN rejection.
         assert!(s.set_extended_param(24, 0.0));

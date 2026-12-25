@@ -1564,6 +1564,7 @@ impl AidaParams {
                 rate_mult: self.drum_rate_mult.value().into(),
                 pattern_idx: self.drum_pattern_idx.value().as_index(),
             },
+            oversampling: aidadx_core::pipeline::OversamplingFactor::Off,
         }
     }
 }

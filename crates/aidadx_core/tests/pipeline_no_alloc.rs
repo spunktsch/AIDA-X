@@ -581,3 +581,63 @@ fn drums_32_voice_saturation_stealing_pattern_switch_and_handoff_zero_alloc() {
     );
 }
 
+#[test]
+fn oversampling_2x_and_4x_and_nan_sanitization_never_allocate() {
+    use aidadx_core::pipeline::{OversamplingFactor, OVERSAMPLING_ID};
+
+    let model = param_model(3, 55);
+    let cabinet = load_cabinet(&FileSource::Default, 48_000.0).unwrap();
+
+    let mut graph = AudioGraph::builder()
+        .sample_rate(48_000.0)
+        .max_block_size(128)
+        .model(model)
+        .cabinet(cabinet)
+        .build();
+
+    let mut buf = signal(128, 7);
+    let mut big = signal(300, 19);
+
+    // Install preloaded model + cabinet first.
+    graph.process(&mut buf);
+    assert_eq!(graph.latency_samples(), 0);
+
+    let (a, f, ()) = count(|| {
+        // Switch 1x -> 2x -> 4x -> 1x on the RT thread with parameter ramping + oversized blocks.
+        assert!(graph.set_extended_parameter(OVERSAMPLING_ID, OversamplingFactor::X2.as_param()));
+        assert_eq!(graph.latency_samples(), 2);
+        assert!(graph.set_parameter(ParameterIndex::PARAM1, 0.8));
+        for _ in 0..8 {
+            graph.process(&mut buf);
+        }
+
+        assert!(graph.set_extended_parameter(OVERSAMPLING_ID, OversamplingFactor::X4.as_param()));
+        assert_eq!(graph.latency_samples(), 3);
+        assert!(graph.set_parameter(ParameterIndex::PARAM2, 0.2));
+        for _ in 0..8 {
+            graph.process(&mut buf);
+        }
+        graph.process(&mut big);
+
+        // Inject NaN / Inf / subnormal samples and verify finite sanitized recovery.
+        buf[0] = f32::NAN;
+        buf[1] = f32::INFINITY;
+        buf[2] = 1e-38;
+        graph.process(&mut buf);
+
+        assert!(graph.set_extended_parameter(OVERSAMPLING_ID, OversamplingFactor::Off.as_param()));
+        assert_eq!(graph.latency_samples(), 0);
+        graph.process(&mut buf);
+    });
+
+    assert_eq!(
+        (a, f),
+        (0, 0),
+        "1x/2x/4x oversampling switching and processing allocated {a} / freed {f}"
+    );
+    assert!(
+        buf.iter().all(|s| s.is_finite()),
+        "NaN/Inf injection must be sanitized to finite output"
+    );
+}
+
