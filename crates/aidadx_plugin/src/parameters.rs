@@ -38,6 +38,11 @@ use nih_plug::wrapper::state::ParamValue;
 pub use aidadx_core::pipeline::delay::{
     DelayMode, DelayParams, DelaySubdiv, DELAY_PARAMETERS, DELAY_PARAM_COUNT,
 };
+pub use aidadx_core::pipeline::drums::{
+    DrumParams, DrumRateMult, DRUM_BPM_DEFAULT, DRUM_BPM_MAX, DRUM_BPM_MIN, DRUM_PARAMETERS,
+    DRUM_PARAM_COUNT, STATE_KEY_DRUM_CONFIG, STATE_KEY_DRUM_KIT, STATE_KEY_DRUM_MIDI,
+    STATE_KEY_DRUM_PATTERN,
+};
 pub use aidadx_core::pipeline::gate::{
     GateMode, GateParams, GatePosition, GATE_PARAMETERS, GATE_PARAM_COUNT,
 };
@@ -52,13 +57,16 @@ pub use aidadx_core::pipeline::tuner::{
     TUNER_PARAM_COUNT,
 };
 
-/// Total number of extended (Gate + Tuner + Delay + Reverb) host-visible parameters
-/// (`11 + 5 + 16 + 20 = 52`).
-pub const EXTENDED_PARAMETER_COUNT: usize =
-    GATE_PARAM_COUNT + TUNER_PARAM_COUNT + DELAY_PARAM_COUNT + REVERB_PARAM_COUNT;
+/// Total number of extended (Gate + Tuner + Delay + Reverb + Drums) host-visible parameters
+/// (`11 + 5 + 16 + 20 + 10 = 62`; slot `76` is intentionally reserved for `OVERSAMPLING_ID`).
+pub const EXTENDED_PARAMETER_COUNT: usize = GATE_PARAM_COUNT
+    + TUNER_PARAM_COUNT
+    + DELAY_PARAM_COUNT
+    + REVERB_PARAM_COUNT
+    + DRUM_PARAM_COUNT;
 
 /// Total number of host-visible parameters exposed through nih-plug
-/// (`21 legacy + 52 extended = 73`).
+/// (`21 legacy + 62 extended = 83`).
 pub const TOTAL_NIH_PLUG_PARAMETERS: usize = PARAMETER_SYMBOLS.len() + EXTENDED_PARAMETER_COUNT;
 
 /// `nih-plug` `Enum` mirror for [`EqPosition`] (`enum EqPos` / `kEQPOS`: `POST = 0`, `PRE = 1`).
@@ -489,6 +497,114 @@ impl From<ReverbColor> for ReverbColorParam {
     }
 }
 
+/// `nih-plug` `Enum` mirror for [`DrumRateMult`] (`DRUM_RATE_MULT`, ID `85`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Enum)]
+pub enum DrumRateMultParam {
+    #[id = "0_5x"]
+    #[name = "0.5x"]
+    Half,
+    #[id = "1x"]
+    #[name = "1x"]
+    Normal,
+    #[id = "2x"]
+    #[name = "2x"]
+    Double,
+}
+
+impl From<DrumRateMultParam> for DrumRateMult {
+    fn from(v: DrumRateMultParam) -> Self {
+        match v {
+            DrumRateMultParam::Half => Self::Half,
+            DrumRateMultParam::Normal => Self::Normal,
+            DrumRateMultParam::Double => Self::Double,
+        }
+    }
+}
+
+impl From<DrumRateMult> for DrumRateMultParam {
+    fn from(v: DrumRateMult) -> Self {
+        match v {
+            DrumRateMult::Half => Self::Half,
+            DrumRateMult::Normal => Self::Normal,
+            DrumRateMult::Double => Self::Double,
+        }
+    }
+}
+
+/// `nih-plug` `Enum` mirror for `DRUM_PATTERN_IDX` (ID `86`: `0..=9` factory presets + `10` Custom).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Enum)]
+pub enum DrumPatternParam {
+    #[id = "classic_rock"]
+    #[name = "Classic Rock 4/4"]
+    ClassicRock,
+    #[id = "hard_rock"]
+    #[name = "Hard Rock Driving"]
+    HardRock,
+    #[id = "punk_dbeat"]
+    #[name = "Punk / D-Beat"]
+    PunkDBeat,
+    #[id = "thrash_gallop"]
+    #[name = "Thrash Gallop"]
+    ThrashGallop,
+    #[id = "double_kick_metal"]
+    #[name = "Double-Kick Metal"]
+    DoubleKickMetal,
+    #[id = "metalcore_breakdown"]
+    #[name = "Metalcore Breakdown"]
+    MetalcoreBreakdown,
+    #[id = "blast_beat"]
+    #[name = "Blast Beat"]
+    BlastBeat,
+    #[id = "doom_stoner"]
+    #[name = "Doom / Stoner"]
+    DoomStoner,
+    #[id = "prog_metal_7_8"]
+    #[name = "Prog Metal 7/8"]
+    ProgMetal78,
+    #[id = "metronome_click"]
+    #[name = "Metronome Click"]
+    MetronomeClick,
+    #[id = "custom"]
+    #[name = "Custom"]
+    Custom,
+}
+
+impl DrumPatternParam {
+    /// Converts a canonical pattern index (`0..=10`) to [`DrumPatternParam`].
+    pub const fn from_index(idx: u8) -> Self {
+        match idx {
+            0 => Self::ClassicRock,
+            1 => Self::HardRock,
+            2 => Self::PunkDBeat,
+            3 => Self::ThrashGallop,
+            4 => Self::DoubleKickMetal,
+            5 => Self::MetalcoreBreakdown,
+            6 => Self::BlastBeat,
+            7 => Self::DoomStoner,
+            8 => Self::ProgMetal78,
+            9 => Self::MetronomeClick,
+            _ => Self::Custom,
+        }
+    }
+
+    /// Converts [`DrumPatternParam`] back to its canonical pattern index (`0..=10`).
+    pub const fn as_index(self) -> u8 {
+        match self {
+            Self::ClassicRock => 0,
+            Self::HardRock => 1,
+            Self::PunkDBeat => 2,
+            Self::ThrashGallop => 3,
+            Self::DoubleKickMetal => 4,
+            Self::MetalcoreBreakdown => 5,
+            Self::BlastBeat => 6,
+            Self::DoomStoner => 7,
+            Self::ProgMetal78 => 8,
+            Self::MetronomeClick => 9,
+            Self::Custom => 10,
+        }
+    }
+}
+
 /// DPF parameter *symbols* in C++ `enum Parameters` order (input parameters only). The
 /// position in this table is the DPF parameter index.
 pub const PARAMETER_SYMBOLS: [&str; 21] = [
@@ -784,12 +900,43 @@ pub struct AidaParams {
     /// `REVERB_TRAILS` (75): preserve reverb tail on bypass (default `true`).
     pub reverb_trails: BoolParam,
 
+    // --- Rock & Metal Drum Machine & Step Sequencer parameters (77..=86, TICKET-031) ---
+    // Note: slot `76` is intentionally reserved for `OVERSAMPLING_ID` (`TICKET-043`).
+    /// `DRUM_PLAY` (77): start/stop drum playback (default `false` for legacy bypass parity).
+    pub drum_play: BoolParam,
+    /// `DRUM_HOST_SYNC` (78): lock to DAW transport tempo & beat position (default `true`).
+    pub drum_host_sync: BoolParam,
+    /// `DRUM_BPM` (79): internal standalone/free-run tempo (`40..=260 BPM`, default `135.0`).
+    pub drum_bpm: FloatParam,
+    /// `DRUM_LEVEL` (80): drum master bus level (`-60..=+6 dB`, default `-6.0`).
+    pub drum_level: FloatParam,
+    /// `DRUM_SMASH` (81): parallel soft-clip + VCA drum bus compression (`0..=100 %`, default `35.0`).
+    pub drum_smash: FloatParam,
+    /// `DRUM_ROOM` (82): short stereo room ambience (`0..=100 %`, default `20.0`).
+    pub drum_room: FloatParam,
+    /// `DRUM_SWING` (83): 16th-note swing (`0..=50 %`, default `0.0`).
+    pub drum_swing: FloatParam,
+    /// `DRUM_HUMANIZE` (84): micro-velocity/pitch/timing humanization (`0..=100 %`, default `25.0`).
+    pub drum_humanize: FloatParam,
+    /// `DRUM_RATE_MULT` (85): half-time / normal / double-time multiplier (`0.5x` / `1x` / `2x`).
+    pub drum_rate_mult: EnumParam<DrumRateMultParam>,
+    /// `DRUM_PATTERN_IDX` (86): active pattern slot (`0..=9` factory presets + `10` Custom, default `4`).
+    pub drum_pattern_idx: EnumParam<DrumPatternParam>,
+
     /// `kStateModelFile` ("json"): absolute path of the loaded `.json` model, or
     /// [`STATE_DEFAULT_FILE`] / empty for the bundled default.
     pub model_file: Arc<RwLock<String>>,
     /// `kStateImpulseFile` ("cabinet"): absolute path of the loaded `.wav`/`.flac` IR, or
     /// [`STATE_DEFAULT_FILE`] / empty for the bundled default.
     pub cabinet_file: Arc<RwLock<String>>,
+    /// `"drum_kit_path"`: path to custom `.aidax-kit.json`, or `""`/`"default"` for starter kit.
+    pub drum_kit_path: Arc<RwLock<String>>,
+    /// `"drum_midi_path"`: path to external `.mid` groove file, or `""` when none loaded.
+    pub drum_midi_path: Arc<RwLock<String>>,
+    /// `"drum_pattern_json"`: compact JSON serialization of custom Step Sequencer pattern.
+    pub drum_pattern_json: Arc<RwLock<String>>,
+    /// `"drum_config_json"`: compact JSON serialization of [`DrumRuntimeConfig`].
+    pub drum_config_json: Arc<RwLock<String>>,
 }
 
 fn parse_finite_float_with_unit(s: &str, unit: &str) -> Option<f32> {
@@ -917,8 +1064,16 @@ impl AidaParams {
                 &TUNER_PARAMETERS[i - GATE_PARAM_COUNT]
             } else if i < GATE_PARAM_COUNT + TUNER_PARAM_COUNT + DELAY_PARAM_COUNT {
                 &DELAY_PARAMETERS[i - GATE_PARAM_COUNT - TUNER_PARAM_COUNT]
-            } else {
+            } else if i
+                < GATE_PARAM_COUNT + TUNER_PARAM_COUNT + DELAY_PARAM_COUNT + REVERB_PARAM_COUNT
+            {
                 &REVERB_PARAMETERS[i - GATE_PARAM_COUNT - TUNER_PARAM_COUNT - DELAY_PARAM_COUNT]
+            } else {
+                &DRUM_PARAMETERS[i
+                    - GATE_PARAM_COUNT
+                    - TUNER_PARAM_COUNT
+                    - DELAY_PARAM_COUNT
+                    - REVERB_PARAM_COUNT]
             };
             dpf_compatible_param_id(desc.symbol, desc.id)
         });
@@ -1024,8 +1179,31 @@ impl AidaParams {
             reverb_freeze: on_off("Freeze", false),
             reverb_trails: on_off("Trails", true),
 
+            // Rock & Metal Drum Machine & Step Sequencer (77..=86; slot 76 reserved for OVERSAMPLING_ID)
+            drum_play: on_off("Drum Play / Stop", false),
+            drum_host_sync: on_off("Drum Host Sync", true),
+            drum_bpm: linear(
+                "Drum BPM",
+                DRUM_BPM_DEFAULT,
+                DRUM_BPM_MIN,
+                DRUM_BPM_MAX,
+                " BPM",
+            )
+            .with_value_to_string(formatters::v2s_f32_rounded(1)),
+            drum_level: linear("Drum Master Level", -6.0, -60.0, 6.0, " dB"),
+            drum_smash: linear("Drum Bus Smash", 35.0, 0.0, 100.0, " %"),
+            drum_room: linear("Drum Room", 20.0, 0.0, 100.0, " %"),
+            drum_swing: linear("Drum Swing", 0.0, 0.0, 50.0, " %"),
+            drum_humanize: linear("Drum Humanize", 25.0, 0.0, 100.0, " %"),
+            drum_rate_mult: EnumParam::new("Drum Rate", DrumRateMultParam::Normal),
+            drum_pattern_idx: EnumParam::new("Drum Pattern", DrumPatternParam::DoubleKickMetal),
+
             model_file: Arc::new(RwLock::new(String::from(STATE_DEFAULT_FILE))),
             cabinet_file: Arc::new(RwLock::new(String::from(STATE_DEFAULT_FILE))),
+            drum_kit_path: Arc::new(RwLock::new(String::new())),
+            drum_midi_path: Arc::new(RwLock::new(String::new())),
+            drum_pattern_json: Arc::new(RwLock::new(String::new())),
+            drum_config_json: Arc::new(RwLock::new(String::new())),
         }
     }
 
@@ -1066,8 +1244,8 @@ impl AidaParams {
         ]
     }
 
-    /// Parameter pointers for the 52 extended parameters
-    /// (`24..=34`, `35..=39`, `40..=55`, `56..=75`).
+    /// Parameter pointers for the 62 extended parameters
+    /// (`24..=34`, `35..=39`, `40..=55`, `56..=75`, `77..=86`; total 83 `nih-plug` parameters).
     fn extended_param_ptrs(&self) -> [ParamPtr; EXTENDED_PARAMETER_COUNT] {
         [
             self.gate_bypass.as_ptr(),
@@ -1122,14 +1300,28 @@ impl AidaParams {
             self.reverb_hicut.as_ptr(),
             self.reverb_freeze.as_ptr(),
             self.reverb_trails.as_ptr(),
+            self.drum_play.as_ptr(),
+            self.drum_host_sync.as_ptr(),
+            self.drum_bpm.as_ptr(),
+            self.drum_level.as_ptr(),
+            self.drum_smash.as_ptr(),
+            self.drum_room.as_ptr(),
+            self.drum_swing.as_ptr(),
+            self.drum_humanize.as_ptr(),
+            self.drum_rate_mult.as_ptr(),
+            self.drum_pattern_idx.as_ptr(),
         ]
     }
 
-    /// Persisted (`#[persist]`-style) fields under their DPF state keys.
-    fn persisted_fields(&self) -> [(&'static str, &Arc<RwLock<String>>); 2] {
+    /// Persisted (`#[persist]`-style) fields under their DPF / v1.4 state keys.
+    fn persisted_fields(&self) -> [(&'static str, &Arc<RwLock<String>>); 6] {
         [
             (STATE_KEY_MODEL, &self.model_file),
             (STATE_KEY_CABINET, &self.cabinet_file),
+            (STATE_KEY_DRUM_KIT, &self.drum_kit_path),
+            (STATE_KEY_DRUM_MIDI, &self.drum_midi_path),
+            (STATE_KEY_DRUM_PATTERN, &self.drum_pattern_json),
+            (STATE_KEY_DRUM_CONFIG, &self.drum_config_json),
         ]
     }
 }
@@ -1147,15 +1339,16 @@ pub fn migrate_symbol_keys<V>(params: &mut BTreeMap<String, V>, scheme: ParamIdS
 }
 
 /// Populate canonical defaults for any omitted extended Gate (`24..=34`), Tuner (`35..=39`),
-/// Delay (`40..=55`), or Reverb (`56..=75`) parameters in a `PluginState` parameter map.
+/// Delay (`40..=55`), Reverb (`56..=75`), or Drum (`77..=86`) parameters in a `PluginState`
+/// parameter map.
 ///
 /// `nih-plug::wrapper::state::deserialize_object` only updates parameters whose
-/// keys are present in `state.params`. Legacy C++/DPF blobs and legacy v1.2.x
-/// Rust JSON states contain only the 21 legacy parameter keys, so without this
-/// step loading a legacy preset onto a live instance with active Gate, Tuner, Delay, or Reverb
+/// keys are present in `state.params`. Legacy C++/DPF blobs and legacy v1.2.x/v1.3.x
+/// Rust JSON states omit newer extended parameter keys, so without this step loading
+/// a legacy preset onto a live instance with active Gate, Tuner, Delay, Reverb, or Drums
 /// would leak the previous dirty extended values.
 ///
-/// Present keys are untouched (`.entry(key).or_insert(...)`), so v1.3+ presets
+/// Present keys are untouched (`.entry(key).or_insert(...)`), so newer presets
 /// preserve all explicitly saved extended parameter values.
 pub fn populate_missing_extended_defaults(params: &mut BTreeMap<String, ParamValue>) {
     for desc in GATE_PARAMETERS
@@ -1163,6 +1356,7 @@ pub fn populate_missing_extended_defaults(params: &mut BTreeMap<String, ParamVal
         .chain(TUNER_PARAMETERS.iter())
         .chain(DELAY_PARAMETERS.iter())
         .chain(REVERB_PARAMETERS.iter())
+        .chain(DRUM_PARAMETERS.iter())
     {
         let key = dpf_compatible_param_id(desc.symbol, desc.id);
         let default_value = if desc.is_bool {
@@ -1177,6 +1371,8 @@ pub fn populate_missing_extended_defaults(params: &mut BTreeMap<String, ParamVal
                 44 => ParamValue::String(String::from("1_8d")),
                 57 => ParamValue::String(String::from("concert_hall")),
                 58 => ParamValue::String(String::from("1980s")),
+                85 => ParamValue::String(String::from("1x")),
+                86 => ParamValue::String(String::from("double_kick_metal")),
                 _ => ParamValue::I32(desc.default.round() as i32),
             }
         } else {
@@ -1206,8 +1402,15 @@ unsafe impl Params for AidaParams {
                             String::from("Tuner")
                         } else if i < GATE_PARAM_COUNT + TUNER_PARAM_COUNT + DELAY_PARAM_COUNT {
                             String::from("Delay")
-                        } else {
+                        } else if i
+                            < GATE_PARAM_COUNT
+                                + TUNER_PARAM_COUNT
+                                + DELAY_PARAM_COUNT
+                                + REVERB_PARAM_COUNT
+                        {
                             String::from("Reverb")
+                        } else {
+                            String::from("Drums")
                         };
                         (id.clone(), ptr, group)
                     }),
@@ -1234,12 +1437,30 @@ unsafe impl Params for AidaParams {
     fn deserialize_fields(&self, serialized: &BTreeMap<String, String>) {
         for (key, field) in self.persisted_fields() {
             let Some(data) = serialized.get(key) else {
+                if matches!(
+                    key,
+                    STATE_KEY_DRUM_KIT
+                        | STATE_KEY_DRUM_MIDI
+                        | STATE_KEY_DRUM_PATTERN
+                        | STATE_KEY_DRUM_CONFIG
+                ) {
+                    PersistentField::set(field, String::new());
+                }
                 continue;
             };
             match persist::deserialize_field::<String>(data) {
                 Ok(value) => PersistentField::set(field, value),
                 Err(err) => {
-                    nih_debug_assert_failure!("Could not deserialize '{}': {}", key, err);
+                    if matches!(
+                        key,
+                        STATE_KEY_DRUM_KIT
+                            | STATE_KEY_DRUM_MIDI
+                            | STATE_KEY_DRUM_PATTERN
+                            | STATE_KEY_DRUM_CONFIG
+                    ) {
+                        PersistentField::set(field, String::new());
+                    }
+                    nih_error!("Could not deserialize '{}': {}", key, err);
                 }
             }
         }
@@ -1331,6 +1552,18 @@ impl AidaParams {
                 freeze: self.reverb_freeze.value(),
                 trails: self.reverb_trails.value(),
             },
+            drums: DrumParams {
+                play: self.drum_play.value(),
+                host_sync: self.drum_host_sync.value(),
+                bpm: self.drum_bpm.value(),
+                level_db: self.drum_level.value(),
+                smash_pct: self.drum_smash.value(),
+                room_pct: self.drum_room.value(),
+                swing_pct: self.drum_swing.value(),
+                humanize_pct: self.drum_humanize.value(),
+                rate_mult: self.drum_rate_mult.value().into(),
+                pattern_idx: self.drum_pattern_idx.value().as_index(),
+            },
         }
     }
 }
@@ -1405,11 +1638,14 @@ mod tests {
             PARAMETER_SYMBOLS
         );
 
-        let extended_descs = GATE_PARAMETERS
+        let extended_descs: Vec<_> = GATE_PARAMETERS
             .iter()
             .chain(TUNER_PARAMETERS.iter())
             .chain(DELAY_PARAMETERS.iter())
-            .chain(REVERB_PARAMETERS.iter());
+            .chain(REVERB_PARAMETERS.iter())
+            .chain(DRUM_PARAMETERS.iter())
+            .collect();
+        assert_eq!(map[PARAMETER_SYMBOLS.len()..].len(), extended_descs.len());
         for ((id, ptr, _group), desc) in map[PARAMETER_SYMBOLS.len()..].iter().zip(extended_descs) {
             assert_eq!(
                 id.split_once('#').map(|(s, _)| s),
@@ -1473,7 +1709,8 @@ mod tests {
                     .iter()
                     .chain(TUNER_PARAMETERS.iter())
                     .chain(DELAY_PARAMETERS.iter())
-                    .chain(REVERB_PARAMETERS.iter()),
+                    .chain(REVERB_PARAMETERS.iter())
+                    .chain(DRUM_PARAMETERS.iter()),
             ) {
                 let hash = nih_plug_param_hash(id);
                 assert_eq!(hash, desc.id, "{scheme:?} {id}");
@@ -1783,5 +2020,130 @@ mod tests {
             state_params.get(&lookahead_key),
             Some(ParamValue::Bool(false))
         ));
+    }
+
+    #[test]
+    fn drum_params_group_gap_legacy_defaults_and_persisted_fields_round_trip() {
+        let params = AidaParams::default();
+        let map = params.param_map();
+        assert_eq!(EXTENDED_PARAMETER_COUNT, 62);
+        assert_eq!(TOTAL_NIH_PLUG_PARAMETERS, 83);
+        assert_eq!(map.len(), TOTAL_NIH_PLUG_PARAMETERS);
+
+        let drum_start = PARAMETER_SYMBOLS.len()
+            + GATE_PARAM_COUNT
+            + TUNER_PARAM_COUNT
+            + DELAY_PARAM_COUNT
+            + REVERB_PARAM_COUNT;
+        let drum_slice = &map[drum_start..drum_start + DRUM_PARAM_COUNT];
+        for ((id, _ptr, group), desc) in drum_slice.iter().zip(DRUM_PARAMETERS.iter()) {
+            assert_eq!(group, "Drums");
+            assert_eq!(nih_plug_param_hash(id), desc.id);
+        }
+        // Slot 76 must remain unassigned (reserved for OVERSAMPLING_ID / TICKET-043).
+        assert!(map.iter().all(|(id, _, _)| nih_plug_param_hash(id) != 76));
+        // DRUM_PLAY must NOT carry host ParamFlags::BYPASS.
+        assert!(!params.drum_play.flags().contains(ParamFlags::BYPASS));
+
+        // Legacy DPF / v1.2 / v1.3 presets populate canonical drum defaults (DRUM_PLAY = false).
+        let mut state_params = BTreeMap::new();
+        populate_missing_extended_defaults(&mut state_params);
+        assert_eq!(state_params.len(), EXTENDED_PARAMETER_COUNT);
+        let play_key = dpf_compatible_param_id("DRUM_PLAY", 77);
+        let sync_key = dpf_compatible_param_id("DRUM_HOST_SYNC", 78);
+        let rate_key = dpf_compatible_param_id("DRUM_RATE_MULT", 85);
+        let pat_key = dpf_compatible_param_id("DRUM_PATTERN_IDX", 86);
+        assert!(matches!(
+            state_params.get(&play_key),
+            Some(ParamValue::Bool(false))
+        ));
+        assert!(matches!(
+            state_params.get(&sync_key),
+            Some(ParamValue::Bool(true))
+        ));
+        assert!(matches!(state_params.get(&rate_key), Some(ParamValue::String(s)) if s == "1x"));
+        assert!(
+            matches!(state_params.get(&pat_key), Some(ParamValue::String(s)) if s == "double_kick_metal")
+        );
+
+        // 4 persisted drum state keys round-trip via serialize_fields / deserialize_fields.
+        *params.drum_kit_path.write().unwrap() = String::from("/kits/metal.aidax-kit.json");
+        *params.drum_midi_path.write().unwrap() = String::from("/grooves/thrash.mid");
+        *params.drum_pattern_json.write().unwrap() = String::from("{\"bars\":2}");
+        *params.drum_config_json.write().unwrap() = String::from("{\"count_in\":true}");
+        let serialized = params.serialize_fields();
+        assert!(serialized.contains_key(STATE_KEY_DRUM_KIT));
+        assert!(serialized.contains_key(STATE_KEY_DRUM_MIDI));
+        assert!(serialized.contains_key(STATE_KEY_DRUM_PATTERN));
+        assert!(serialized.contains_key(STATE_KEY_DRUM_CONFIG));
+
+        let restored = AidaParams::default();
+        restored.deserialize_fields(&serialized);
+        assert_eq!(
+            *restored.drum_kit_path.read().unwrap(),
+            "/kits/metal.aidax-kit.json"
+        );
+        assert_eq!(
+            *restored.drum_midi_path.read().unwrap(),
+            "/grooves/thrash.mid"
+        );
+        assert_eq!(*restored.drum_pattern_json.read().unwrap(), "{\"bars\":2}");
+        assert_eq!(
+            *restored.drum_config_json.read().unwrap(),
+            "{\"count_in\":true}"
+        );
+
+        // Legacy DPF state blob without drum keys resets drum persisted fields cleanly to empty.
+        let mut legacy_fields = BTreeMap::new();
+        legacy_fields.insert(
+            String::from(STATE_KEY_MODEL),
+            String::from("\"default\""),
+        );
+        legacy_fields.insert(
+            String::from(STATE_KEY_CABINET),
+            String::from("\"default\""),
+        );
+        restored.deserialize_fields(&legacy_fields);
+        assert!(restored.drum_kit_path.read().unwrap().is_empty());
+        assert!(restored.drum_midi_path.read().unwrap().is_empty());
+        assert!(restored.drum_pattern_json.read().unwrap().is_empty());
+        assert!(restored.drum_config_json.read().unwrap().is_empty());
+    }
+
+    #[test]
+    fn deserialize_fields_resets_drum_fields_on_malformed_outer_json() {
+        let params = AidaParams::default();
+        *params.drum_kit_path.write().unwrap() = String::from("/stale/kit.aidax-kit.json");
+        *params.drum_midi_path.write().unwrap() = String::from("/stale/groove.mid");
+        *params.drum_pattern_json.write().unwrap() = String::from("{\"stale\":true}");
+        *params.drum_config_json.write().unwrap() = String::from("{\"stale\":true}");
+
+        let mut malformed = BTreeMap::new();
+        malformed.insert(String::from(STATE_KEY_DRUM_KIT), String::from("NOT_VALID_JSON"));
+        malformed.insert(String::from(STATE_KEY_DRUM_MIDI), String::from("{unquoted}"));
+        malformed.insert(
+            String::from(STATE_KEY_DRUM_PATTERN),
+            String::from("{\"nested\":123}"),
+        );
+        malformed.insert(String::from(STATE_KEY_DRUM_CONFIG), String::from("[1,2,3]"));
+
+        params.deserialize_fields(&malformed);
+
+        assert!(
+            params.drum_kit_path.read().unwrap().is_empty(),
+            "malformed outer JSON must reset drum_kit_path"
+        );
+        assert!(
+            params.drum_midi_path.read().unwrap().is_empty(),
+            "malformed outer JSON must reset drum_midi_path"
+        );
+        assert!(
+            params.drum_pattern_json.read().unwrap().is_empty(),
+            "malformed outer JSON must reset drum_pattern_json"
+        );
+        assert!(
+            params.drum_config_json.read().unwrap().is_empty(),
+            "malformed outer JSON must reset drum_config_json"
+        );
     }
 }

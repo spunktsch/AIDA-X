@@ -211,6 +211,7 @@ impl AtomicIosTransport {
                 return TransportContext {
                     tempo_bpm: Some(bpm.clamp(MIN_BPM, MAX_BPM)),
                     is_playing: self.host_is_playing.load(Ordering::Relaxed),
+                    pos_beats: None,
                 };
             }
         }
@@ -223,6 +224,7 @@ impl AtomicIosTransport {
         TransportContext {
             tempo_bpm: Some(safe_manual),
             is_playing: false,
+            pos_beats: None,
         }
     }
 

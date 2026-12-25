@@ -30,12 +30,18 @@ pub mod ui_bridge;
 
 use std::marker::PhantomData;
 use std::num::NonZeroU32;
+use std::path::Path;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
+use aidadx_core::pipeline::drums::{
+    load_drum_kit_manifest, load_drum_sample_file, parse_smf_file, AuditionQueue, CompiledGroove,
+    DrumConfigSlot, DrumGrooveSlot, DrumKit, DrumKitSlot, DrumPad, DrumPatternSlot,
+    DrumRuntimeConfig, StepPattern, TimeSignature, NUM_DRUM_PADS,
+};
 use aidadx_core::pipeline::{
-    create_tuner_ring, TransportContext, TunerConsumer, TunerProcessor, TunerTap,
+    create_tuner_ring, AudioGraph, TransportContext, TunerConsumer, TunerProcessor, TunerTap,
     TunerTelemetrySnapshot, DEFAULT_TUNER_RING_CAPACITY,
 };
 use nih_plug::prelude::*;
@@ -184,6 +190,519 @@ impl Default for PluginHostTelemetry {
     }
 }
 
+/// Off-RT feedback events emitted by [`PluginDrumBridge`] and polled by the UI thread.
+#[derive(Debug, Clone)]
+pub enum DrumBridgeFeedback {
+    /// A kit or single pad sample was loaded and published to the RT engine.
+    KitUpdated {
+        kit_name: String,
+        ram_bytes: usize,
+        ram_warning: bool,
+        custom_sample_paths: Box<[Option<String>; NUM_DRUM_PADS]>,
+        notice: String,
+    },
+    /// A `.mid` groove file was parsed and published to the RT engine.
+    MidiLoaded {
+        filename: String,
+        groove: CompiledGroove,
+    },
+    /// Persisted pattern/config state was restored during `initialize()`.
+    StateRestored {
+        pattern: Option<Box<StepPattern>>,
+        config: Box<DrumRuntimeConfig>,
+    },
+    /// An off-RT drum load operation failed (file missing, corrupt, unsupported, etc.).
+    Error(String),
+}
+
+/// Non-destructive snapshot of active drum UI metadata (`kit_name`, RAM usage, per-pad sample
+/// paths, and loaded MIDI groove) so closing and reopening a DAW plugin editor preserves UI state.
+#[derive(Debug, Clone)]
+pub struct DrumUiMetadataSnapshot {
+    pub kit_name: String,
+    pub kit_ram_bytes: usize,
+    pub kit_ram_warning: bool,
+    pub custom_sample_paths: [Option<String>; NUM_DRUM_PADS],
+    pub midi_filename: Option<String>,
+    pub midi_groove: Option<CompiledGroove>,
+}
+
+fn extract_custom_sample_paths(config: &DrumRuntimeConfig) -> [Option<String>; NUM_DRUM_PADS] {
+    std::array::from_fn(|i| config.pads[i].custom_sample_path.clone())
+}
+
+fn empty_compiled_groove() -> CompiledGroove {
+    CompiledGroove {
+        name: String::new(),
+        events: Vec::new(),
+        loop_beats: 4.0,
+        initial_bpm: None,
+        time_sig: TimeSignature::FourFour,
+        raw_note_count: 0,
+    }
+}
+
+struct DrumBridgeState {
+    active_kit: DrumKit,
+    active_config: DrumRuntimeConfig,
+    active_midi: Option<(String, CompiledGroove)>,
+    feedback: Vec<DrumBridgeFeedback>,
+}
+
+/// Off-RT drum asset loader and lock-free RT handoff bridge (`TICKET-031`).
+///
+/// The real-time audio thread NEVER acquires `state` — it only reads the wait-free
+/// [`AuditionQueue`] and lock-free [`Handoff`] slots directly inside [`AidaEngine`].
+pub struct PluginDrumBridge {
+    kit_slot: Arc<DrumKitSlot>,
+    pattern_slot: Arc<DrumPatternSlot>,
+    groove_slot: Arc<DrumGrooveSlot>,
+    config_slot: Arc<DrumConfigSlot>,
+    audition_queue: Arc<AuditionQueue>,
+    state: Mutex<DrumBridgeState>,
+}
+
+impl PluginDrumBridge {
+    /// Creates a [`PluginDrumBridge`] bound to `engine`'s lock-free drum handoff slots.
+    pub fn from_engine(engine: &AidaEngine) -> Self {
+        Self::from_slots(
+            engine.drum_kit_slot(),
+            engine.drum_pattern_slot(),
+            engine.drum_groove_slot(),
+            engine.drum_config_slot(),
+            engine.drum_audition_queue(),
+        )
+    }
+
+    /// Creates a [`PluginDrumBridge`] bound to `graph`'s lock-free drum handoff slots.
+    pub fn from_graph(graph: &AudioGraph) -> Self {
+        Self::from_slots(
+            graph.drum_kit_slot(),
+            graph.drum_pattern_slot(),
+            graph.drum_groove_slot(),
+            graph.drum_config_slot(),
+            graph.drum_audition_queue(),
+        )
+    }
+
+    fn from_slots(
+        kit_slot: Arc<DrumKitSlot>,
+        pattern_slot: Arc<DrumPatternSlot>,
+        groove_slot: Arc<DrumGrooveSlot>,
+        config_slot: Arc<DrumConfigSlot>,
+        audition_queue: Arc<AuditionQueue>,
+    ) -> Self {
+        Self {
+            kit_slot,
+            pattern_slot,
+            groove_slot,
+            config_slot,
+            audition_queue,
+            state: Mutex::new(DrumBridgeState {
+                active_kit: DrumKit::default_rock_metal_kit(48_000.0),
+                active_config: DrumRuntimeConfig::default(),
+                active_midi: None,
+                feedback: Vec::new(),
+            }),
+        }
+    }
+
+    /// Reclaims any retired handoff objects off the audio thread.
+    pub fn collect_garbage(&self) {
+        self.kit_slot.collect_garbage();
+        self.pattern_slot.collect_garbage();
+        self.groove_slot.collect_garbage();
+        self.config_slot.collect_garbage();
+    }
+
+    /// Returns a clone of the currently active [`DrumRuntimeConfig`].
+    pub fn active_config(&self) -> DrumRuntimeConfig {
+        self.state
+            .lock()
+            .map(|g| g.active_config.clone())
+            .unwrap_or_default()
+    }
+
+    /// Returns a non-destructive snapshot of the active drum UI metadata (`kit_name`, RAM usage,
+    /// per-pad `custom_sample_path`, and loaded MIDI groove) for editor open/reopen sync.
+    pub fn ui_metadata_snapshot(&self) -> DrumUiMetadataSnapshot {
+        if let Ok(guard) = self.state.lock() {
+            let (midi_filename, midi_groove) = match guard.active_midi.as_ref() {
+                Some((name, groove)) => (Some(name.clone()), Some(groove.clone())),
+                None => (None, None),
+            };
+            DrumUiMetadataSnapshot {
+                kit_name: guard.active_kit.name().to_owned(),
+                kit_ram_bytes: guard.active_kit.memory_bytes(),
+                kit_ram_warning: guard.active_kit.exceeds_desktop_ram_budget(),
+                custom_sample_paths: extract_custom_sample_paths(&guard.active_config),
+                midi_filename,
+                midi_groove,
+            }
+        } else {
+            let fallback_kit = DrumKit::default_rock_metal_kit(48_000.0);
+            DrumUiMetadataSnapshot {
+                kit_name: fallback_kit.name().to_owned(),
+                kit_ram_bytes: fallback_kit.memory_bytes(),
+                kit_ram_warning: fallback_kit.exceeds_desktop_ram_budget(),
+                custom_sample_paths: std::array::from_fn(|_| None),
+                midi_filename: None,
+                midi_groove: None,
+            }
+        }
+    }
+
+    /// Queues a wait-free one-shot pad audition trigger (`pad: 0..12`, `velocity: 1..=127`).
+    #[inline]
+    pub fn audition_pad(&self, pad: usize, velocity: u8) {
+        self.audition_queue.push(pad, velocity);
+    }
+
+    /// Publishes an updated custom [`StepPattern`] to the RT engine via lock-free handoff.
+    pub fn set_pattern(&self, pattern: StepPattern) {
+        self.pattern_slot.publish(Box::new(pattern));
+        self.pattern_slot.collect_garbage();
+    }
+
+    /// Publishes an updated [`DrumRuntimeConfig`] to the RT engine via lock-free handoff.
+    pub fn set_config(&self, config: DrumRuntimeConfig) {
+        if let Ok(mut guard) = self.state.lock() {
+            guard.active_config = config.clone();
+        }
+        self.config_slot.publish(Box::new(config));
+        self.config_slot.collect_garbage();
+    }
+
+    /// Loads a `.mid` drum groove file off-RT, publishes [`CompiledGroove`] to the RT engine,
+    /// and queues UI feedback.
+    pub fn load_midi(&self, path: &str) -> Result<CompiledGroove, String> {
+        let trimmed = path.trim();
+        if trimmed.is_empty() {
+            return Err("MIDI file path is empty".to_owned());
+        }
+        let midi_map = self
+            .state
+            .lock()
+            .map(|g| g.active_config.midi_map)
+            .unwrap_or_default();
+        match parse_smf_file(Path::new(trimmed), midi_map) {
+            Ok(groove) => {
+                self.groove_slot.publish(Box::new(groove.clone()));
+                self.groove_slot.collect_garbage();
+                let filename = Path::new(trimmed)
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or(trimmed)
+                    .to_owned();
+                if let Ok(mut guard) = self.state.lock() {
+                    guard.active_midi = Some((filename.clone(), groove.clone()));
+                    guard.feedback.push(DrumBridgeFeedback::MidiLoaded {
+                        filename,
+                        groove: groove.clone(),
+                    });
+                }
+                Ok(groove)
+            }
+            Err(err) => {
+                let msg = format!("MIDI load failed: {err}");
+                if let Ok(mut guard) = self.state.lock() {
+                    guard.feedback.push(DrumBridgeFeedback::Error(msg.clone()));
+                }
+                Err(msg)
+            }
+        }
+    }
+
+    /// Loads a custom `.wav`/`.flac` sample off-RT into `pad_idx` (`0..12`), updates the active
+    /// [`DrumKit`] via copy-on-write, publishes it via lock-free handoff, and returns the updated
+    /// [`DrumRuntimeConfig`] (with `custom_sample_path` recorded) for persistence.
+    pub fn load_sample(
+        &self,
+        pad_idx: usize,
+        path: &str,
+        sample_rate: f64,
+    ) -> Result<DrumRuntimeConfig, String> {
+        let Some(pad) = DrumPad::from_index(pad_idx) else {
+            let msg = format!("Invalid drum pad index {pad_idx}");
+            if let Ok(mut guard) = self.state.lock() {
+                guard.feedback.push(DrumBridgeFeedback::Error(msg.clone()));
+            }
+            return Err(msg);
+        };
+        let trimmed = path.trim();
+        if trimmed.is_empty() {
+            return Err("Drum sample path is empty".to_owned());
+        }
+        let sr = if sample_rate.is_finite() && sample_rate > 0.0 {
+            sample_rate
+        } else {
+            48_000.0
+        };
+        let trim_silence = self
+            .state
+            .lock()
+            .map(|g| g.active_config.pads[pad_idx].trim_silence && g.active_config.trim_silence)
+            .unwrap_or(true);
+
+        match load_drum_sample_file(Path::new(trimmed), sr, trim_silence) {
+            Ok(sample) => {
+                let fname = Path::new(trimmed)
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or(trimmed)
+                    .to_owned();
+                let (updated_kit, updated_cfg) = {
+                    let mut guard = self
+                        .state
+                        .lock()
+                        .unwrap_or_else(|poison| poison.into_inner());
+                    let next_kit = guard.active_kit.with_replaced_pad(pad, sample);
+                    guard.active_kit = next_kit.clone();
+                    guard.active_config.pads[pad_idx].custom_sample_path = Some(trimmed.to_owned());
+                    let custom_sample_paths = extract_custom_sample_paths(&guard.active_config);
+                    let ram_bytes = next_kit.memory_bytes();
+                    let ram_warning = next_kit.exceeds_desktop_ram_budget();
+                    let notice = if ram_warning {
+                        format!(
+                            "Loaded {} -> {} (RAM {:.1} MB > 256 MB budget)",
+                            pad.short_name(),
+                            fname,
+                            ram_bytes as f64 / (1024.0 * 1024.0)
+                        )
+                    } else {
+                        format!("Loaded {} -> {fname}", pad.short_name())
+                    };
+                    guard.feedback.push(DrumBridgeFeedback::KitUpdated {
+                        kit_name: next_kit.name().to_owned(),
+                        ram_bytes,
+                        ram_warning,
+                        custom_sample_paths: Box::new(custom_sample_paths),
+                        notice,
+                    });
+                    (next_kit, guard.active_config.clone())
+                };
+                self.kit_slot.publish(Box::new(updated_kit));
+                self.config_slot.publish(Box::new(updated_cfg.clone()));
+                self.collect_garbage();
+                Ok(updated_cfg)
+            }
+            Err(err) => {
+                let msg = format!("Sample load failed ({}): {err}", pad.short_name());
+                if let Ok(mut guard) = self.state.lock() {
+                    guard.feedback.push(DrumBridgeFeedback::Error(msg.clone()));
+                }
+                Err(msg)
+            }
+        }
+    }
+
+    /// Loads a `.aidax-kit.json` manifest (or `"default"` / `""` for the bundled Rock & Metal
+    /// starter kit) off-RT, clears any stale per-pad `custom_sample_path` overrides, and publishes
+    /// the updated kit and config via lock-free handoff.
+    pub fn load_kit(&self, path: &str, sample_rate: f64) -> Result<DrumKit, String> {
+        let sr = if sample_rate.is_finite() && sample_rate > 0.0 {
+            sample_rate
+        } else {
+            48_000.0
+        };
+        let trimmed = path.trim();
+        let trim_silence = self
+            .state
+            .lock()
+            .map(|g| g.active_config.trim_silence)
+            .unwrap_or(true);
+
+        let kit_res = if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("default") {
+            Ok(DrumKit::default_rock_metal_kit(sr))
+        } else {
+            load_drum_kit_manifest(Path::new(trimmed), sr, trim_silence).map_err(|e| e.to_string())
+        };
+
+        match kit_res {
+            Ok(kit) => {
+                let ram_bytes = kit.memory_bytes();
+                let ram_warning = kit.exceeds_desktop_ram_budget();
+                let kit_name = kit.name().to_owned();
+                let notice = if ram_warning {
+                    format!(
+                        "Loaded kit '{kit_name}' (RAM {:.1} MB > 256 MB budget)",
+                        ram_bytes as f64 / (1024.0 * 1024.0)
+                    )
+                } else {
+                    format!("Loaded kit: {kit_name}")
+                };
+                let updated_cfg = {
+                    let mut guard = self
+                        .state
+                        .lock()
+                        .unwrap_or_else(|poison| poison.into_inner());
+                    guard.active_kit = kit.clone();
+                    for pad_cfg in &mut guard.active_config.pads {
+                        pad_cfg.custom_sample_path = None;
+                    }
+                    let custom_sample_paths = extract_custom_sample_paths(&guard.active_config);
+                    guard.feedback.push(DrumBridgeFeedback::KitUpdated {
+                        kit_name,
+                        ram_bytes,
+                        ram_warning,
+                        custom_sample_paths: Box::new(custom_sample_paths),
+                        notice,
+                    });
+                    guard.active_config.clone()
+                };
+                self.kit_slot.publish(Box::new(kit.clone()));
+                self.config_slot.publish(Box::new(updated_cfg));
+                self.collect_garbage();
+                Ok(kit)
+            }
+            Err(err) => {
+                let msg = format!("Drum kit load failed: {err}");
+                if let Ok(mut guard) = self.state.lock() {
+                    guard.feedback.push(DrumBridgeFeedback::Error(msg.clone()));
+                }
+                Err(msg)
+            }
+        }
+    }
+
+    /// Restores persisted drum state (`drum_config_json`, `drum_pattern_json`, `drum_kit_path`,
+    /// per-pad custom samples, and `drum_midi_path`) off-RT during `initialize()`.
+    /// Missing or invalid paths/JSON degrade gracefully to defaults without panicking, push
+    /// consistent error notices, and clear stale RT pattern/groove slots on empty keys.
+    pub fn restore_from_params(&self, params: &AidaParams, sample_rate: f64) {
+        let sr = if sample_rate.is_finite() && sample_rate > 0.0 {
+            sample_rate
+        } else {
+            48_000.0
+        };
+        let config_json = params
+            .drum_config_json
+            .read()
+            .map(|s| s.clone())
+            .unwrap_or_default();
+        let pattern_json = params
+            .drum_pattern_json
+            .read()
+            .map(|s| s.clone())
+            .unwrap_or_default();
+        let kit_path = params
+            .drum_kit_path
+            .read()
+            .map(|s| s.clone())
+            .unwrap_or_default();
+        let midi_path = params
+            .drum_midi_path
+            .read()
+            .map(|s| s.clone())
+            .unwrap_or_default();
+
+        let config = if config_json.trim().is_empty() {
+            DrumRuntimeConfig::default()
+        } else {
+            DrumRuntimeConfig::from_json(&config_json).unwrap_or_default()
+        };
+        self.set_config(config.clone());
+
+        let restored_pattern = if pattern_json.trim().is_empty() {
+            None
+        } else {
+            StepPattern::from_compact_json(&pattern_json).ok()
+        };
+        if let Some(pat) = restored_pattern.as_ref() {
+            self.set_pattern(pat.clone());
+        } else {
+            // Explicitly clear any stale custom pattern from a prior preset.
+            self.set_pattern(StepPattern::empty(
+                "Custom",
+                1,
+                TimeSignature::FourFour,
+                135.0,
+            ));
+        }
+
+        let mut restore_errors: Vec<String> = Vec::new();
+
+        // Load kit manifest or fall back to starter kit cleanly if path is missing/invalid.
+        let mut kit = if kit_path.trim().is_empty() || kit_path.eq_ignore_ascii_case("default") {
+            DrumKit::default_rock_metal_kit(sr)
+        } else {
+            match load_drum_kit_manifest(Path::new(kit_path.trim()), sr, config.trim_silence) {
+                Ok(loaded) => loaded,
+                Err(err) => {
+                    restore_errors.push(format!("Drum kit restore failed: {err}"));
+                    DrumKit::default_rock_metal_kit(sr)
+                }
+            }
+        };
+
+        // Re-apply any persisted per-pad custom sample overrides that still exist on disk.
+        for (pad_idx, pad_cfg) in config.pads.iter().enumerate() {
+            if let (Some(pad), Some(sample_path)) = (
+                DrumPad::from_index(pad_idx),
+                pad_cfg.custom_sample_path.as_deref(),
+            ) {
+                let trimmed = sample_path.trim();
+                if !trimmed.is_empty() {
+                    match load_drum_sample_file(
+                        Path::new(trimmed),
+                        sr,
+                        pad_cfg.trim_silence && config.trim_silence,
+                    ) {
+                        Ok(sample) => {
+                            kit = kit.with_replaced_pad(pad, sample);
+                        }
+                        Err(err) => {
+                            restore_errors.push(format!(
+                                "Sample restore failed ({}): {err}",
+                                pad.short_name()
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+        let kit_name = kit.name().to_owned();
+        let ram_bytes = kit.memory_bytes();
+        let ram_warning = kit.exceeds_desktop_ram_budget();
+        let custom_sample_paths = extract_custom_sample_paths(&config);
+        if let Ok(mut guard) = self.state.lock() {
+            guard.active_kit = kit.clone();
+            // Clear any prior preset's MIDI groove metadata before restoring `midi_path`.
+            guard.active_midi = None;
+            guard.feedback.push(DrumBridgeFeedback::StateRestored {
+                pattern: restored_pattern.map(Box::new),
+                config: Box::new(config),
+            });
+            guard.feedback.push(DrumBridgeFeedback::KitUpdated {
+                kit_name,
+                ram_bytes,
+                ram_warning,
+                custom_sample_paths: Box::new(custom_sample_paths),
+                notice: String::new(),
+            });
+            for err_msg in restore_errors {
+                guard.feedback.push(DrumBridgeFeedback::Error(err_msg));
+            }
+        }
+        self.kit_slot.publish(Box::new(kit));
+        self.groove_slot.publish(Box::new(empty_compiled_groove()));
+        self.collect_garbage();
+
+        if !midi_path.trim().is_empty() {
+            let _ = self.load_midi(&midi_path);
+        }
+    }
+
+    /// Drains all queued UI feedback events (called off-RT on the UI thread).
+    pub fn drain_feedback(&self) -> Vec<DrumBridgeFeedback> {
+        if let Ok(mut guard) = self.state.lock() {
+            std::mem::take(&mut guard.feedback)
+        } else {
+            Vec::new()
+        }
+    }
+}
+
 /// Selects the DPF host-ID layout an exported plugin type reproduces.
 ///
 /// nih-plug hashes the same string parameter ID identically for CLAP and VST3, but DPF's
@@ -212,6 +731,7 @@ pub struct AidaX<F: HostFormat> {
     telemetry: Arc<PluginHostTelemetry>,
     engine: AidaEngine,
     loader: Arc<FileLoader>,
+    drum_bridge: Arc<PluginDrumBridge>,
     tuner_tap: TunerTap,
     tuner_poller: Arc<PluginTunerPoller>,
     last_reported_latency: u32,
@@ -227,6 +747,7 @@ impl<F: HostFormat> Default for AidaX<F> {
     fn default() -> Self {
         let engine = AidaEngine::new();
         let loader = Arc::new(loader::spawn_loader(&engine));
+        let drum_bridge = Arc::new(PluginDrumBridge::from_engine(&engine));
         let (tuner_tap, tuner_consumer) = create_tuner_ring(DEFAULT_TUNER_RING_CAPACITY);
         let tuner_poller = Arc::new(PluginTunerPoller::new(tuner_consumer, 48_000));
         Self {
@@ -235,6 +756,7 @@ impl<F: HostFormat> Default for AidaX<F> {
             telemetry: Arc::new(PluginHostTelemetry::default()),
             engine,
             loader,
+            drum_bridge,
             tuner_tap,
             tuner_poller,
             last_reported_latency: 0,
@@ -252,6 +774,11 @@ impl<F: HostFormat> AidaX<F> {
     /// Lock-free host sample-rate, block-size, and CPU load telemetry.
     pub fn telemetry(&self) -> Arc<PluginHostTelemetry> {
         self.telemetry.clone()
+    }
+
+    /// Off-RT drum asset loader and lock-free RT handoff bridge.
+    pub fn drum_bridge(&self) -> Arc<PluginDrumBridge> {
+        self.drum_bridge.clone()
     }
 
     /// The background loader (e.g. for [`FileLoader::last_error`]).
@@ -315,6 +842,19 @@ impl<F: HostFormat> AidaX<F> {
     }
 }
 
+/// Clears `snapshot.drums.host_sync` when the DAW host supplies neither tempo nor beat position,
+/// so `StereoDelay` can still use `manual_bpm` while `DrumEngine` cleanly obeys `DRUM_BPM`.
+#[inline]
+pub(crate) fn resolve_plugin_drum_host_sync(
+    snapshot: &mut ParamSnapshot,
+    host_bpm: Option<f64>,
+    host_pos_beats: Option<f64>,
+) {
+    if host_bpm.is_none() && host_pos_beats.is_none() {
+        snapshot.drums.host_sync = false;
+    }
+}
+
 impl<F: HostFormat> Plugin for AidaX<F> {
     const NAME: &'static str = plugin_info::PLUGIN_NAME;
     const VENDOR: &'static str = plugin_info::PLUGIN_BRAND;
@@ -362,7 +902,8 @@ impl<F: HostFormat> Plugin for AidaX<F> {
                 Arc::clone(&self.loader),
                 Arc::clone(&self.telemetry),
             )
-            .with_tuner_poller(Arc::clone(&self.tuner_poller)),
+            .with_tuner_poller(Arc::clone(&self.tuner_poller))
+            .with_drum_bridge(Arc::clone(&self.drum_bridge)),
         ))
     }
 
@@ -379,7 +920,7 @@ impl<F: HostFormat> Plugin for AidaX<F> {
     }
 
     /// `sampleRateChanged()` + `bufferSizeChanged()`. Also called by nih-plug after a
-    /// state restore, which is where persisted model/IR paths are (re)applied.
+    /// state restore, which is where persisted model/IR/drum paths & state are (re)applied.
     fn initialize(
         &mut self,
         _audio_io_layout: &AudioIOLayout,
@@ -403,6 +944,8 @@ impl<F: HostFormat> Plugin for AidaX<F> {
         context.set_latency_samples(latency);
         self.last_reported_latency = latency;
         self.load_files_from_state(buffer_config.sample_rate as f64);
+        self.drum_bridge
+            .restore_from_params(&self.params, buffer_config.sample_rate as f64);
         true
     }
 
@@ -411,6 +954,7 @@ impl<F: HostFormat> Plugin for AidaX<F> {
         self.engine.reset();
         self.outputs.reset_meters.store(true, Ordering::Relaxed);
         self.outputs.gate().reset();
+        self.outputs.drums().reset();
     }
 
     fn process(
@@ -421,15 +965,18 @@ impl<F: HostFormat> Plugin for AidaX<F> {
     ) -> ProcessStatus {
         let samples = buffer.samples();
         let t0 = Instant::now();
-        let snapshot = self.params.snapshot();
-        self.engine.set_params(&snapshot);
         let transport = context.transport();
         let host_bpm = transport.tempo.filter(|b| b.is_finite() && *b > 0.0);
+        let host_pos_beats = transport.pos_beats().filter(|b| b.is_finite());
         self.telemetry.set_host_tempo_bpm(host_bpm);
+        let mut snapshot = self.params.snapshot();
+        resolve_plugin_drum_host_sync(&mut snapshot, host_bpm, host_pos_beats);
+        self.engine.set_params(&snapshot);
         let effective_bpm = host_bpm.unwrap_or_else(|| self.telemetry.manual_bpm());
         self.engine.set_transport(TransportContext {
             tempo_bpm: Some(effective_bpm),
             is_playing: transport.playing,
+            pos_beats: host_pos_beats,
         });
         let latency = self.engine.latency_samples() as u32;
         if latency != self.last_reported_latency {
@@ -740,5 +1287,190 @@ mod tests {
         assert_eq!(telemetry.effective_bpm(), (300.0, false));
         telemetry.set_host_tempo_bpm(Some(-120.0));
         assert_eq!(telemetry.host_tempo_bpm(), None);
+    }
+
+    #[test]
+    fn no_host_tempo_plugin_honors_drum_bpm_240() {
+        let mut engine = AidaEngine::new();
+        let telemetry = PluginHostTelemetry::default();
+        let outputs = PluginOutputs::default();
+        let mut snapshot = ParamSnapshot::new();
+        assert!(snapshot.drums.host_sync);
+        snapshot.drums.play = true;
+        snapshot.drums.bpm = 240.0;
+        engine.prepare(48_000.0, 256, &snapshot);
+
+        // Simulate AidaX::process with no host tempo / no host pos_beats while manual_bpm = 120.0.
+        let host_bpm: Option<f64> = None;
+        let host_pos_beats: Option<f64> = None;
+        resolve_plugin_drum_host_sync(&mut snapshot, host_bpm, host_pos_beats);
+        assert!(
+            !snapshot.drums.host_sync,
+            "drums.host_sync must be cleared when host provides no tempo/beat position"
+        );
+        engine.set_params(&snapshot);
+        engine.set_transport(TransportContext {
+            tempo_bpm: Some(telemetry.manual_bpm()),
+            is_playing: false,
+            pos_beats: host_pos_beats,
+        });
+
+        // Process 18,000 samples (0.375 s at 48 kHz = 1.5 beats at 240 BPM -> 2 beat pulses).
+        // At 120 BPM (0.75 beats), beat_pulse_counter would only be 1.
+        let mut remaining = 18_000usize;
+        let mut l = vec![0.0_f32; 256];
+        let mut r = vec![0.0_f32; 256];
+        while remaining > 0 {
+            let block = remaining.min(256);
+            l[..block].fill(0.0);
+            r[..block].fill(0.0);
+            engine.process_stereo(&mut l[..block], &mut r[..block], &outputs);
+            remaining -= block;
+        }
+
+        let telem = outputs.drums().snapshot();
+        assert_eq!(
+            telem.beat_pulse_counter, 2,
+            "no-host-tempo plugin must advance drums at DRUM_BPM=240 (expected 2 beats, got {})",
+            telem.beat_pulse_counter
+        );
+    }
+
+    fn write_minimal_drum_midi(path: &std::path::Path) {
+        // Minimal SMF Type 0, 1 track, 480 PPQ, 120 BPM, Kick (36) at beat 0 & beat 1.
+        let mut track: Vec<u8> = Vec::new();
+        // Delta 0: Note On ch 10 (0x99), note 36 (Kick), vel 120
+        track.extend_from_slice(&[0x00, 0x99, 36, 120]);
+        // Delta 480 (0x83, 0x60): Note On ch 10 (0x99), note 38 (Snare), vel 115
+        track.extend_from_slice(&[0x83, 0x60, 0x99, 38, 115]);
+        // Delta 480: End of Track
+        track.extend_from_slice(&[0x83, 0x60, 0xFF, 0x2F, 0x00]);
+
+        let mut smf: Vec<u8> = Vec::new();
+        smf.extend_from_slice(b"MThd");
+        smf.extend_from_slice(&6u32.to_be_bytes());
+        smf.extend_from_slice(&0u16.to_be_bytes()); // format 0
+        smf.extend_from_slice(&1u16.to_be_bytes()); // 1 track
+        smf.extend_from_slice(&480u16.to_be_bytes()); // 480 PPQ
+        smf.extend_from_slice(b"MTrk");
+        smf.extend_from_slice(&(track.len() as u32).to_be_bytes());
+        smf.extend_from_slice(&track);
+        std::fs::write(path, smf).unwrap();
+    }
+
+    #[test]
+    fn restore_from_params_clears_stale_pattern_and_groove_and_reports_errors() {
+        use aidadx_core::pipeline::drums::{
+            DrumPlaybackSource, StepCell, DRUM_CUSTOM_PATTERN_IDX,
+        };
+
+        let mut engine = AidaEngine::new();
+        let mut snap = ParamSnapshot::new();
+        snap.drums.play = true;
+        snap.drums.host_sync = false;
+        snap.drums.bpm = 120.0;
+        snap.drums.pattern_idx = DRUM_CUSTOM_PATTERN_IDX;
+        engine.prepare(48_000.0, 256, &snap);
+
+        let bridge = PluginDrumBridge::from_engine(&engine);
+        let outputs = PluginOutputs::default();
+
+        // 1. Seed a live custom pattern and a valid MIDI groove into the engine.
+        let mut custom = StepPattern::empty("Custom", 1, TimeSignature::FourFour, 120.0);
+        custom.set_cell(DrumPad::Kick, 0, 0, StepCell::hit(127));
+        bridge.set_pattern(custom);
+
+        let midi_path = std::env::temp_dir().join(format!(
+            "aidadx_restore_stale_test_{}.mid",
+            std::process::id()
+        ));
+        write_minimal_drum_midi(&midi_path);
+        bridge
+            .load_midi(midi_path.to_str().unwrap())
+            .expect("valid MIDI must load");
+        assert!(bridge.ui_metadata_snapshot().midi_groove.is_some());
+
+        // Pump one block so RT engine ingests the seeded custom pattern & groove.
+        let mut l = vec![0.0_f32; 256];
+        let mut r = vec![0.0_f32; 256];
+        engine.process_stereo(&mut l, &mut r, &outputs);
+
+        // 2. Restore a preset with empty pattern & empty MIDI path, plus missing kit/sample paths.
+        let params = AidaParams::new(ParamIdScheme::Clap);
+        *params.drum_kit_path.write().unwrap() =
+            String::from("/nonexistent/aida_missing_kit.aidax-kit.json");
+        let mut cfg_with_missing_sample = DrumRuntimeConfig {
+            playback_source: DrumPlaybackSource::Midi,
+            ..DrumRuntimeConfig::default()
+        };
+        cfg_with_missing_sample.pads[0].custom_sample_path =
+            Some(String::from("/nonexistent/aida_missing_kick.wav"));
+        *params.drum_config_json.write().unwrap() = cfg_with_missing_sample.to_json().unwrap();
+        let _ = bridge.drain_feedback();
+
+        bridge.restore_from_params(&params, 48_000.0);
+
+        // Metadata must clear stale MIDI groove, and errors must be reported for missing kit & sample.
+        assert!(bridge.ui_metadata_snapshot().midi_groove.is_none());
+        let events = bridge.drain_feedback();
+        let error_msgs: Vec<String> = events
+            .into_iter()
+            .filter_map(|e| match e {
+                DrumBridgeFeedback::Error(m) => Some(m),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            error_msgs.iter().any(|m| m.contains("Drum kit restore failed")),
+            "expected kit restore error notice, got {error_msgs:?}"
+        );
+        assert!(
+            error_msgs.iter().any(|m| m.contains("Sample restore failed")),
+            "expected sample restore error notice, got {error_msgs:?}"
+        );
+
+        // 3. Reset engine and verify restored empty MIDI groove & empty Custom pattern emit silence.
+        engine.reset();
+        let mut peak_midi = 0.0_f32;
+        for _ in 0..8 {
+            l.fill(0.0);
+            r.fill(0.0);
+            engine.process_stereo(&mut l, &mut r, &outputs);
+            peak_midi = peak_midi.max(
+                l.iter()
+                    .chain(r.iter())
+                    .fold(0.0_f32, |a, &b| a.max(b.abs())),
+            );
+        }
+        assert!(
+            peak_midi < 1e-6,
+            "restored empty MIDI groove must not leak prior groove audio (peak={peak_midi})"
+        );
+
+        // Switch to Grid mode on Custom slot 10 and verify stale custom pattern was cleared.
+        let mut seq_cfg = DrumRuntimeConfig {
+            playback_source: DrumPlaybackSource::Grid,
+            ..DrumRuntimeConfig::default()
+        };
+        seq_cfg.pads[0].custom_sample_path = None;
+        bridge.set_config(seq_cfg);
+        engine.reset();
+        let mut peak_custom = 0.0_f32;
+        for _ in 0..8 {
+            l.fill(0.0);
+            r.fill(0.0);
+            engine.process_stereo(&mut l, &mut r, &outputs);
+            peak_custom = peak_custom.max(
+                l.iter()
+                    .chain(r.iter())
+                    .fold(0.0_f32, |a, &b| a.max(b.abs())),
+            );
+        }
+        assert!(
+            peak_custom < 1e-6,
+            "restored empty Custom pattern must not leak prior pattern audio (peak={peak_custom})"
+        );
+
+        let _ = std::fs::remove_file(&midi_path);
     }
 }

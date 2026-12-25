@@ -6,14 +6,17 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 
+use aidadx_core::pipeline::drums::{DrumRuntimeConfig, StepPattern};
 use aidadx_core::pipeline::{
     AudioGraph, EngineOutputs, FileLoader, FileSource, ParameterIndex, TransportContext,
     STATE_DEFAULT_FILE,
 };
 use aidadx_ui::model::{
-    FileSlotKind, MicrophonePermissionState, ParamEditSink, StandaloneAudioUiState, UiModel,
-    STANDALONE_BUFFER_SIZES,
+    DrumStatusSeverity, FileSlotKind, MicrophonePermissionState, NoopEditSink, ParamEditSink,
+    StandaloneAudioUiState, UiModel, STANDALONE_BUFFER_SIZES,
 };
+
+use crate::{DrumBridgeFeedback, PluginDrumBridge};
 
 use super::audio_io::{AtomicParamBridge, AudioBackend, AudioStreamRequest, CpalAudioBackend};
 use super::files::{build_preset_entries_for_path, FileDialogBackend, NativeFileDialog};
@@ -51,6 +54,7 @@ pub struct StandaloneController {
     cpu_load_bits: Arc<AtomicU32>,
     outputs: Arc<EngineOutputs>,
     loader: FileLoader,
+    drum_bridge: Arc<PluginDrumBridge>,
     /// Holds `AudioGraph` whenever no hardware stream is active (e.g. headless CI or 0 audio devices).
     offline_graph: Option<AudioGraph>,
     audio_backend: Box<dyn AudioBackend>,
@@ -110,6 +114,7 @@ impl StandaloneController {
 
         let outputs = graph.outputs();
         let initial_params = graph.params();
+        let drum_bridge = Arc::new(PluginDrumBridge::from_graph(&graph));
         let logger: aidadx_core::pipeline::LogFn = Arc::new(|level, msg| {
             if level == aidadx_core::pipeline::LogLevel::Error {
                 eprintln!("AIDA-X loader error: {msg}");
@@ -164,6 +169,7 @@ impl StandaloneController {
             cpu_load_bits,
             outputs,
             loader,
+            drum_bridge,
             offline_graph: Some(graph),
             audio_backend,
             permission_backend,
@@ -257,6 +263,7 @@ impl StandaloneController {
         if let Some(graph) = self.offline_graph.as_mut() {
             let _ = graph.poll_tuner();
         }
+        self.drum_bridge.collect_garbage();
         self.ui_model.model_error = self.loader.last_model_error();
         self.ui_model.cabinet_error = self.loader.last_cabinet_error();
     }
@@ -280,16 +287,20 @@ impl StandaloneController {
     /// If a hardware/mock stream currently owns `AudioGraph`, temporarily stops it, processes
     /// the block, and restarts cleanly.
     pub fn process_offline_block(&mut self, buffer: &mut [f32]) {
+        let mut params = self.ui_model.params;
+        // Standalone has no DAW host; always drive DrumEngine from DRUM_BPM.
+        params.drums.host_sync = false;
         let transport = TransportContext {
             tempo_bpm: Some(self.param_bridge.internal_bpm()),
             is_playing: false,
+            pos_beats: None,
         };
         if let Some(graph) = self.offline_graph.as_mut() {
-            graph.set_params(&self.ui_model.params);
+            graph.set_params(&params);
             graph.set_transport(transport);
             graph.process(buffer);
         } else if let Some(mut graph) = self.audio_backend.stop_and_reclaim_graph() {
-            graph.set_params(&self.ui_model.params);
+            graph.set_params(&params);
             graph.set_transport(transport);
             graph.process(buffer);
             self.offline_graph = Some(graph);
@@ -311,6 +322,7 @@ impl StandaloneController {
             param_bridge: &self.param_bridge,
             cpu_load_bits: &self.cpu_load_bits,
             loader: &self.loader,
+            drum_bridge: &self.drum_bridge,
             offline_graph: &mut self.offline_graph,
             audio_backend: self.audio_backend.as_mut(),
             permission_backend: self.permission_backend.as_ref(),
@@ -467,6 +479,9 @@ impl StandaloneController {
                     let initial_dir = match slot {
                         FileSlotKind::NeuralModel => self.last_model_dir.as_deref(),
                         FileSlotKind::CabinetIr => self.last_cabinet_dir.as_deref(),
+                        FileSlotKind::DrumMidi
+                        | FileSlotKind::DrumSample(_)
+                        | FileSlotKind::DrumKit => None,
                     };
                     if let Some(picked) = self.file_dialog_backend.pick_file(slot, initial_dir) {
                         self.apply_picked_file(slot, &picked);
@@ -485,6 +500,20 @@ impl StandaloneController {
                     let sr = (self.ui_model.sample_rate_hz.max(8_000)) as f64;
                     self.loader
                         .request_cabinet(FileSource::from_state(&source), sr, true);
+                }
+                DeferredStandaloneAction::LoadDrumMidi(path) => {
+                    let _ = self.drum_bridge.load_midi(&path);
+                    self.drain_drum_feedback();
+                }
+                DeferredStandaloneAction::LoadDrumSample { pad, path } => {
+                    let sr = (self.ui_model.sample_rate_hz.max(8_000)) as f64;
+                    let _ = self.drum_bridge.load_sample(pad, &path, sr);
+                    self.drain_drum_feedback();
+                }
+                DeferredStandaloneAction::LoadDrumKit(path) => {
+                    let sr = (self.ui_model.sample_rate_hz.max(8_000)) as f64;
+                    let _ = self.drum_bridge.load_kit(&path, sr);
+                    self.drain_drum_feedback();
                 }
             }
         }
@@ -593,6 +622,7 @@ impl StandaloneController {
             match slot {
                 FileSlotKind::NeuralModel => self.last_model_dir = Some(parent.to_path_buf()),
                 FileSlotKind::CabinetIr => self.last_cabinet_dir = Some(parent.to_path_buf()),
+                FileSlotKind::DrumMidi | FileSlotKind::DrumSample(_) | FileSlotKind::DrumKit => {}
             }
         }
 
@@ -622,6 +652,80 @@ impl StandaloneController {
                 let sr = (self.ui_model.sample_rate_hz.max(8_000)) as f64;
                 self.loader
                     .request_cabinet(FileSource::from_state(&state_value), sr, true);
+            }
+            FileSlotKind::DrumMidi => {
+                let path_str = path.to_string_lossy().into_owned();
+                let _ = self.drum_bridge.load_midi(&path_str);
+                self.drain_drum_feedback();
+            }
+            FileSlotKind::DrumSample(pad) => {
+                let path_str = path.to_string_lossy().into_owned();
+                let sr = (self.ui_model.sample_rate_hz.max(8_000)) as f64;
+                let _ = self.drum_bridge.load_sample(pad as usize, &path_str, sr);
+                self.drain_drum_feedback();
+            }
+            FileSlotKind::DrumKit => {
+                let path_str = path.to_string_lossy().into_owned();
+                let sr = (self.ui_model.sample_rate_hz.max(8_000)) as f64;
+                let _ = self.drum_bridge.load_kit(&path_str, sr);
+                self.drain_drum_feedback();
+            }
+        }
+    }
+
+    fn drain_drum_feedback(&mut self) {
+        self.drum_bridge.collect_garbage();
+        for event in self.drum_bridge.drain_feedback() {
+            match event {
+                DrumBridgeFeedback::KitUpdated {
+                    kit_name,
+                    ram_bytes,
+                    ram_warning,
+                    custom_sample_paths,
+                    notice,
+                } => {
+                    self.ui_model.drums.kit_name = kit_name;
+                    self.ui_model.drums.kit_ram_bytes = ram_bytes;
+                    self.ui_model.drums.kit_ram_warning = ram_warning;
+                    for (pad_cfg, path) in self
+                        .ui_model
+                        .drums
+                        .config
+                        .pads
+                        .iter_mut()
+                        .zip(*custom_sample_paths)
+                    {
+                        pad_cfg.custom_sample_path = path;
+                    }
+                    if !notice.is_empty() {
+                        let sev = if ram_warning {
+                            DrumStatusSeverity::RamWarning
+                        } else {
+                            DrumStatusSeverity::Info
+                        };
+                        self.ui_model.drums.set_notice(sev, notice);
+                    }
+                }
+                DrumBridgeFeedback::MidiLoaded { filename, groove } => {
+                    let mut noop = NoopEditSink;
+                    self.ui_model
+                        .drum_apply_loaded_midi(filename, groove, &mut noop);
+                    self.drum_bridge
+                        .set_config(self.ui_model.drums.config.clone());
+                    self.param_bridge
+                        .store_extended_parameter(aidadx_core::pipeline::drums::DRUM_BPM_ID, self.ui_model.params.drums.bpm);
+                }
+                DrumBridgeFeedback::StateRestored { pattern, config } => {
+                    self.ui_model.drums.config = *config;
+                    if let Some(pat) = pattern {
+                        self.ui_model.drums.pattern = *pat;
+                    }
+                }
+                DrumBridgeFeedback::Error(msg) => {
+                    self.ui_model
+                        .drums
+                        .set_notice(DrumStatusSeverity::Error, msg);
+                }
             }
         }
     }
@@ -711,6 +815,9 @@ pub enum DeferredStandaloneAction {
     OpenFileDialog(FileSlotKind),
     SelectModel(String),
     SelectCabinet(String),
+    LoadDrumMidi(String),
+    LoadDrumSample { pad: usize, path: String },
+    LoadDrumKit(String),
 }
 
 /// [`ParamEditSink`] borrow returned by [`StandaloneController::split_ui_and_sink`].
@@ -720,6 +827,7 @@ pub struct StandaloneSinkBorrow<'a> {
     cpu_load_bits: &'a Arc<AtomicU32>,
     #[allow(dead_code)]
     loader: &'a FileLoader,
+    drum_bridge: &'a Arc<PluginDrumBridge>,
     offline_graph: &'a mut Option<AudioGraph>,
     #[allow(dead_code)]
     audio_backend: &'a mut dyn AudioBackend,
@@ -776,6 +884,7 @@ impl ParamEditSink for StandaloneSinkBorrow<'_> {
             graph.set_transport(TransportContext {
                 tempo_bpm: Some(clamped),
                 is_playing: false,
+                pos_beats: None,
             });
         }
     }
@@ -827,5 +936,35 @@ impl ParamEditSink for StandaloneSinkBorrow<'_> {
     fn refresh_audio_devices(&mut self) {
         self.pending_actions
             .push(DeferredStandaloneAction::RefreshDevices);
+    }
+
+    fn load_drum_midi(&mut self, path: &str) {
+        self.pending_actions
+            .push(DeferredStandaloneAction::LoadDrumMidi(path.to_owned()));
+    }
+
+    fn load_drum_sample(&mut self, pad: usize, path: &str) {
+        self.pending_actions
+            .push(DeferredStandaloneAction::LoadDrumSample {
+                pad,
+                path: path.to_owned(),
+            });
+    }
+
+    fn load_drum_kit(&mut self, path: &str) {
+        self.pending_actions
+            .push(DeferredStandaloneAction::LoadDrumKit(path.to_owned()));
+    }
+
+    fn audition_drum_pad(&mut self, pad: usize, velocity: u8) {
+        self.drum_bridge.audition_pad(pad, velocity);
+    }
+
+    fn set_drum_pattern(&mut self, pattern: &StepPattern) {
+        self.drum_bridge.set_pattern(pattern.clone());
+    }
+
+    fn set_drum_config(&mut self, config: &DrumRuntimeConfig) {
+        self.drum_bridge.set_config(config.clone());
     }
 }

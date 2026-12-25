@@ -32,6 +32,15 @@ impl FileDialogBackend for NativeFileDialog {
             FileSlotKind::CabinetIr => rfd::FileDialog::new()
                 .set_title("Load Cabinet Impulse Response (.wav, .flac)")
                 .add_filter("Cabinet Impulse Response", &["wav", "flac"]),
+            FileSlotKind::DrumMidi => rfd::FileDialog::new()
+                .set_title("Load Drum MIDI Groove (.mid)")
+                .add_filter("Standard MIDI File", &["mid", "midi"]),
+            FileSlotKind::DrumSample(_) => rfd::FileDialog::new()
+                .set_title("Load Drum Sample (.wav, .flac)")
+                .add_filter("Audio Sample", &["wav", "flac"]),
+            FileSlotKind::DrumKit => rfd::FileDialog::new()
+                .set_title("Load Drum Kit Manifest (.aidax-kit.json)")
+                .add_filter("AIDA-X Drum Kit", &["json"]),
         };
         if let Some(dir) = initial_dir {
             if dir.is_dir() {
@@ -52,9 +61,13 @@ pub fn is_matching_preset_file(path: &Path, slot: FileSlotKind) -> bool {
         FileSlotKind::NeuralModel => {
             ext.eq_ignore_ascii_case("json") || ext.eq_ignore_ascii_case("aidax")
         }
-        FileSlotKind::CabinetIr => {
+        FileSlotKind::CabinetIr | FileSlotKind::DrumSample(_) => {
             ext.eq_ignore_ascii_case("wav") || ext.eq_ignore_ascii_case("flac")
         }
+        FileSlotKind::DrumMidi => {
+            ext.eq_ignore_ascii_case("mid") || ext.eq_ignore_ascii_case("midi")
+        }
+        FileSlotKind::DrumKit => ext.eq_ignore_ascii_case("json"),
     }
 }
 
@@ -68,6 +81,9 @@ pub fn build_preset_entries_for_path(
     let default_name = match slot {
         FileSlotKind::NeuralModel => DEFAULT_MODEL_DISPLAY_NAME,
         FileSlotKind::CabinetIr => DEFAULT_CABINET_DISPLAY_NAME,
+        FileSlotKind::DrumMidi => "No MIDI",
+        FileSlotKind::DrumSample(_) => "Starter Sample",
+        FileSlotKind::DrumKit => "AIDA-X Metal Starter",
     };
     let mut entries = vec![FilePresetEntry {
         display_name: default_name.to_owned(),
