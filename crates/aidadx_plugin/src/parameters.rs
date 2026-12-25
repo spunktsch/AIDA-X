@@ -47,18 +47,24 @@ pub use aidadx_core::pipeline::params::{
 pub use aidadx_core::pipeline::reverb::{
     ReverbColor, ReverbMode, ReverbParams, REVERB_PARAMETERS, REVERB_PARAM_COUNT,
 };
+pub use aidadx_core::pipeline::spatial::{
+    SpatialIrParams, SPATIAL_IR_INPUT_PARAMETERS, SPATIAL_IR_INPUT_PARAM_COUNT,
+};
 pub use aidadx_core::pipeline::tuner::{
     ExtendedParamDescriptor, TunerAccidentals, TunerDisplayMode, TunerParams, TUNER_PARAMETERS,
     TUNER_PARAM_COUNT,
 };
 
-/// Total number of extended (Gate + Tuner + Delay + Reverb) host-visible parameters
-/// (`11 + 5 + 16 + 20 = 52`).
-pub const EXTENDED_PARAMETER_COUNT: usize =
-    GATE_PARAM_COUNT + TUNER_PARAM_COUNT + DELAY_PARAM_COUNT + REVERB_PARAM_COUNT;
+/// Total number of extended (Gate + Tuner + Delay + Reverb + Spatial IR) host-visible
+/// parameters (`11 + 5 + 16 + 20 + 7 = 59`).
+pub const EXTENDED_PARAMETER_COUNT: usize = GATE_PARAM_COUNT
+    + TUNER_PARAM_COUNT
+    + DELAY_PARAM_COUNT
+    + REVERB_PARAM_COUNT
+    + SPATIAL_IR_INPUT_PARAM_COUNT;
 
 /// Total number of host-visible parameters exposed through nih-plug
-/// (`21 legacy + 52 extended = 73`).
+/// (`21 legacy + 59 extended = 80`).
 pub const TOTAL_NIH_PLUG_PARAMETERS: usize = PARAMETER_SYMBOLS.len() + EXTENDED_PARAMETER_COUNT;
 
 /// `nih-plug` `Enum` mirror for [`EqPosition`] (`enum EqPos` / `kEQPOS`: `POST = 0`, `PRE = 1`).
@@ -784,6 +790,22 @@ pub struct AidaParams {
     /// `REVERB_TRAILS` (75): preserve reverb tail on bypass (default `true`).
     pub reverb_trails: BoolParam,
 
+    // --- Spatial IR Grid input parameters (86..=92, reserving 77..=85) ---
+    /// `IR1Dist` (86): Mic 1 normalized distance (`0.0..=1.0`, default `0.5`).
+    pub ir1_dist: FloatParam,
+    /// `IR1Pos` (87): Mic 1 normalized cone position (`0.0..=1.0`, default `0.5`).
+    pub ir1_pos: FloatParam,
+    /// `IR1Angle` (88): Mic 1 normalized angle (`0.0..=1.0`, default `0.5`).
+    pub ir1_angle: FloatParam,
+    /// `IR2Dist` (89): Mic 2 normalized distance (`0.0..=1.0`, default `0.5`).
+    pub ir2_dist: FloatParam,
+    /// `IR2Pos` (90): Mic 2 normalized cone position (`0.0..=1.0`, default `0.5`).
+    pub ir2_pos: FloatParam,
+    /// `IR2Angle` (91): Mic 2 normalized angle (`0.0..=1.0`, default `0.5`).
+    pub ir2_angle: FloatParam,
+    /// `IRBlend` (92): Dual-mic blend (`0.0` = Mic 1, `1.0` = Mic 2, default `0.0`).
+    pub ir_blend: FloatParam,
+
     /// `kStateModelFile` ("json"): absolute path of the loaded `.json` model, or
     /// [`STATE_DEFAULT_FILE`] / empty for the bundled default.
     pub model_file: Arc<RwLock<String>>,
@@ -917,8 +939,16 @@ impl AidaParams {
                 &TUNER_PARAMETERS[i - GATE_PARAM_COUNT]
             } else if i < GATE_PARAM_COUNT + TUNER_PARAM_COUNT + DELAY_PARAM_COUNT {
                 &DELAY_PARAMETERS[i - GATE_PARAM_COUNT - TUNER_PARAM_COUNT]
-            } else {
+            } else if i
+                < GATE_PARAM_COUNT + TUNER_PARAM_COUNT + DELAY_PARAM_COUNT + REVERB_PARAM_COUNT
+            {
                 &REVERB_PARAMETERS[i - GATE_PARAM_COUNT - TUNER_PARAM_COUNT - DELAY_PARAM_COUNT]
+            } else {
+                &SPATIAL_IR_INPUT_PARAMETERS[i
+                    - GATE_PARAM_COUNT
+                    - TUNER_PARAM_COUNT
+                    - DELAY_PARAM_COUNT
+                    - REVERB_PARAM_COUNT]
             };
             dpf_compatible_param_id(desc.symbol, desc.id)
         });
@@ -1024,6 +1054,15 @@ impl AidaParams {
             reverb_freeze: on_off("Freeze", false),
             reverb_trails: on_off("Trails", true),
 
+            // Spatial IR Grid inputs (86..=92)
+            ir1_dist: linear("IR Mic 1 Distance", 0.5, 0.0, 1.0, ""),
+            ir1_pos: linear("IR Mic 1 Position", 0.5, 0.0, 1.0, ""),
+            ir1_angle: linear("IR Mic 1 Angle", 0.5, 0.0, 1.0, ""),
+            ir2_dist: linear("IR Mic 2 Distance", 0.5, 0.0, 1.0, ""),
+            ir2_pos: linear("IR Mic 2 Position", 0.5, 0.0, 1.0, ""),
+            ir2_angle: linear("IR Mic 2 Angle", 0.5, 0.0, 1.0, ""),
+            ir_blend: linear("IR Mic Blend", 0.0, 0.0, 1.0, ""),
+
             model_file: Arc::new(RwLock::new(String::from(STATE_DEFAULT_FILE))),
             cabinet_file: Arc::new(RwLock::new(String::from(STATE_DEFAULT_FILE))),
         }
@@ -1122,6 +1161,13 @@ impl AidaParams {
             self.reverb_hicut.as_ptr(),
             self.reverb_freeze.as_ptr(),
             self.reverb_trails.as_ptr(),
+            self.ir1_dist.as_ptr(),
+            self.ir1_pos.as_ptr(),
+            self.ir1_angle.as_ptr(),
+            self.ir2_dist.as_ptr(),
+            self.ir2_pos.as_ptr(),
+            self.ir2_angle.as_ptr(),
+            self.ir_blend.as_ptr(),
         ]
     }
 
@@ -1135,7 +1181,8 @@ impl AidaParams {
 }
 
 /// Rename parameter keys of a nih-plug state saved by an earlier Rust build (which used the
-/// bare DPF symbols as string IDs) to the IDs of `scheme`. Unknown keys are left alone.
+/// bare DPF symbols as string IDs) or imported from a DPF state blob to the IDs of `scheme`.
+/// Unknown keys are left alone.
 pub fn migrate_symbol_keys<V>(params: &mut BTreeMap<String, V>, scheme: ParamIdScheme) {
     for (symbol, id) in PARAMETER_SYMBOLS.iter().zip(scheme.string_ids()) {
         if !params.contains_key(&id) {
@@ -1144,16 +1191,25 @@ pub fn migrate_symbol_keys<V>(params: &mut BTreeMap<String, V>, scheme: ParamIdS
             }
         }
     }
+    for desc in &SPATIAL_IR_INPUT_PARAMETERS {
+        let id = dpf_compatible_param_id(desc.symbol, desc.id);
+        if !params.contains_key(&id) {
+            if let Some(value) = params.remove(desc.symbol) {
+                params.insert(id, value);
+            }
+        }
+    }
 }
 
 /// Populate canonical defaults for any omitted extended Gate (`24..=34`), Tuner (`35..=39`),
-/// Delay (`40..=55`), or Reverb (`56..=75`) parameters in a `PluginState` parameter map.
+/// Delay (`40..=55`), Reverb (`56..=75`), or Spatial IR (`86..=92`) parameters in a
+/// `PluginState` parameter map.
 ///
 /// `nih-plug::wrapper::state::deserialize_object` only updates parameters whose
 /// keys are present in `state.params`. Legacy C++/DPF blobs and legacy v1.2.x
 /// Rust JSON states contain only the 21 legacy parameter keys, so without this
-/// step loading a legacy preset onto a live instance with active Gate, Tuner, Delay, or Reverb
-/// would leak the previous dirty extended values.
+/// step loading a legacy preset onto a live instance with active Gate, Tuner, Delay, Reverb,
+/// or Spatial IR coords would leak the previous dirty extended values.
 ///
 /// Present keys are untouched (`.entry(key).or_insert(...)`), so v1.3+ presets
 /// preserve all explicitly saved extended parameter values.
@@ -1163,6 +1219,7 @@ pub fn populate_missing_extended_defaults(params: &mut BTreeMap<String, ParamVal
         .chain(TUNER_PARAMETERS.iter())
         .chain(DELAY_PARAMETERS.iter())
         .chain(REVERB_PARAMETERS.iter())
+        .chain(SPATIAL_IR_INPUT_PARAMETERS.iter())
     {
         let key = dpf_compatible_param_id(desc.symbol, desc.id);
         let default_value = if desc.is_bool {
@@ -1206,8 +1263,15 @@ unsafe impl Params for AidaParams {
                             String::from("Tuner")
                         } else if i < GATE_PARAM_COUNT + TUNER_PARAM_COUNT + DELAY_PARAM_COUNT {
                             String::from("Delay")
-                        } else {
+                        } else if i
+                            < GATE_PARAM_COUNT
+                                + TUNER_PARAM_COUNT
+                                + DELAY_PARAM_COUNT
+                                + REVERB_PARAM_COUNT
+                        {
                             String::from("Reverb")
+                        } else {
+                            String::from("Cabinet")
                         };
                         (id.clone(), ptr, group)
                     }),
@@ -1332,6 +1396,15 @@ impl AidaParams {
                 trails: self.reverb_trails.value(),
             },
             oversampling: aidadx_core::pipeline::OversamplingFactor::Off,
+            spatial: SpatialIrParams {
+                ir1_dist: self.ir1_dist.value(),
+                ir1_pos: self.ir1_pos.value(),
+                ir1_angle: self.ir1_angle.value(),
+                ir2_dist: self.ir2_dist.value(),
+                ir2_pos: self.ir2_pos.value(),
+                ir2_angle: self.ir2_angle.value(),
+                ir_blend: self.ir_blend.value(),
+            },
         }
     }
 }
@@ -1410,7 +1483,8 @@ mod tests {
             .iter()
             .chain(TUNER_PARAMETERS.iter())
             .chain(DELAY_PARAMETERS.iter())
-            .chain(REVERB_PARAMETERS.iter());
+            .chain(REVERB_PARAMETERS.iter())
+            .chain(SPATIAL_IR_INPUT_PARAMETERS.iter());
         for ((id, ptr, _group), desc) in map[PARAMETER_SYMBOLS.len()..].iter().zip(extended_descs) {
             assert_eq!(
                 id.split_once('#').map(|(s, _)| s),
@@ -1454,8 +1528,8 @@ mod tests {
 
     /// DPF host IDs: CLAP `info->id = index`; VST3 `info->param_id = rindex` with
     /// `rindex = index + kVst3InternalParameterCount` (2 for AIDA-X).
-    /// Extended Gate (`24..=34`), Tuner (`35..=39`), Delay (`40..=55`), and Reverb (`56..=75`)
-    /// parameters keep canonical IDs on both.
+    /// Extended Gate (`24..=34`), Tuner (`35..=39`), Delay (`40..=55`), Reverb (`56..=75`),
+    /// and Spatial IR (`86..=92`) parameters keep canonical IDs on both.
     #[test]
     fn host_ids_match_dpf_indices() {
         let mut seen = std::collections::HashSet::new();
@@ -1474,7 +1548,8 @@ mod tests {
                     .iter()
                     .chain(TUNER_PARAMETERS.iter())
                     .chain(DELAY_PARAMETERS.iter())
-                    .chain(REVERB_PARAMETERS.iter()),
+                    .chain(REVERB_PARAMETERS.iter())
+                    .chain(SPATIAL_IR_INPUT_PARAMETERS.iter()),
             ) {
                 let hash = nih_plug_param_hash(id);
                 assert_eq!(hash, desc.id, "{scheme:?} {id}");

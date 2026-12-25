@@ -30,6 +30,7 @@ pub mod outputs;
 pub mod oversampling;
 pub mod params;
 pub mod reverb;
+pub mod spatial;
 #[doc(hidden)]
 pub mod test_models;
 pub mod tuner;
@@ -76,6 +77,12 @@ pub use reverb::{
     REVERB_FREEZE_ID, REVERB_HICUT_ID, REVERB_LOCUT_ID, REVERB_MIX_ID, REVERB_MODE_ID,
     REVERB_MOD_DEPTH_ID, REVERB_MOD_RATE_ID, REVERB_PARAMETERS, REVERB_PARAM_COUNT,
     REVERB_PREDELAY_ID, REVERB_SIZE_ID, REVERB_TRAILS_ID,
+};
+pub use spatial::{
+    SpatialIrParamId, SpatialIrParams, IR1_ANGLE_ID, IR1_AXES_ID, IR1_DIST_ID, IR1_POS_ID,
+    IR2_ANGLE_ID, IR2_AXES_ID, IR2_DIST_ID, IR2_POS_ID, IR_BLEND_ID, IR_MIC1_TYPE_ID,
+    IR_MIC2_TYPE_ID, SPATIAL_IR_INPUT_PARAMETERS, SPATIAL_IR_INPUT_PARAM_COUNT,
+    SPATIAL_IR_OUTPUT_PARAMETERS, SPATIAL_IR_OUTPUT_PARAM_COUNT, SPATIAL_IR_PARAM_COUNT,
 };
 pub use tuner::{
     create_tuner_ring, AtomicTunerTelemetry, ExtendedParamDescriptor, TunerAccidentals,

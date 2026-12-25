@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use aidadx_core::pipeline::{
     AudioGraph, EngineOutputs, FileLoader, FileSource, ParameterIndex, TransportContext,
-    STATE_DEFAULT_FILE,
+    IR1_DIST_ID, IR_BLEND_ID, SPATIAL_IR_INPUT_PARAMETERS, STATE_DEFAULT_FILE,
 };
 use aidadx_ui::model::{
     FileSlotKind, MicrophonePermissionState, ParamEditSink, StandaloneAudioUiState, UiModel,
@@ -117,9 +117,10 @@ impl StandaloneController {
                 eprintln!("AIDA-X loader error: {msg}");
             }
         });
-        let loader = FileLoader::spawn_with_logger(
+        let loader = FileLoader::spawn_with_outputs(
             graph.engine().model_slot(),
             graph.engine().cabinet_slot(),
+            Arc::clone(&outputs),
             Some(logger),
         );
         loader.request_model(
@@ -201,6 +202,17 @@ impl StandaloneController {
         self.ui_model.cpu_load_norm = cpu.clamp(0.0, 1.0);
         self.ui_model.delay_host_tempo_active = false;
         self.ui_model.delay_effective_bpm = self.param_bridge.internal_bpm();
+        if let Some(init) = self.loader.take_initial_spatial_coords() {
+            self.ui_model.params.spatial = init;
+            for desc in &SPATIAL_IR_INPUT_PARAMETERS {
+                if let Some(val) = init.get(desc.id) {
+                    self.param_bridge.store_extended_parameter(desc.id, val);
+                    if let Some(graph) = self.offline_graph.as_mut() {
+                        let _ = graph.set_extended_parameter(desc.id, val);
+                    }
+                }
+            }
+        }
         let live_perm = self.permission_backend.query();
         let prev_perm = self.last_mic_permission;
         self.last_mic_permission = live_perm;
@@ -792,6 +804,10 @@ impl ParamEditSink for StandaloneSinkBorrow<'_> {
         self.param_bridge.store_extended_parameter(id, plain_value);
         if let Some(graph) = self.offline_graph.as_mut() {
             let _ = graph.set_extended_parameter(id, plain_value);
+        }
+        if (IR1_DIST_ID..=IR_BLEND_ID).contains(&id) {
+            self.loader
+                .update_spatial_coords(self.param_bridge.spatial_params());
         }
     }
 

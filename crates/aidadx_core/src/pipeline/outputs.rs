@@ -4,8 +4,11 @@
 use std::fmt;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
+use crate::ir::IrMicType;
+
 use super::gate::AtomicGateTelemetry;
 use super::params::{ModelInputSize, ParameterIndex};
+use super::spatial::{IR1_AXES_ID, IR2_AXES_ID, IR_MIC1_TYPE_ID, IR_MIC2_TYPE_ID};
 use super::tuner::AtomicTunerTelemetry;
 
 /// Lock-free `f32` backed by [`AtomicU32`] bit casts (`f32::to_bits` / `f32::from_bits`).
@@ -77,6 +80,14 @@ pub struct EngineOutputs {
     delay_tail_level: AtomicF32,
     /// Linear reverb tail energy level for UI pill glow (`TICKET-030`).
     reverb_tail_level: AtomicF32,
+    /// `kParameterIRMic1Type` (`93`): `0 = None`, `1 = SM57`, `2 = R121`, `3 = AKG414`, `4 = Other`.
+    pub ir_mic1_type: AtomicU32,
+    /// `kParameterIRMic2Type` (`94`): `0 = None`, `1 = SM57`, `2 = R121`, `3 = AKG414`, `4 = Other`.
+    pub ir_mic2_type: AtomicU32,
+    /// `kParameterIR1Axes` (`95`): varying-axis bitmask `0..=7` (bit 0=DIST, bit 1=POS, bit 2=ANG).
+    pub ir1_axes: AtomicU32,
+    /// `kParameterIR2Axes` (`96`): varying-axis bitmask `0..=7` (bit 0=DIST, bit 1=POS, bit 2=ANG).
+    pub ir2_axes: AtomicU32,
 }
 
 impl EngineOutputs {
@@ -93,6 +104,10 @@ impl EngineOutputs {
             tuner: AtomicTunerTelemetry::new(),
             delay_tail_level: AtomicF32::new(0.0),
             reverb_tail_level: AtomicF32::new(0.0),
+            ir_mic1_type: AtomicU32::new(0),
+            ir_mic2_type: AtomicU32::new(0),
+            ir1_axes: AtomicU32::new(0),
+            ir2_axes: AtomicU32::new(0),
         }
     }
 
@@ -207,6 +222,66 @@ impl EngineOutputs {
             0.0
         };
         self.reverb_tail_level.store(sanitized, Ordering::Relaxed);
+    }
+
+    /// Returns the active Spatial IR Mic 1 type (`IrMicType::None` when not in spatial mode).
+    #[inline]
+    pub fn ir_mic1_type(&self) -> IrMicType {
+        IrMicType::from_u32(self.ir_mic1_type.load(Ordering::Relaxed))
+    }
+
+    /// Returns the active Spatial IR Mic 2 type (`IrMicType::None` when no companion mic is loaded).
+    #[inline]
+    pub fn ir_mic2_type(&self) -> IrMicType {
+        IrMicType::from_u32(self.ir_mic2_type.load(Ordering::Relaxed))
+    }
+
+    /// Returns the active Spatial IR Mic 1 varying-axis bitmask (`0..=7`).
+    #[inline]
+    pub fn ir1_axes(&self) -> u8 {
+        (self.ir1_axes.load(Ordering::Relaxed) & 0x7) as u8
+    }
+
+    /// Returns the active Spatial IR Mic 2 varying-axis bitmask (`0..=7`).
+    #[inline]
+    pub fn ir2_axes(&self) -> u8 {
+        (self.ir2_axes.load(Ordering::Relaxed) & 0x7) as u8
+    }
+
+    /// Publishes Spatial IR Grid mic types and axis masks atomically (lock-free).
+    #[inline]
+    pub fn set_spatial_ir_state(
+        &self,
+        mic1: IrMicType,
+        mic2: IrMicType,
+        ir1_axes: u8,
+        ir2_axes: u8,
+    ) {
+        self.ir_mic1_type.store(mic1 as u32, Ordering::Relaxed);
+        self.ir_mic2_type.store(mic2 as u32, Ordering::Relaxed);
+        self.ir1_axes
+            .store(u32::from(ir1_axes & 0x7), Ordering::Relaxed);
+        self.ir2_axes
+            .store(u32::from(ir2_axes & 0x7), Ordering::Relaxed);
+    }
+
+    /// Clears all Spatial IR Grid outputs back to `0` (`IrMicType::None`, axis masks `0`).
+    #[inline]
+    pub fn clear_spatial_ir_state(&self) {
+        self.set_spatial_ir_state(IrMicType::None, IrMicType::None, 0, 0);
+    }
+
+    /// Reads an extended read-only output parameter (`93..=96` for Spatial IR Grid) as `f32`,
+    /// or returns `None` for any other ID.
+    #[inline]
+    pub fn extended_value(&self, id: u32) -> Option<f32> {
+        match id {
+            IR_MIC1_TYPE_ID => Some(self.ir_mic1_type() as u32 as f32),
+            IR_MIC2_TYPE_ID => Some(self.ir_mic2_type() as u32 as f32),
+            IR1_AXES_ID => Some(f32::from(self.ir1_axes())),
+            IR2_AXES_ID => Some(f32::from(self.ir2_axes())),
+            _ => None,
+        }
     }
 }
 
@@ -328,5 +403,36 @@ mod tests {
         out.gate().reset();
         assert_eq!(out.gate().snapshot(), GateTelemetrySnapshot::default());
         assert!(format!("{out:?}").contains("gate"));
+    }
+
+    #[test]
+    fn outputs_spatial_ir_state_round_trips_masks_and_clears() {
+        let out = EngineOutputs::new();
+        assert_eq!(out.ir_mic1_type(), IrMicType::None);
+        assert_eq!(out.ir_mic2_type(), IrMicType::None);
+        assert_eq!(out.ir1_axes(), 0);
+        assert_eq!(out.ir2_axes(), 0);
+        assert_eq!(out.extended_value(IR_MIC1_TYPE_ID), Some(0.0));
+        assert_eq!(out.extended_value(IR_MIC2_TYPE_ID), Some(0.0));
+        assert_eq!(out.extended_value(IR1_AXES_ID), Some(0.0));
+        assert_eq!(out.extended_value(IR2_AXES_ID), Some(0.0));
+        assert_eq!(out.extended_value(86), None);
+        assert_eq!(out.extended_value(97), None);
+
+        out.set_spatial_ir_state(IrMicType::Sm57, IrMicType::R121, 0b1111_0111, 0b1010_0010);
+        assert_eq!(out.ir_mic1_type(), IrMicType::Sm57);
+        assert_eq!(out.ir_mic2_type(), IrMicType::R121);
+        assert_eq!(out.ir1_axes(), 7);
+        assert_eq!(out.ir2_axes(), 2);
+        assert_eq!(out.extended_value(IR_MIC1_TYPE_ID), Some(1.0));
+        assert_eq!(out.extended_value(IR_MIC2_TYPE_ID), Some(2.0));
+        assert_eq!(out.extended_value(IR1_AXES_ID), Some(7.0));
+        assert_eq!(out.extended_value(IR2_AXES_ID), Some(2.0));
+
+        out.clear_spatial_ir_state();
+        assert_eq!(out.ir_mic1_type(), IrMicType::None);
+        assert_eq!(out.ir_mic2_type(), IrMicType::None);
+        assert_eq!(out.ir1_axes(), 0);
+        assert_eq!(out.ir2_axes(), 0);
     }
 }

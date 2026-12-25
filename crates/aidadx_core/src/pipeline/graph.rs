@@ -157,6 +157,7 @@ impl AudioGraphBuilder {
             let loader = FileLoader::spawn_with_initial_state(
                 engine.model_slot(),
                 engine.cabinet_slot(),
+                Some(Arc::clone(&outputs)),
                 self.logger,
                 has_preloaded_model,
                 initial_cab_rate,
@@ -241,6 +242,11 @@ impl AudioGraph {
     /// Applies an updated [`ParamSnapshot`]. Real-time safe.
     #[inline]
     pub fn set_params(&mut self, params: &ParamSnapshot) {
+        if params.spatial != self.engine.params().spatial {
+            if let Some(loader) = &self.loader {
+                loader.notify_spatial_coords_rt(params.spatial);
+            }
+        }
         self.engine.set_params(params);
         if !params.tuner.active {
             self.outputs.tuner().clear();
@@ -270,12 +276,19 @@ impl AudioGraph {
     }
 
     /// Updates one extended parameter (`24..=34` Gate, `35..=39` Tuner, `40..=55` Delay,
-    /// `56..=75` Reverb) by canonical ID. Returns `false` for legacy DPF IDs (`0..=23`),
+    /// `56..=75` Reverb, `76` Oversampling, `86..=92` Spatial IR Grid inputs) by canonical ID.
+    /// Returns `false` for legacy DPF IDs (`0..=23`), read-only output IDs (`93..=96`),
     /// unknown IDs, or `NaN`. Real-time safe.
     #[inline]
     pub fn set_extended_parameter(&mut self, id: u32, value: f32) -> bool {
+        let prev_spatial = self.engine.params().spatial;
         let mut p = *self.engine.params();
         if p.set_extended_param(id, value) {
+            if p.spatial != prev_spatial {
+                if let Some(loader) = &self.loader {
+                    loader.notify_spatial_coords_rt(p.spatial);
+                }
+            }
             self.engine.set_params(&p);
             if !p.tuner.active {
                 self.outputs.tuner().clear();
@@ -290,11 +303,15 @@ impl AudioGraph {
     }
 
     /// Reads one extended parameter (`24..=34` Gate, `35..=39` Tuner, `40..=55` Delay,
-    /// `56..=75` Reverb) by canonical ID. Returns `None` for legacy DPF IDs (`0..=23`) or
-    /// unknown IDs. Real-time safe.
+    /// `56..=75` Reverb, `76` Oversampling, `86..=92` Spatial IR Grid inputs, `93..=96`
+    /// Spatial IR Grid outputs) by canonical ID. Returns `None` for legacy DPF IDs (`0..=23`)
+    /// or unknown IDs. Real-time safe.
     #[inline]
     pub fn extended_parameter(&self, id: u32) -> Option<f32> {
-        self.engine.params().get_extended_param(id)
+        self.engine
+            .params()
+            .get_extended_param(id)
+            .or_else(|| self.outputs.extended_value(id))
     }
 
     /// Returns the current algorithmic latency of the audio graph in samples (e.g. from
