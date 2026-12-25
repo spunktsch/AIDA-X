@@ -1,6 +1,6 @@
 ---
 id: TICKET-031
-status: active
+status: review
 assignee: unassigned
 priority: high
 created: 2026-12-21
@@ -31,5 +31,5 @@ Runs in parallel post-amp/cab/FX (never distorted by the guitar amp), featuring 
 - [x] Code implemented
 - [x] Tests written
 - [x] Self-review passed
-- [ ] PR created
+- [x] PR created
 - [ ] Merged
