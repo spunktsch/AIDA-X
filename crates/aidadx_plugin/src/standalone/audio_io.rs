@@ -87,10 +87,353 @@ impl SpscSampleRing {
         count
     }
 
+    /// Returns the number of samples currently queued in the ring buffer.
+    #[inline]
+    pub fn available(&self) -> usize {
+        let w = self.write_pos.load(Ordering::Acquire);
+        let r = self.read_pos.load(Ordering::Relaxed);
+        w.wrapping_sub(r)
+    }
+
+    /// Pops a single sample without blocking, returning `None` if empty.
+    #[inline]
+    pub fn pop_one(&self) -> Option<f32> {
+        let w = self.write_pos.load(Ordering::Acquire);
+        let r = self.read_pos.load(Ordering::Relaxed);
+        if w == r {
+            return None;
+        }
+        let bits = self.storage[r & self.mask].load(Ordering::Relaxed);
+        self.read_pos.store(r.wrapping_add(1), Ordering::Release);
+        Some(f32::from_bits(bits))
+    }
+
+    /// Discards up to `count` oldest queued samples without blocking.
+    #[inline]
+    pub fn discard(&self, count: usize) -> usize {
+        if count == 0 {
+            return 0;
+        }
+        let w = self.write_pos.load(Ordering::Acquire);
+        let r = self.read_pos.load(Ordering::Relaxed);
+        let drop_n = w.wrapping_sub(r).min(count);
+        if drop_n > 0 {
+            self.read_pos
+                .store(r.wrapping_add(drop_n), Ordering::Release);
+        }
+        drop_n
+    }
+
     /// Flushes any queued samples by advancing `read_pos` to `write_pos`.
     pub fn flush(&self) {
         let w = self.write_pos.load(Ordering::Acquire);
         self.read_pos.store(w, Ordering::Release);
+    }
+}
+
+/// Lock-free telemetry and adaptive buffering metadata shared between the `cpal` input callback,
+/// output callback, and UI thread (zero locks, zero allocations).
+pub struct RingStreamStats {
+    observed_in_block: AtomicUsize,
+    nominal_ratio_bits: AtomicU64,
+    underruns: AtomicU64,
+    overruns: AtomicU64,
+}
+
+impl RingStreamStats {
+    /// Creates stats initialized for `initial_block` frames and `1.0` nominal rate ratio.
+    pub fn new(initial_block: usize) -> Self {
+        Self {
+            observed_in_block: AtomicUsize::new(initial_block.max(16)),
+            nominal_ratio_bits: AtomicU64::new(1.0_f64.to_bits()),
+            underruns: AtomicU64::new(0),
+            overruns: AtomicU64::new(0),
+        }
+    }
+
+    /// Records the frame count delivered by the latest input callback (relaxed, RT-safe).
+    /// Latches the maximum observed burst size so asymmetric CoreAudio `BufferSize::Default`
+    /// fallbacks (e.g. 512-sample input bursts feeding a 128-sample output) automatically
+    /// widen the jitter margin.
+    #[inline]
+    pub fn record_input_block(&self, frames: usize) {
+        if frames == 0 {
+            return;
+        }
+        let clamped = frames.min(4096);
+        let _ = self.observed_in_block.fetch_max(clamped, Ordering::Relaxed);
+    }
+
+    /// Returns the largest observed input callback block size in frames.
+    #[inline]
+    pub fn observed_in_block(&self) -> usize {
+        self.observed_in_block.load(Ordering::Relaxed).max(16)
+    }
+
+    /// Sets the nominal `input_rate / output_rate` ratio (e.g. `44100.0 / 48000.0`).
+    #[inline]
+    pub fn set_nominal_ratio(&self, ratio: f64) {
+        let r = if ratio.is_finite() && ratio > 0.25 && ratio < 4.0 {
+            ratio
+        } else {
+            1.0
+        };
+        self.nominal_ratio_bits.store(r.to_bits(), Ordering::Release);
+    }
+
+    /// Returns the nominal `input_rate / output_rate` ratio.
+    #[inline]
+    pub fn nominal_ratio(&self) -> f64 {
+        let r = f64::from_bits(self.nominal_ratio_bits.load(Ordering::Acquire));
+        if r.is_finite() && r > 0.25 && r < 4.0 {
+            r
+        } else {
+            1.0
+        }
+    }
+
+    #[inline]
+    pub fn inc_underruns(&self) {
+        self.underruns.fetch_add(1, Ordering::Relaxed);
+    }
+
+    #[inline]
+    pub fn inc_overruns(&self) {
+        self.overruns.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Total ring underrun events observed since stream start.
+    #[inline]
+    pub fn underruns(&self) -> u64 {
+        self.underruns.load(Ordering::Relaxed)
+    }
+
+    /// Total ring overrun catch-up events observed since stream start.
+    #[inline]
+    pub fn overruns(&self) -> u64 {
+        self.overruns.load(Ordering::Relaxed)
+    }
+}
+
+/// Real-time adaptive jitter-buffered reader over [`SpscSampleRing`].
+///
+/// Prevents intermittent audio dropouts on macOS CoreAudio (where `cpal` opens separate input and
+/// output AUHAL streams with independent callback phase jitter, possible `BufferSize::Default`
+/// mismatches, and cross-device crystal clock drift) by:
+/// 1. Priming to a small jitter target (`2 * max(out_block, observed_in_block)`) before reading,
+/// 2. Running bit-exact `1:1` reads when fill stays within a quiet deadband around `target_fill`
+///    and nominal sample rates match,
+/// 3. Gently micro-resampling (`±0.5%` linear interpolation) when two separate audio devices drift
+///    or have mismatched sample rates, and
+/// 4. Fading smoothly on hard underrun/overrun and re-priming back to `target_fill` instead of
+///    oscillating at `avail == 0`.
+pub struct AdaptiveRingReader {
+    out_block: usize,
+    primed: bool,
+    fill_ema: f64,
+    phase: f64,
+    last_sample: f32,
+    next_sample: f32,
+    has_next: bool,
+    fade_in_remaining: u32,
+    fade_start_sample: f32,
+}
+
+impl AdaptiveRingReader {
+    const FADE_IN_SAMPLES: u32 = 64;
+
+    /// Creates a new unprimed reader sized for `out_block` output frames.
+    pub fn new(out_block: usize) -> Self {
+        Self {
+            out_block: out_block.max(16),
+            primed: false,
+            fill_ema: 0.0,
+            phase: 0.0,
+            last_sample: 0.0,
+            next_sample: 0.0,
+            has_next: false,
+            fade_in_remaining: 0,
+            fade_start_sample: 0.0,
+        }
+    }
+
+    /// Resets reader state (e.g. when input monitoring is disarmed).
+    pub fn reset(&mut self) {
+        self.primed = false;
+        self.fill_ema = 0.0;
+        self.phase = 0.0;
+        self.last_sample = 0.0;
+        self.next_sample = 0.0;
+        self.has_next = false;
+        self.fade_in_remaining = 0;
+        self.fade_start_sample = 0.0;
+    }
+
+    /// Widens the tracked output callback size if CoreAudio delivers larger blocks than the
+    /// requested `max_subblock` (e.g. after `BufferSize::Default` fallback).
+    #[inline]
+    pub fn observe_output_block(&mut self, frames: usize) {
+        let clamped = frames.min(4096);
+        if clamped > self.out_block {
+            self.out_block = clamped;
+        }
+    }
+
+    /// Computes `(target_headroom, max_queued)` in samples for the current observed input/output
+    /// blocks. `target_headroom` is the desired post-read sample reserve remaining in the ring.
+    #[inline]
+    fn bounds(&self, observed_in_block: usize, out_frames: usize) -> (usize, usize) {
+        let base = self.out_block.max(observed_in_block).max(out_frames);
+        let target_headroom = (base * 2).clamp(128, 2048);
+        let max_queued = (target_headroom * 3 + base).max(out_frames * 4);
+        (target_headroom, max_queued)
+    }
+
+    /// Fills `dst` from `ring` using jitter priming, smooth drift compensation, and click-free
+    /// underrun/overrun recovery. Real-time safe (zero allocations, zero locks).
+    #[inline]
+    pub fn read_into(
+        &mut self,
+        ring: &SpscSampleRing,
+        stats: &RingStreamStats,
+        dst: &mut [f32],
+    ) {
+        let n = dst.len();
+        if n == 0 {
+            return;
+        }
+
+        let observed_in = stats.observed_in_block();
+        let (target_headroom, max_queued) = self.bounds(observed_in, n);
+        let prime_threshold = target_headroom + n;
+        let mut avail = ring.available();
+
+        if !self.primed {
+            if avail < prime_threshold {
+                // Decay any residual sample smoothly to silence while priming.
+                for slot in dst.iter_mut() {
+                    self.last_sample *= 0.92;
+                    if self.last_sample.abs() < 1e-6 {
+                        self.last_sample = 0.0;
+                    }
+                    *slot = self.last_sample;
+                }
+                return;
+            }
+            if avail > max_queued {
+                let drop_n = avail - prime_threshold;
+                ring.discard(drop_n);
+                avail = ring.available();
+            }
+            self.primed = true;
+            self.fill_ema = avail.saturating_sub(n) as f64;
+            self.phase = 0.0;
+            self.has_next = false;
+            self.fade_start_sample = self.last_sample;
+            self.fade_in_remaining = Self::FADE_IN_SAMPLES;
+        }
+
+        // Guard against extreme backlog bursts (e.g. after system sleep/pause).
+        if avail > max_queued {
+            let drop_n = avail - prime_threshold;
+            ring.discard(drop_n);
+            stats.inc_overruns();
+            avail = ring.available();
+            self.fill_ema = avail.saturating_sub(n) as f64;
+            self.has_next = false;
+            self.phase = 0.0;
+            self.fade_start_sample = self.last_sample;
+            self.fade_in_remaining = Self::FADE_IN_SAMPLES;
+        } else {
+            let post_read = avail.saturating_sub(n) as f64;
+            self.fill_ema = self.fill_ema * 0.94 + post_read * 0.06;
+        }
+
+        let nominal = stats.nominal_ratio();
+        let error = self.fill_ema - (target_headroom as f64);
+        let deadband = (target_headroom as f64) * 0.35;
+        let trim = if error.abs() <= deadband {
+            0.0
+        } else {
+            let excess = error - error.signum() * deadband;
+            (excess / ((target_headroom as f64) * 16.0)).clamp(-0.005, 0.005)
+        };
+        let step = nominal * (1.0 + trim);
+
+        // Fast bit-exact 1:1 path when clocks match and fill is inside the quiet deadband.
+        if (step - 1.0).abs() < 1e-7 && self.phase == 0.0 && !self.has_next {
+            for (i, slot) in dst.iter_mut().enumerate() {
+                let Some(mut s) = ring.pop_one() else {
+                    stats.inc_underruns();
+                    self.primed = false;
+                    for rem in &mut dst[i..] {
+                        self.last_sample *= 0.92;
+                        if self.last_sample.abs() < 1e-6 {
+                            self.last_sample = 0.0;
+                        }
+                        *rem = self.last_sample;
+                    }
+                    return;
+                };
+                if self.fade_in_remaining > 0 {
+                    let g = 1.0 - (self.fade_in_remaining as f32 / Self::FADE_IN_SAMPLES as f32);
+                    s = self.fade_start_sample * (1.0 - g) + s * g;
+                    self.fade_in_remaining -= 1;
+                }
+                self.last_sample = s;
+                *slot = s;
+            }
+            return;
+        }
+
+        // Smooth linear-interpolating drift/sample-rate path.
+        if !self.has_next {
+            let Some(s) = ring.pop_one() else {
+                stats.inc_underruns();
+                self.primed = false;
+                for rem in dst.iter_mut() {
+                    self.last_sample *= 0.92;
+                    if self.last_sample.abs() < 1e-6 {
+                        self.last_sample = 0.0;
+                    }
+                    *rem = self.last_sample;
+                }
+                return;
+            };
+            self.next_sample = s;
+            self.has_next = true;
+        }
+
+        for (i, slot) in dst.iter_mut().enumerate() {
+            while self.phase >= 1.0 {
+                self.phase -= 1.0;
+                self.last_sample = self.next_sample;
+                let Some(s) = ring.pop_one() else {
+                    stats.inc_underruns();
+                    self.primed = false;
+                    self.has_next = false;
+                    self.phase = 0.0;
+                    for rem in &mut dst[i..] {
+                        self.last_sample *= 0.92;
+                        if self.last_sample.abs() < 1e-6 {
+                            self.last_sample = 0.0;
+                        }
+                        *rem = self.last_sample;
+                    }
+                    return;
+                };
+                self.next_sample = s;
+            }
+            let frac = self.phase as f32;
+            let mut s = self.last_sample + (self.next_sample - self.last_sample) * frac;
+            if self.fade_in_remaining > 0 {
+                let g = 1.0 - (self.fade_in_remaining as f32 / Self::FADE_IN_SAMPLES as f32);
+                s = self.fade_start_sample * (1.0 - g) + s * g;
+                self.fade_in_remaining -= 1;
+            }
+            *slot = s;
+            self.phase += step;
+        }
     }
 }
 
@@ -334,6 +677,10 @@ pub struct CpalAudioBackend {
     graph_slot: Arc<Mutex<Option<AudioGraph>>>,
     stream_active: Arc<AtomicBool>,
     input_gate: Arc<AtomicBool>,
+    ring_stats: Option<Arc<RingStreamStats>>,
+    last_logged_underruns: u64,
+    last_logged_overruns: u64,
+    last_xrun_log: Option<Instant>,
     tuner_consumer: Option<TunerConsumer>,
     tuner_processor: TunerProcessor,
 }
@@ -352,6 +699,10 @@ impl CpalAudioBackend {
             graph_slot: Arc::new(Mutex::new(None)),
             stream_active: Arc::new(AtomicBool::new(false)),
             input_gate: Arc::new(AtomicBool::new(false)),
+            ring_stats: None,
+            last_logged_underruns: 0,
+            last_logged_overruns: 0,
+            last_xrun_log: None,
             tuner_consumer: None,
             tuner_processor: TunerProcessor::new(48_000.0),
         }
@@ -465,12 +816,17 @@ impl AudioBackend for CpalAudioBackend {
         let ring = Arc::new(SpscSampleRing::with_capacity_pow2(
             (max_subblock * 16).max(16_384),
         ));
+        let ring_stats = Arc::new(RingStreamStats::new(max_subblock));
         self.input_gate.store(false, Ordering::Release);
 
         let graph_slot = Arc::new(Mutex::new(Some(graph)));
         let stream_active = Arc::new(AtomicBool::new(true));
         self.graph_slot = Arc::clone(&graph_slot);
         self.stream_active = Arc::clone(&stream_active);
+        self.ring_stats = Some(Arc::clone(&ring_stats));
+        self.last_logged_underruns = 0;
+        self.last_logged_overruns = 0;
+        self.last_xrun_log = None;
 
         let (tuner_tap, mut active_tuner_consumer) =
             create_tuner_ring(DEFAULT_TUNER_RING_CAPACITY);
@@ -489,6 +845,7 @@ impl AudioBackend for CpalAudioBackend {
             Arc::clone(&graph_slot),
             Arc::clone(&stream_active),
             Arc::clone(&ring),
+            Arc::clone(&ring_stats),
             Arc::clone(&self.input_gate),
             Arc::clone(&param_bridge),
             Arc::clone(&cpu_load_bits),
@@ -517,6 +874,7 @@ impl AudioBackend for CpalAudioBackend {
                     Arc::clone(&graph_slot),
                     Arc::clone(&stream_active),
                     Arc::clone(&ring),
+                    Arc::clone(&ring_stats),
                     Arc::clone(&self.input_gate),
                     param_bridge,
                     cpu_load_bits,
@@ -597,9 +955,12 @@ impl AudioBackend for CpalAudioBackend {
                     request.buffer_size_samples,
                     request.input_channel,
                     Arc::clone(&ring),
+                    Arc::clone(&ring_stats),
                     Arc::clone(&self.input_gate),
                 ) {
                     Ok((in_stream, in_rate, in_ch, in_fmt)) => {
+                        ring_stats
+                            .set_nominal_ratio(in_rate as f64 / sample_rate_hz.max(1) as f64);
                         if let Err(e) = in_stream.play() {
                             input_note = format!(" (input '{actual_in_name}' play failed: {e})");
                         } else {
@@ -625,7 +986,7 @@ impl AudioBackend for CpalAudioBackend {
         let rate_warning = match input_rate_hz {
             Some(in_rate) if input_active && in_rate != sample_rate_hz => {
                 format!(
-                    " [WARN: input {:.1} kHz != output {:.1} kHz]",
+                    " [resampled: input {:.1} kHz -> output {:.1} kHz]",
                     in_rate as f64 / 1000.0,
                     sample_rate_hz as f64 / 1000.0
                 )
@@ -671,6 +1032,7 @@ impl AudioBackend for CpalAudioBackend {
         if let Some(out_stream) = self.output_stream.take() {
             let _ = out_stream.pause();
         }
+        self.ring_stats = None;
         self.tuner_consumer = None;
         self.graph_slot
             .lock()
@@ -679,6 +1041,27 @@ impl AudioBackend for CpalAudioBackend {
     }
 
     fn poll_tuner(&mut self, params: &ParamSnapshot, outputs: &EngineOutputs) {
+        if let Some(stats) = &self.ring_stats {
+            let underruns = stats.underruns();
+            let overruns = stats.overruns();
+            if underruns != self.last_logged_underruns || overruns != self.last_logged_overruns {
+                let now = Instant::now();
+                let should_log = self
+                    .last_xrun_log
+                    .map_or(true, |prev| now.duration_since(prev).as_secs() >= 2);
+                if should_log {
+                    let du = underruns.saturating_sub(self.last_logged_underruns);
+                    let do_ = overruns.saturating_sub(self.last_logged_overruns);
+                    eprintln!(
+                        "AIDA-X audio ring: +{du} underrun(s) (total {underruns}), +{do_} overrun(s) (total {overruns}), observed_in_block={} spl",
+                        stats.observed_in_block()
+                    );
+                    self.last_logged_underruns = underruns;
+                    self.last_logged_overruns = overruns;
+                    self.last_xrun_log = Some(now);
+                }
+            }
+        }
         self.tuner_processor.set_ref_a4(params.tuner.ref_a4);
         if params.tuner.active {
             if let Some(consumer) = self.tuner_consumer.as_mut() {
@@ -808,6 +1191,7 @@ fn open_input_with_buffer_fallback(
     desired_buffer: u32,
     input_channel: usize,
     ring: Arc<SpscSampleRing>,
+    ring_stats: Arc<RingStreamStats>,
     gate: Arc<AtomicBool>,
 ) -> Result<Stream, String> {
     let chosen_buf = negotiate_buffer_size(&candidate.supported_buf, desired_buffer);
@@ -822,6 +1206,7 @@ fn open_input_with_buffer_fallback(
         candidate.sample_format,
         input_channel,
         Arc::clone(&ring),
+        Arc::clone(&ring_stats),
         Arc::clone(&gate),
     );
     if res.is_ok() || matches!(chosen_buf, BufferSize::Default) {
@@ -840,6 +1225,7 @@ fn open_input_with_buffer_fallback(
         candidate.sample_format,
         input_channel,
         ring,
+        ring_stats,
         gate,
     )
 }
@@ -850,6 +1236,7 @@ fn build_cpal_input_stream(
     desired_buffer: u32,
     input_channel: usize,
     ring: Arc<SpscSampleRing>,
+    ring_stats: Arc<RingStreamStats>,
     gate: Arc<AtomicBool>,
 ) -> Result<(Stream, u32, usize, SampleFormat), String> {
     // On macOS CoreAudio, `cpal` 0.15 `default_input_config()` fails with `StreamTypeNotSupported`
@@ -906,6 +1293,7 @@ fn build_cpal_input_stream(
             desired_buffer,
             input_channel,
             Arc::clone(&ring),
+            Arc::clone(&ring_stats),
             Arc::clone(&gate),
         ) {
             Ok(stream) => {
@@ -936,6 +1324,7 @@ fn build_cpal_input_stream(
             desired_buffer,
             input_channel,
             ring,
+            ring_stats,
             gate,
         )?;
         return Ok((
@@ -959,6 +1348,7 @@ fn open_input_stream_with_config(
     sample_format: SampleFormat,
     input_channel: usize,
     ring: Arc<SpscSampleRing>,
+    ring_stats: Arc<RingStreamStats>,
     gate: Arc<AtomicBool>,
 ) -> Result<Stream, String> {
     let channels = (config.channels as usize).max(1);
@@ -973,6 +1363,8 @@ fn open_input_stream_with_config(
                     if !gate.load(Ordering::Relaxed) {
                         return;
                     }
+                    let frames = data.len() / channels;
+                    ring_stats.record_input_block(frames);
                     for frame in data.chunks(channels) {
                         if let Some(&s) = frame.get(ch) {
                             let _ = ring.push_sample(s);
@@ -990,6 +1382,8 @@ fn open_input_stream_with_config(
                     if !gate.load(Ordering::Relaxed) {
                         return;
                     }
+                    let frames = data.len() / channels;
+                    ring_stats.record_input_block(frames);
                     for frame in data.chunks(channels) {
                         if let Some(&s) = frame.get(ch) {
                             let _ = ring.push_sample(s as f32);
@@ -1007,6 +1401,8 @@ fn open_input_stream_with_config(
                     if !gate.load(Ordering::Relaxed) {
                         return;
                     }
+                    let frames = data.len() / channels;
+                    ring_stats.record_input_block(frames);
                     for frame in data.chunks(channels) {
                         if let Some(&raw) = frame.get(ch) {
                             let s = (raw as f64 / 2_147_483_648.0) as f32;
@@ -1025,6 +1421,8 @@ fn open_input_stream_with_config(
                     if !gate.load(Ordering::Relaxed) {
                         return;
                     }
+                    let frames = data.len() / channels;
+                    ring_stats.record_input_block(frames);
                     for frame in data.chunks(channels) {
                         if let Some(&raw) = frame.get(ch) {
                             let s = (raw as f32) / 32_768.0;
@@ -1043,6 +1441,8 @@ fn open_input_stream_with_config(
                     if !gate.load(Ordering::Relaxed) {
                         return;
                     }
+                    let frames = data.len() / channels;
+                    ring_stats.record_input_block(frames);
                     for frame in data.chunks(channels) {
                         if let Some(&raw) = frame.get(ch) {
                             let s = ((raw as f32) - 32_768.0) / 32_768.0;
@@ -1070,6 +1470,7 @@ fn build_cpal_output_stream(
     graph_slot: Arc<Mutex<Option<AudioGraph>>>,
     stream_active: Arc<AtomicBool>,
     ring: Arc<SpscSampleRing>,
+    ring_stats: Arc<RingStreamStats>,
     input_gate: Arc<AtomicBool>,
     param_bridge: Arc<AtomicParamBridge>,
     cpu_load_bits: Arc<AtomicU32>,
@@ -1077,6 +1478,8 @@ fn build_cpal_output_stream(
 ) -> Result<Stream, String> {
     let mut left_scratch = vec![0.0_f32; max_subblock];
     let mut right_scratch = vec![0.0_f32; max_subblock];
+    let mut ring_reader = AdaptiveRingReader::new(max_subblock);
+    let mut was_armed = false;
     let mut param_cache = initial_params;
     let mut last_param_gen = 0_u64;
     let inv_sr = 1.0_f64 / (sample_rate_hz.max(1) as f64);
@@ -1112,13 +1515,20 @@ fn build_cpal_output_stream(
             });
 
             let armed = input_gate.load(Ordering::Relaxed);
-            let max_ring_latency = (max_subblock * 4).max(512);
+            if armed {
+                ring_reader.observe_output_block(total_frames);
+            } else if was_armed {
+                ring_reader.reset();
+                ring.flush();
+            }
+            was_armed = armed;
+
             let mut offset = 0usize;
             while offset < total_frames {
                 let chunk = (total_frames - offset).min(max_subblock);
                 let l_buf = &mut left_scratch[..chunk];
                 if armed {
-                    ring.pop_into_bounded(l_buf, max_ring_latency);
+                    ring_reader.read_into(&ring, &ring_stats, l_buf);
                 } else {
                     l_buf.fill(0.0);
                 }
@@ -1375,3 +1785,156 @@ impl AudioBackend for MockAudioBackend {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn push_sine(ring: &SpscSampleRing, start_idx: &mut usize, count: usize, freq_hz: f32, sr: f32) {
+        for _ in 0..count {
+            let t = *start_idx as f32 / sr;
+            let s = (2.0 * std::f32::consts::PI * freq_hz * t).sin() * 0.5;
+            assert!(ring.push_sample(s), "ring overflowed during test");
+            *start_idx += 1;
+        }
+    }
+
+    #[test]
+    fn adaptive_ring_absorbs_coreaudio_callback_jitter_without_underruns() {
+        let ring = SpscSampleRing::with_capacity_pow2(4096);
+        let stats = RingStreamStats::new(128);
+        let mut reader = AdaptiveRingReader::new(128);
+        let mut dst = [0.0_f32; 128];
+        let mut idx = 0usize;
+
+        // Output starts before input (CoreAudio startup order): stays silent, zero underruns.
+        reader.read_into(&ring, &stats, &mut dst);
+        assert!(dst.iter().all(|&s| s == 0.0));
+        assert_eq!(stats.underruns(), 0);
+
+        // Prime with 2 input blocks (256 samples = target_fill for 128-spl blocks).
+        stats.record_input_block(128);
+        push_sine(&ring, &mut idx, 128, 440.0, 48_000.0);
+        reader.read_into(&ring, &stats, &mut dst);
+        assert_eq!(stats.underruns(), 0);
+        push_sine(&ring, &mut idx, 128, 440.0, 48_000.0);
+
+        // Simulate severe callback phase jitter: output sometimes runs twice before input,
+        // then input runs twice before output.
+        let mut energy = 0.0_f64;
+        for cycle in 0..80 {
+            if cycle % 5 == 0 {
+                // Output early (2x), then input catches up (2x).
+                reader.read_into(&ring, &stats, &mut dst);
+                energy += dst.iter().map(|&s| f64::from(s * s)).sum::<f64>();
+                reader.read_into(&ring, &stats, &mut dst);
+                energy += dst.iter().map(|&s| f64::from(s * s)).sum::<f64>();
+                push_sine(&ring, &mut idx, 128, 440.0, 48_000.0);
+                push_sine(&ring, &mut idx, 128, 440.0, 48_000.0);
+            } else {
+                push_sine(&ring, &mut idx, 128, 440.0, 48_000.0);
+                reader.read_into(&ring, &stats, &mut dst);
+                energy += dst.iter().map(|&s| f64::from(s * s)).sum::<f64>();
+            }
+        }
+
+        assert_eq!(stats.underruns(), 0, "callback jitter must not cause underruns");
+        assert_eq!(stats.overruns(), 0, "callback jitter must not cause overruns");
+        assert!(energy > 100.0, "expected continuous non-silent audio");
+    }
+
+    #[test]
+    fn adaptive_ring_handles_asymmetric_default_input_bursts() {
+        // CoreAudio input falls back to 512 spl while output stays at 128 spl.
+        let ring = SpscSampleRing::with_capacity_pow2(8192);
+        let stats = RingStreamStats::new(128);
+        let mut reader = AdaptiveRingReader::new(128);
+        let mut dst = [0.0_f32; 128];
+        let mut idx = 0usize;
+
+        for _burst in 0..40 {
+            stats.record_input_block(512);
+            push_sine(&ring, &mut idx, 512, 220.0, 48_000.0);
+            for _ in 0..4 {
+                reader.read_into(&ring, &stats, &mut dst);
+            }
+        }
+
+        assert_eq!(stats.observed_in_block(), 512);
+        assert_eq!(stats.underruns(), 0, "512-in / 128-out bursts must not underrun");
+        assert_eq!(stats.overruns(), 0, "512-in / 128-out bursts must not overrun");
+    }
+
+    #[test]
+    fn adaptive_ring_compensates_clock_drift_and_sample_rate_mismatch() {
+        // Simulate 44.1 kHz input feeding a 48.0 kHz output with +300 ppm additional drift
+        // for > 2 seconds of audio (~800 output callbacks of 128 samples).
+        let ring = SpscSampleRing::with_capacity_pow2(8192);
+        let stats = RingStreamStats::new(128);
+        let nominal = 44_100.0_f64 / 48_000.0_f64;
+        stats.set_nominal_ratio(nominal);
+        let mut reader = AdaptiveRingReader::new(128);
+        let mut dst = [0.0_f32; 128];
+
+        let mut in_accum = 0.0_f64;
+        let mut idx = 0usize;
+        let drifted_in_per_out = 128.0 * nominal * 1.0003; // +300 ppm clock drift
+
+        for _ in 0..800 {
+            in_accum += drifted_in_per_out;
+            let push_n = in_accum.floor() as usize;
+            in_accum -= push_n as f64;
+            if push_n > 0 {
+                stats.record_input_block(push_n);
+                push_sine(&ring, &mut idx, push_n, 330.0, 44_100.0);
+            }
+            reader.read_into(&ring, &stats, &mut dst);
+        }
+
+        assert_eq!(stats.underruns(), 0, "drifted 44.1->48 kHz stream must not underrun");
+        assert_eq!(stats.overruns(), 0, "drifted 44.1->48 kHz stream must not overrun");
+        assert!(dst.iter().all(|s| s.is_finite()));
+        assert!(dst.iter().any(|&s| s.abs() > 0.1));
+    }
+
+    #[test]
+    fn adaptive_ring_recovers_cleanly_from_hard_underrun_and_overrun() {
+        let ring = SpscSampleRing::with_capacity_pow2(4096);
+        let stats = RingStreamStats::new(128);
+        let mut reader = AdaptiveRingReader::new(128);
+        let mut dst = [0.0_f32; 128];
+
+        // Prime with constant 0.5 signal (prime_threshold = 256 headroom + 128 block = 384).
+        for _ in 0..384 {
+            assert!(ring.push_sample(0.5));
+        }
+        reader.read_into(&ring, &stats, &mut dst);
+        reader.read_into(&ring, &stats, &mut dst);
+        reader.read_into(&ring, &stats, &mut dst);
+        assert_eq!(stats.underruns(), 0);
+
+        // Starve the ring completely -> 1 hard underrun, smooth decay, re-enters unprimed state.
+        reader.read_into(&ring, &stats, &mut dst);
+        assert_eq!(stats.underruns(), 1);
+        assert!(dst[0].abs() <= 0.5 && dst[127].abs() < 0.01);
+
+        // While starved, stays cleanly unprimed without incrementing underruns every callback.
+        reader.read_into(&ring, &stats, &mut dst);
+        assert_eq!(stats.underruns(), 1);
+
+        // Push a huge overrun burst (> max_queued) -> recovers by clamping to target_headroom.
+        for _ in 0..2000 {
+            assert!(ring.push_sample(0.25));
+        }
+        reader.read_into(&ring, &stats, &mut dst);
+        assert!(ring.available() <= 256, "backlog must be bounded after overrun");
+        // Another burst while already primed increments overrun counter.
+        for _ in 0..2000 {
+            assert!(ring.push_sample(0.25));
+        }
+        reader.read_into(&ring, &stats, &mut dst);
+        assert!(stats.overruns() >= 1);
+        assert!(ring.available() <= 256);
+    }
+}
+
