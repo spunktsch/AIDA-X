@@ -3098,8 +3098,8 @@ mod macos_cf {
     use std::ptr;
 
     use aidadx_core::pipeline::{
-        ParamSnapshot, ParameterIndex, DELAY_PARAMETERS, GATE_PARAMETERS, PARAMETERS,
-        REVERB_PARAMETERS, TUNER_PARAMETERS,
+        ParamSnapshot, ParameterIndex, DELAY_PARAMETERS, DRUM_PARAMETERS, GATE_PARAMETERS,
+        PARAMETERS, REVERB_PARAMETERS, TUNER_PARAMETERS,
     };
 
     use super::{
