@@ -734,6 +734,8 @@ pub struct ParamSnapshot {
     pub delay: DelayParams,
     /// Algorithmic Stereo Reverb parameters (`56..=75`, default: bypassed).
     pub reverb: ReverbParams,
+    /// Neural model oversampling factor (`76`, default: `1x` / `Off`).
+    pub oversampling: super::oversampling::OversamplingFactor,
 }
 
 impl ParamSnapshot {
@@ -773,6 +775,7 @@ impl ParamSnapshot {
             tuner: TunerParams::new(),
             delay: DelayParams::new(),
             reverb: ReverbParams::new(),
+            oversampling: super::oversampling::OversamplingFactor::Off,
         }
     }
 
@@ -890,10 +893,14 @@ impl ParamSnapshot {
     }
 
     /// Reads an extended (non-legacy-DPF) parameter by canonical ID
-    /// (`24..=34` for Gate, `35..=39` for Tuner, `40..=55` for Delay, `56..=75` for Reverb).
+    /// (`24..=34` for Gate, `35..=39` for Tuner, `40..=55` for Delay, `56..=75` for Reverb,
+    /// `76` for Oversampling).
     /// Returns `None` for legacy DPF IDs (`0..=23`) or unknown IDs.
     #[inline]
     pub fn get_extended_param(&self, id: u32) -> Option<f32> {
+        if id == super::oversampling::OVERSAMPLING_ID {
+            return Some(self.oversampling.as_param());
+        }
         self.gate
             .get(id)
             .or_else(|| self.tuner.get(id))
@@ -902,11 +909,18 @@ impl ParamSnapshot {
     }
 
     /// Writes an extended (non-legacy-DPF) parameter by canonical ID
-    /// (`24..=34` for Gate, `35..=39` for Tuner, `40..=55` for Delay, `56..=75` for Reverb),
-    /// clamping to its canonical descriptor range and rejecting `NaN`. Returns `true` if `id`
-    /// matched and was updated.
+    /// (`24..=34` for Gate, `35..=39` for Tuner, `40..=55` for Delay, `56..=75` for Reverb,
+    /// `76` for Oversampling), clamping to its canonical descriptor range and rejecting `NaN`.
+    /// Returns `true` if `id` matched and was updated.
     #[inline]
     pub fn set_extended_param(&mut self, id: u32, value: f32) -> bool {
+        if id == super::oversampling::OVERSAMPLING_ID {
+            if !value.is_finite() {
+                return false;
+            }
+            self.oversampling = super::oversampling::OversamplingFactor::from_param(value);
+            return true;
+        }
         self.gate.set(id, value)
             || self.tuner.set(id, value)
             || self.delay.set(id, value)

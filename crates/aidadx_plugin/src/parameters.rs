@@ -1331,6 +1331,7 @@ impl AidaParams {
                 freeze: self.reverb_freeze.value(),
                 trails: self.reverb_trails.value(),
             },
+            oversampling: aidadx_core::pipeline::OversamplingFactor::Off,
         }
     }
 }

@@ -27,6 +27,7 @@ pub mod delay;
 pub mod gate;
 pub mod meter;
 pub mod outputs;
+pub mod oversampling;
 pub mod params;
 pub mod reverb;
 #[doc(hidden)]
@@ -59,6 +60,10 @@ pub use meter::{
     METER_REFRESH_SECONDS, MINIMUM_METER_DB,
 };
 pub use outputs::{AtomicF32, EngineOutputs};
+pub use oversampling::{
+    sanitize_audio_buffer, NeuralOversampler, OversamplingFactor, OVERSAMPLING_DESCRIPTOR,
+    OVERSAMPLING_ID,
+};
 pub use params::{
     EqPosition, MidType, ModelInputSize, ParamDescriptor, ParamKind, ParamSmoothing, ParamSnapshot,
     ParameterIndex, INPUT_PARAMETER_COUNT, PARAMETERS, PARAMETER_COUNT, STATE_DEFAULT_FILE,

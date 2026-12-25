@@ -658,7 +658,88 @@ pub trait AudioBackend {
     /// Drains any raw DI samples tapped on the RT audio thread and updates `outputs.tuner()`
     /// off the audio thread without contending with the RT callback.
     fn poll_tuner(&mut self, _params: &ParamSnapshot, _outputs: &EngineOutputs) {}
+
+    /// Returns `(underruns, overruns)` observed on the input->output audio ring since stream start.
+    fn xrun_counts(&self) -> (u64, u64) {
+        (0, 0)
+    }
+
+    /// Returns `true` (and clears the flag) if a backend stream error callback requested an
+    /// automatic stream restart (e.g. macOS USB disconnect, Audio MIDI Setup rate change, or
+    /// sleep/wake recovery).
+    fn take_stream_error_restart_request(&mut self) -> bool {
+        false
+    }
 }
+
+/// Promotes the calling audio callback thread to macOS real-time time-constraint priority
+/// (`THREAD_TIME_CONSTRAINT_POLICY` + `QOS_CLASS_USER_INTERACTIVE`) to prevent OS scheduler
+/// preemption dropouts at low buffer sizes (`64`/`128` samples).
+///
+/// Called at most once per audio stream thread; safe no-op on non-macOS targets.
+#[cfg(target_os = "macos")]
+fn promote_audio_thread_realtime(sample_rate_hz: u32, buffer_size_samples: u32) {
+    #[repr(C)]
+    struct MachTimebaseInfo {
+        numer: u32,
+        denom: u32,
+    }
+
+    #[repr(C)]
+    struct ThreadTimeConstraintPolicy {
+        period: u32,
+        computation: u32,
+        constraint: u32,
+        preemptible: i32,
+    }
+
+    extern "C" {
+        fn mach_thread_self() -> u32;
+        fn mach_timebase_info(info: *mut MachTimebaseInfo) -> i32;
+        fn thread_policy_set(
+            thread: u32,
+            flavor: u32,
+            policy_info: *const i32,
+            count: u32,
+        ) -> i32;
+        fn pthread_set_qos_class_self_np(qos_class: u32, relative_priority: i32) -> i32;
+    }
+
+    const THREAD_TIME_CONSTRAINT_POLICY: u32 = 2;
+    const THREAD_TIME_CONSTRAINT_POLICY_COUNT: u32 = 4;
+    const QOS_CLASS_USER_INTERACTIVE: u32 = 0x21;
+
+    // SAFETY: Standard Darwin libSystem Mach/pthread calls with valid stack-allocated structs.
+    unsafe {
+        let _ = pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
+        let mut tb = MachTimebaseInfo { numer: 1, denom: 1 };
+        if mach_timebase_info(&mut tb) != 0 || tb.numer == 0 {
+            return;
+        }
+        let sr = u64::from(sample_rate_hz.max(8_000));
+        let buf = u64::from(buffer_size_samples.clamp(32, 2048));
+        let period_ns = (buf * 1_000_000_000) / sr;
+        let period_ticks = ((period_ns * u64::from(tb.denom)) / u64::from(tb.numer))
+            .clamp(1, u64::from(u32::MAX)) as u32;
+        let computation = ((u64::from(period_ticks) * 3) / 4).max(1) as u32;
+        let policy = ThreadTimeConstraintPolicy {
+            period: period_ticks,
+            computation,
+            constraint: period_ticks,
+            preemptible: 1,
+        };
+        let _ = thread_policy_set(
+            mach_thread_self(),
+            THREAD_TIME_CONSTRAINT_POLICY,
+            (&policy as *const ThreadTimeConstraintPolicy).cast::<i32>(),
+            THREAD_TIME_CONSTRAINT_POLICY_COUNT,
+        );
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+#[inline]
+fn promote_audio_thread_realtime(_sample_rate_hz: u32, _buffer_size_samples: u32) {}
 
 /// Production cross-platform `cpal` audio I/O backend (WASAPI on Windows, CoreAudio on macOS,
 /// ALSA on Linux).
@@ -676,6 +757,7 @@ pub struct CpalAudioBackend {
     output_stream: Option<Stream>,
     graph_slot: Arc<Mutex<Option<AudioGraph>>>,
     stream_active: Arc<AtomicBool>,
+    stream_error_flag: Arc<AtomicBool>,
     input_gate: Arc<AtomicBool>,
     ring_stats: Option<Arc<RingStreamStats>>,
     last_logged_underruns: u64,
@@ -698,6 +780,7 @@ impl CpalAudioBackend {
             output_stream: None,
             graph_slot: Arc::new(Mutex::new(None)),
             stream_active: Arc::new(AtomicBool::new(false)),
+            stream_error_flag: Arc::new(AtomicBool::new(false)),
             input_gate: Arc::new(AtomicBool::new(false)),
             ring_stats: None,
             last_logged_underruns: 0,
@@ -821,8 +904,10 @@ impl AudioBackend for CpalAudioBackend {
 
         let graph_slot = Arc::new(Mutex::new(Some(graph)));
         let stream_active = Arc::new(AtomicBool::new(true));
+        let stream_error_flag = Arc::new(AtomicBool::new(false));
         self.graph_slot = Arc::clone(&graph_slot);
         self.stream_active = Arc::clone(&stream_active);
+        self.stream_error_flag = Arc::clone(&stream_error_flag);
         self.ring_stats = Some(Arc::clone(&ring_stats));
         self.last_logged_underruns = 0;
         self.last_logged_overruns = 0;
@@ -844,6 +929,7 @@ impl AudioBackend for CpalAudioBackend {
             initial_params,
             Arc::clone(&graph_slot),
             Arc::clone(&stream_active),
+            Arc::clone(&stream_error_flag),
             Arc::clone(&ring),
             Arc::clone(&ring_stats),
             Arc::clone(&self.input_gate),
@@ -873,6 +959,7 @@ impl AudioBackend for CpalAudioBackend {
                     initial_params,
                     Arc::clone(&graph_slot),
                     Arc::clone(&stream_active),
+                    Arc::clone(&stream_error_flag),
                     Arc::clone(&ring),
                     Arc::clone(&ring_stats),
                     Arc::clone(&self.input_gate),
@@ -957,6 +1044,7 @@ impl AudioBackend for CpalAudioBackend {
                     Arc::clone(&ring),
                     Arc::clone(&ring_stats),
                     Arc::clone(&self.input_gate),
+                    Arc::clone(&stream_error_flag),
                 ) {
                     Ok((in_stream, in_rate, in_ch, in_fmt)) => {
                         ring_stats
@@ -1075,6 +1163,16 @@ impl AudioBackend for CpalAudioBackend {
             outputs.tuner().clear();
         }
     }
+
+    fn xrun_counts(&self) -> (u64, u64) {
+        self.ring_stats
+            .as_ref()
+            .map_or((0, 0), |s| (s.underruns(), s.overruns()))
+    }
+
+    fn take_stream_error_restart_request(&mut self) -> bool {
+        self.stream_error_flag.swap(false, Ordering::AcqRel)
+    }
 }
 
 fn find_input_device(host: &cpal::Host, name: Option<&str>) -> Option<cpal::Device> {
@@ -1185,6 +1283,7 @@ struct InputCandidate {
     supported_buf: SupportedBufferSize,
 }
 
+#[allow(clippy::too_many_arguments)]
 fn open_input_with_buffer_fallback(
     device: &cpal::Device,
     candidate: &InputCandidate,
@@ -1193,6 +1292,7 @@ fn open_input_with_buffer_fallback(
     ring: Arc<SpscSampleRing>,
     ring_stats: Arc<RingStreamStats>,
     gate: Arc<AtomicBool>,
+    stream_error_flag: Arc<AtomicBool>,
 ) -> Result<Stream, String> {
     let chosen_buf = negotiate_buffer_size(&candidate.supported_buf, desired_buffer);
     let config = StreamConfig {
@@ -1204,10 +1304,12 @@ fn open_input_with_buffer_fallback(
         device,
         &config,
         candidate.sample_format,
+        desired_buffer,
         input_channel,
         Arc::clone(&ring),
         Arc::clone(&ring_stats),
         Arc::clone(&gate),
+        Arc::clone(&stream_error_flag),
     );
     if res.is_ok() || matches!(chosen_buf, BufferSize::Default) {
         return res;
@@ -1223,13 +1325,16 @@ fn open_input_with_buffer_fallback(
         device,
         &fallback_config,
         candidate.sample_format,
+        desired_buffer,
         input_channel,
         ring,
         ring_stats,
         gate,
+        stream_error_flag,
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn build_cpal_input_stream(
     device: &cpal::Device,
     preferred_rate_hz: u32,
@@ -1238,6 +1343,7 @@ fn build_cpal_input_stream(
     ring: Arc<SpscSampleRing>,
     ring_stats: Arc<RingStreamStats>,
     gate: Arc<AtomicBool>,
+    stream_error_flag: Arc<AtomicBool>,
 ) -> Result<(Stream, u32, usize, SampleFormat), String> {
     // On macOS CoreAudio, `cpal` 0.15 `default_input_config()` fails with `StreamTypeNotSupported`
     // for 24-bit/32-bit integer USB interfaces (e.g. Audient EVO 8, Focusrite, MOTU), whereas
@@ -1295,6 +1401,7 @@ fn build_cpal_input_stream(
             Arc::clone(&ring),
             Arc::clone(&ring_stats),
             Arc::clone(&gate),
+            Arc::clone(&stream_error_flag),
         ) {
             Ok(stream) => {
                 return Ok((
@@ -1326,6 +1433,7 @@ fn build_cpal_input_stream(
             ring,
             ring_stats,
             gate,
+            stream_error_flag,
         )?;
         return Ok((
             stream,
@@ -1342,118 +1450,161 @@ fn build_cpal_input_stream(
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 fn open_input_stream_with_config(
     device: &cpal::Device,
     config: &StreamConfig,
     sample_format: SampleFormat,
+    desired_buffer: u32,
     input_channel: usize,
     ring: Arc<SpscSampleRing>,
     ring_stats: Arc<RingStreamStats>,
     gate: Arc<AtomicBool>,
+    stream_error_flag: Arc<AtomicBool>,
 ) -> Result<Stream, String> {
     let channels = (config.channels as usize).max(1);
     let ch = input_channel.min(channels - 1);
-    let err_fn = |err| eprintln!("AIDA-X standalone input stream error: {err}");
+    let in_sr = config.sample_rate.0;
+    let err_flag = Arc::clone(&stream_error_flag);
+    let err_fn = move |err| {
+        eprintln!("AIDA-X standalone input stream error: {err}");
+        err_flag.store(true, Ordering::Release);
+    };
 
     match sample_format {
-        SampleFormat::F32 => device
-            .build_input_stream(
-                config,
-                move |data: &[f32], _| {
-                    if !gate.load(Ordering::Relaxed) {
-                        return;
-                    }
-                    let frames = data.len() / channels;
-                    ring_stats.record_input_block(frames);
-                    for frame in data.chunks(channels) {
-                        if let Some(&s) = frame.get(ch) {
-                            let _ = ring.push_sample(s);
+        SampleFormat::F32 => {
+            let mut rt_promoted = false;
+            device
+                .build_input_stream(
+                    config,
+                    move |data: &[f32], _| {
+                        if !rt_promoted {
+                            promote_audio_thread_realtime(in_sr, desired_buffer);
+                            rt_promoted = true;
                         }
-                    }
-                },
-                err_fn,
-                None,
-            )
-            .map_err(|e| e.to_string()),
-        SampleFormat::F64 => device
-            .build_input_stream(
-                config,
-                move |data: &[f64], _| {
-                    if !gate.load(Ordering::Relaxed) {
-                        return;
-                    }
-                    let frames = data.len() / channels;
-                    ring_stats.record_input_block(frames);
-                    for frame in data.chunks(channels) {
-                        if let Some(&s) = frame.get(ch) {
-                            let _ = ring.push_sample(s as f32);
+                        if !gate.load(Ordering::Relaxed) {
+                            return;
                         }
-                    }
-                },
-                err_fn,
-                None,
-            )
-            .map_err(|e| e.to_string()),
-        SampleFormat::I32 => device
-            .build_input_stream(
-                config,
-                move |data: &[i32], _| {
-                    if !gate.load(Ordering::Relaxed) {
-                        return;
-                    }
-                    let frames = data.len() / channels;
-                    ring_stats.record_input_block(frames);
-                    for frame in data.chunks(channels) {
-                        if let Some(&raw) = frame.get(ch) {
-                            let s = (raw as f64 / 2_147_483_648.0) as f32;
-                            let _ = ring.push_sample(s);
+                        let frames = data.len() / channels;
+                        ring_stats.record_input_block(frames);
+                        for frame in data.chunks(channels) {
+                            if let Some(&s) = frame.get(ch) {
+                                let _ = ring.push_sample(s);
+                            }
                         }
-                    }
-                },
-                err_fn,
-                None,
-            )
-            .map_err(|e| e.to_string()),
-        SampleFormat::I16 => device
-            .build_input_stream(
-                config,
-                move |data: &[i16], _| {
-                    if !gate.load(Ordering::Relaxed) {
-                        return;
-                    }
-                    let frames = data.len() / channels;
-                    ring_stats.record_input_block(frames);
-                    for frame in data.chunks(channels) {
-                        if let Some(&raw) = frame.get(ch) {
-                            let s = (raw as f32) / 32_768.0;
-                            let _ = ring.push_sample(s);
+                    },
+                    err_fn,
+                    None,
+                )
+                .map_err(|e| e.to_string())
+        }
+        SampleFormat::F64 => {
+            let mut rt_promoted = false;
+            device
+                .build_input_stream(
+                    config,
+                    move |data: &[f64], _| {
+                        if !rt_promoted {
+                            promote_audio_thread_realtime(in_sr, desired_buffer);
+                            rt_promoted = true;
                         }
-                    }
-                },
-                err_fn,
-                None,
-            )
-            .map_err(|e| e.to_string()),
-        SampleFormat::U16 => device
-            .build_input_stream(
-                config,
-                move |data: &[u16], _| {
-                    if !gate.load(Ordering::Relaxed) {
-                        return;
-                    }
-                    let frames = data.len() / channels;
-                    ring_stats.record_input_block(frames);
-                    for frame in data.chunks(channels) {
-                        if let Some(&raw) = frame.get(ch) {
-                            let s = ((raw as f32) - 32_768.0) / 32_768.0;
-                            let _ = ring.push_sample(s);
+                        if !gate.load(Ordering::Relaxed) {
+                            return;
                         }
-                    }
-                },
-                err_fn,
-                None,
-            )
-            .map_err(|e| e.to_string()),
+                        let frames = data.len() / channels;
+                        ring_stats.record_input_block(frames);
+                        for frame in data.chunks(channels) {
+                            if let Some(&s) = frame.get(ch) {
+                                let _ = ring.push_sample(s as f32);
+                            }
+                        }
+                    },
+                    err_fn,
+                    None,
+                )
+                .map_err(|e| e.to_string())
+        }
+        SampleFormat::I32 => {
+            let mut rt_promoted = false;
+            device
+                .build_input_stream(
+                    config,
+                    move |data: &[i32], _| {
+                        if !rt_promoted {
+                            promote_audio_thread_realtime(in_sr, desired_buffer);
+                            rt_promoted = true;
+                        }
+                        if !gate.load(Ordering::Relaxed) {
+                            return;
+                        }
+                        let frames = data.len() / channels;
+                        ring_stats.record_input_block(frames);
+                        for frame in data.chunks(channels) {
+                            if let Some(&raw) = frame.get(ch) {
+                                let s = (raw as f64 / 2_147_483_648.0) as f32;
+                                let _ = ring.push_sample(s);
+                            }
+                        }
+                    },
+                    err_fn,
+                    None,
+                )
+                .map_err(|e| e.to_string())
+        }
+        SampleFormat::I16 => {
+            let mut rt_promoted = false;
+            device
+                .build_input_stream(
+                    config,
+                    move |data: &[i16], _| {
+                        if !rt_promoted {
+                            promote_audio_thread_realtime(in_sr, desired_buffer);
+                            rt_promoted = true;
+                        }
+                        if !gate.load(Ordering::Relaxed) {
+                            return;
+                        }
+                        let frames = data.len() / channels;
+                        ring_stats.record_input_block(frames);
+                        for frame in data.chunks(channels) {
+                            if let Some(&raw) = frame.get(ch) {
+                                let s = (raw as f32) / 32_768.0;
+                                let _ = ring.push_sample(s);
+                            }
+                        }
+                    },
+                    err_fn,
+                    None,
+                )
+                .map_err(|e| e.to_string())
+        }
+        SampleFormat::U16 => {
+            let mut rt_promoted = false;
+            device
+                .build_input_stream(
+                    config,
+                    move |data: &[u16], _| {
+                        if !rt_promoted {
+                            promote_audio_thread_realtime(in_sr, desired_buffer);
+                            rt_promoted = true;
+                        }
+                        if !gate.load(Ordering::Relaxed) {
+                            return;
+                        }
+                        let frames = data.len() / channels;
+                        ring_stats.record_input_block(frames);
+                        for frame in data.chunks(channels) {
+                            if let Some(&raw) = frame.get(ch) {
+                                let s = ((raw as f32) - 32_768.0) / 32_768.0;
+                                let _ = ring.push_sample(s);
+                            }
+                        }
+                    },
+                    err_fn,
+                    None,
+                )
+                .map_err(|e| e.to_string())
+        }
         other => Err(format!("Unsupported input sample format: {other:?}")),
     }
 }
@@ -1469,6 +1620,7 @@ fn build_cpal_output_stream(
     initial_params: ParamSnapshot,
     graph_slot: Arc<Mutex<Option<AudioGraph>>>,
     stream_active: Arc<AtomicBool>,
+    stream_error_flag: Arc<AtomicBool>,
     ring: Arc<SpscSampleRing>,
     ring_stats: Arc<RingStreamStats>,
     input_gate: Arc<AtomicBool>,
@@ -1480,6 +1632,7 @@ fn build_cpal_output_stream(
     let mut right_scratch = vec![0.0_f32; max_subblock];
     let mut ring_reader = AdaptiveRingReader::new(max_subblock);
     let mut was_armed = false;
+    let mut rt_promoted = false;
     let mut param_cache = initial_params;
     let mut last_param_gen = 0_u64;
     let inv_sr = 1.0_f64 / (sample_rate_hz.max(1) as f64);
@@ -1487,6 +1640,10 @@ fn build_cpal_output_stream(
     // Real-time DSP block driver shared across F32 / F64 / I32 / I16 / U16 output sample formats.
     let mut process_frames =
         move |total_frames: usize, write_out: &mut dyn FnMut(usize, f32, f32)| {
+            if !rt_promoted {
+                promote_audio_thread_realtime(sample_rate_hz, max_subblock as u32);
+                rt_promoted = true;
+            }
             if !stream_active.load(Ordering::Acquire) {
                 for i in 0..total_frames {
                     write_out(i, 0.0, 0.0);
@@ -1560,7 +1717,11 @@ fn build_cpal_output_stream(
             }
         };
 
-    let err_fn = |err| eprintln!("AIDA-X standalone output stream error: {err}");
+    let err_flag = Arc::clone(&stream_error_flag);
+    let err_fn = move |err| {
+        eprintln!("AIDA-X standalone output stream error: {err}");
+        err_flag.store(true, Ordering::Release);
+    };
 
     match sample_format {
         SampleFormat::F32 => device

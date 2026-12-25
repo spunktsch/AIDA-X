@@ -539,6 +539,15 @@ mod runtime {
             self.delay_samples
         }
 
+        /// Returns `true` when this architecture supports `CubicInterp` sample-rate scaling
+        /// (recurrent LSTM/GRU/Stacked models) and can be safely oversampled at `2x`/`4x`
+        /// without shifting its frequency response. WaveNet dilated convolutions are fixed
+        /// to `model_sample_rate` and run at `1x`.
+        #[inline]
+        pub fn supports_oversampling(&self) -> bool {
+            !self.arch.is_wavenet()
+        }
+
         /// Samples of silence run during [`Self::prewarm`] (mirrors upstream
         /// `model_warmup_samples()`).
         pub fn warmup_samples(&self) -> usize {
