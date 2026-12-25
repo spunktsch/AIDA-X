@@ -32,6 +32,10 @@ use crate::handoff::Handoff;
 use crate::model::DynamicModel;
 
 use super::delay::{StereoDelay, TransportContext};
+use super::drums::{
+    AuditionQueue, CompiledGroove, DrumConfigSlot, DrumEngine, DrumGrooveSlot, DrumKit,
+    DrumKitSlot, DrumPatternSlot, DrumRuntimeConfig, StepPattern,
+};
 use super::gate::NoiseGate;
 use super::meter::meter_frame_count;
 pub use super::meter::MINIMUM_METER_DB;
@@ -139,6 +143,8 @@ pub struct AidaEngine {
     delay: StereoDelay,
     /// Algorithmic stereo reverb post-master (`TICKET-030`).
     reverb: VintageReverb,
+    /// Parallel post-amp/cab/FX Rock & Metal Drum Machine (`TICKET-031`).
+    drums: DrumEngine,
 
     /// Lock-free SPSC DI tap producer (audio thread -> tuner processor).
     tuner_tap: TunerTap,
@@ -209,6 +215,7 @@ impl AidaEngine {
             gate: NoiseGate::new(48_000.0),
             delay: StereoDelay::new(48_000.0),
             reverb: VintageReverb::new(48_000.0),
+            drums: DrumEngine::new(48_000.0),
             tuner_tap,
             tuner_consumer,
             tuner_processor: TunerProcessor::new(48_000.0),
@@ -300,11 +307,12 @@ impl AidaEngine {
         self.tuner_tap = tap;
     }
 
-    /// Updates host/internal transport tempo metadata for the Stereo Delay (`TICKET-029`).
-    /// Real-time safe (zero allocations).
+    /// Updates host/internal transport tempo metadata for Stereo Delay (`TICKET-029`) and
+    /// Drum Machine (`TICKET-031`). Real-time safe (zero allocations).
     #[inline]
     pub fn set_transport(&mut self, transport: TransportContext) {
         self.delay.set_transport(transport);
+        self.drums.set_transport(transport);
     }
 
     /// `bufferSizeChanged()` + `sampleRateChanged()`: (re)allocate scratch buffers and
@@ -415,6 +423,8 @@ impl AidaEngine {
         self.delay.set_params(&p.delay);
         self.reverb.prepare(sr, cap);
         self.reverb.set_params(&p.reverb);
+        self.drums.set_params(p.drums);
+        self.drums.prepare(sr, cap);
         self.tuner_processor.prepare(sr);
         self.tuner_processor.set_ref_a4(p.tuner.ref_a4);
         self.tuner_mute.prepare(sr);
@@ -434,6 +444,62 @@ impl AidaEngine {
     /// Slot through which a loader hands new cabinet convolvers to this engine.
     pub fn cabinet_slot(&self) -> Arc<CabinetSlot> {
         self.cabinet_slot.clone()
+    }
+
+    /// Lock-free handoff slot for publishing new [`DrumKit`]s off-RT.
+    pub fn drum_kit_slot(&self) -> Arc<DrumKitSlot> {
+        self.drums.kit_slot()
+    }
+
+    /// Lock-free handoff slot for publishing custom [`StepPattern`]s off-RT.
+    pub fn drum_pattern_slot(&self) -> Arc<DrumPatternSlot> {
+        self.drums.pattern_slot()
+    }
+
+    /// Lock-free handoff slot for publishing compiled `.mid` [`CompiledGroove`]s off-RT.
+    pub fn drum_groove_slot(&self) -> Arc<DrumGrooveSlot> {
+        self.drums.groove_slot()
+    }
+
+    /// Lock-free handoff slot for publishing [`DrumRuntimeConfig`] updates off-RT.
+    pub fn drum_config_slot(&self) -> Arc<DrumConfigSlot> {
+        self.drums.config_slot()
+    }
+
+    /// Wait-free handle for queuing UI pad audition triggers.
+    pub fn drum_audition_queue(&self) -> Arc<AuditionQueue> {
+        self.drums.audition_queue()
+    }
+
+    /// Publishes a new [`DrumKit`] via lock-free handoff (off-RT).
+    pub fn load_drum_kit(&self, kit: DrumKit) {
+        self.drums.load_drum_kit(kit);
+    }
+
+    /// Publishes a custom [`StepPattern`] via lock-free handoff (off-RT).
+    pub fn set_drum_pattern(&self, pattern: StepPattern) {
+        self.drums.set_drum_pattern(pattern);
+    }
+
+    /// Publishes a compiled `.mid` [`CompiledGroove`] via lock-free handoff (off-RT).
+    pub fn set_drum_groove(&self, groove: CompiledGroove) {
+        self.drums.set_drum_groove(groove);
+    }
+
+    /// Publishes a [`DrumRuntimeConfig`] via lock-free handoff (off-RT).
+    pub fn set_drum_config(&self, config: DrumRuntimeConfig) {
+        self.drums.set_drum_config(config);
+    }
+
+    /// Queues a one-shot pad audition trigger (`pad`: `0..12`, `velocity`: `1..=127`). Wait-free.
+    #[inline]
+    pub fn audition_drum_pad(&self, pad: usize, velocity: u8) {
+        self.drums.audition_pad(pad, velocity);
+    }
+
+    /// Reclaims retired drum handoff objects off the audio thread.
+    pub fn collect_drum_garbage(&self) {
+        self.drums.collect_garbage();
     }
 
     /// The active model, if any.
@@ -523,6 +589,7 @@ impl AidaEngine {
         self.gate.reset();
         self.delay.reset();
         self.reverb.reset();
+        self.drums.reset();
         self.tuner_consumer.discard_all();
         self.tuner_processor.reset();
         self.tuner_mute.reset(self.params.tuner.should_mute());
@@ -637,6 +704,9 @@ impl AidaEngine {
         if p.reverb != old.reverb {
             self.reverb.set_params(&p.reverb);
         }
+        if p.drums != old.drums {
+            self.drums.set_params(p.drums);
+        }
         if p.tuner != old.tuner {
             self.tuner_mute.set_muted(p.tuner.should_mute());
             if p.tuner.ref_a4 != old.tuner.ref_a4 {
@@ -675,7 +745,12 @@ impl AidaEngine {
     pub fn process(&mut self, buffer: &mut [f32], outputs: &EngineOutputs) {
         self.take_pending(outputs);
         let chunk = self.dry.len();
+        let mut prev_len = 0usize;
         for block in buffer.chunks_mut(chunk) {
+            if prev_len > 0 {
+                self.drums.advance_transport_samples(prev_len);
+            }
+            prev_len = block.len();
             self.process_block(block, outputs);
         }
     }
@@ -714,16 +789,25 @@ impl AidaEngine {
         let chunk = self.dry.len();
         let n_common = left.len().min(right.len());
 
+        let mut prev_len = 0usize;
         for (l_block, r_block) in left[..n_common]
             .chunks_mut(chunk)
             .zip(right[..n_common].chunks_mut(chunk))
         {
+            if prev_len > 0 {
+                self.drums.advance_transport_samples(prev_len);
+            }
+            prev_len = l_block.len();
             self.process_block_stereo(l_block, r_block, outputs);
         }
 
         // Preserve edge-length behavior if `left` is longer than `right`.
         if left.len() > n_common {
             for block in left[n_common..].chunks_mut(chunk) {
+                if prev_len > 0 {
+                    self.drums.advance_transport_samples(prev_len);
+                }
+                prev_len = block.len();
                 self.process_block(block, outputs);
             }
         }
@@ -893,6 +977,11 @@ impl AidaEngine {
             if !self.tuner_mute.is_unity_settled() {
                 self.tuner_mute.process_mono(out);
             }
+            // Parallel Drum Machine runs strictly post-bypass and post-tuner-mute.
+            self.drums.process_add_mono(out, outputs.drums());
+            for &s in out.iter() {
+                meter_out = meter_out.max(s.abs());
+            }
             outputs.gate().reset();
             outputs.set_delay_tail_level(0.0);
             outputs.set_reverb_tail_level(0.0);
@@ -954,6 +1043,9 @@ impl AidaEngine {
             self.tuner_mute.process_mono(out);
         }
 
+        // Parallel Drum Machine (strictly post-amp/cab/FX/Global-Bypass/TunerMuteRamp).
+        self.drums.process_add_mono(out, outputs.drums());
+
         for &s in out.iter() {
             meter_out = meter_out.max(s.abs());
         }
@@ -972,8 +1064,12 @@ impl AidaEngine {
             return;
         }
 
-        // Bit-exact v1.2.x bypass fast path when delay & reverb are idle and tuner mute is settled at 1.0.
-        if self.delay.is_idle() && self.reverb.is_idle() && self.tuner_mute.is_unity_settled() {
+        // Bit-exact v1.2.x bypass fast path when delay, reverb & drums are idle and tuner mute is settled at 1.0.
+        if self.delay.is_idle()
+            && self.reverb.is_idle()
+            && self.drums.is_idle()
+            && self.tuner_mute.is_unity_settled()
+        {
             self.process_block(left, outputs);
             right.copy_from_slice(left);
             return;
@@ -998,6 +1094,11 @@ impl AidaEngine {
             right.fill(0.0);
             if !self.tuner_mute.is_unity_settled() {
                 self.tuner_mute.process_stereo(left, right);
+            }
+            // Parallel Drum Machine runs strictly post-bypass and post-tuner-mute.
+            self.drums.process_add_stereo(left, right, outputs.drums());
+            for (&l, &r) in left.iter().zip(right.iter()) {
+                meter_out = meter_out.max(l.abs()).max(r.abs());
             }
             outputs.gate().reset();
             outputs.set_delay_tail_level(0.0);
@@ -1051,6 +1152,9 @@ impl AidaEngine {
         if !self.tuner_mute.is_unity_settled() {
             self.tuner_mute.process_stereo(left, right);
         }
+
+        // Parallel Stereo Drum Machine (strictly post-amp/cab/FX/Global-Bypass/TunerMuteRamp).
+        self.drums.process_add_stereo(left, right, outputs.drums());
 
         // Stereo peak output meter.
         for (&l, &r) in left.iter().zip(right.iter()) {
