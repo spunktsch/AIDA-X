@@ -29,6 +29,9 @@ void load_model(M& model, const nlohmann::json& model_json)
 {
     if constexpr (! is_wavenet_model_v<M>)
         model.parseJson(model_json, false);
+    // Pre-reserve CubicInterp delay lines up to 8x (e.g. 48 kHz model @ 96 kHz * 4x oversampling)
+    // off the audio thread so runtime sample-rate / oversampling switches perform zero allocations.
+    prepare_model_samplerate(model, 384000.0, 48000.0);
     prepare_model_samplerate(model, 48000.0, 48000.0);
     model.reset();
 }
