@@ -117,6 +117,8 @@ dependencies = [
  "png",
  "pollster",
  "rfd",
+ "serde",
+ "serde_json",
  "tempfile",
  "wayland-sys",
  "wgpu",

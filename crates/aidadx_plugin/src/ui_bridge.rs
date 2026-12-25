@@ -55,6 +55,10 @@ fn extended_descriptor(id: u32) -> Option<&'static ExtendedParamDescriptor> {
 /// top-bar file slots (`NeuralModel`, `CabinetIr`, `DrumMidi`, `DrumSample`, or `DrumKit`).
 pub type FileDialogTrigger<'a> = &'a mut dyn FnMut(FileSlotKind);
 
+/// Optional callback invoked when the user selects a recent folder as the new default folder
+/// in one of the top-bar file dropdowns.
+pub type DefaultFolderTrigger<'a> = &'a mut dyn FnMut(FileSlotKind, &str);
+
 /// Forwards `aidadx_ui` widget edit gestures (`begin_edit`, `set_parameter`, `end_edit`)
 /// directly to `nih-plug` host automation (`ParamSetter`) and dispatches `.json` / `.wav` /
 /// `.mid` / `.aidax-kit.json` file selection requests to [`FileLoader`] and [`PluginDrumBridge`].
@@ -65,6 +69,7 @@ pub struct NihPlugEditSink<'a, 'cx> {
     telemetry: Option<&'a PluginHostTelemetry>,
     drum_bridge: Option<&'a PluginDrumBridge>,
     on_open_dialog: Option<FileDialogTrigger<'a>>,
+    on_select_default_folder: Option<DefaultFolderTrigger<'a>>,
 }
 
 impl<'a, 'cx> NihPlugEditSink<'a, 'cx> {
@@ -81,6 +86,7 @@ impl<'a, 'cx> NihPlugEditSink<'a, 'cx> {
             telemetry: None,
             drum_bridge: None,
             on_open_dialog: None,
+            on_select_default_folder: None,
         }
     }
 
@@ -101,6 +107,12 @@ impl<'a, 'cx> NihPlugEditSink<'a, 'cx> {
     /// Attaches an optional host file-picker callback triggered by [`ParamEditSink::open_file_dialog`].
     pub fn with_file_dialog(mut self, callback: FileDialogTrigger<'a>) -> Self {
         self.on_open_dialog = Some(callback);
+        self
+    }
+
+    /// Attaches an optional callback triggered by [`ParamEditSink::select_default_folder`].
+    pub fn with_default_folder(mut self, callback: DefaultFolderTrigger<'a>) -> Self {
+        self.on_select_default_folder = Some(callback);
         self
     }
 
@@ -542,6 +554,12 @@ impl ParamEditSink for NihPlugEditSink<'_, '_> {
     fn open_file_dialog(&mut self, slot: FileSlotKind) {
         if let Some(cb) = self.on_open_dialog.as_mut() {
             cb(slot);
+        }
+    }
+
+    fn select_default_folder(&mut self, slot: FileSlotKind, dir: &str) {
+        if let Some(cb) = self.on_select_default_folder.as_mut() {
+            cb(slot, dir);
         }
     }
 

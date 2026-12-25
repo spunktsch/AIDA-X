@@ -1022,9 +1022,73 @@ impl<'a> AidaHeaderFileSlot<'a> {
             ui,
             popup_id,
             &sel_resp,
-            egui::PopupCloseBehavior::CloseOnClick,
+            egui::PopupCloseBehavior::CloseOnClickOutside,
             |menu_ui| {
-                menu_ui.set_min_width(select_rect.width());
+                menu_ui.set_min_width(select_rect.width().max(240.0));
+
+                let (recent_dirs, default_dir, expanded) = match kind {
+                    FileSlotKind::NeuralModel => (
+                        model.recent_model_dirs.as_slice(),
+                        model.default_model_dir.as_deref(),
+                        model.model_folders_expanded,
+                    ),
+                    FileSlotKind::CabinetIr => (
+                        model.recent_cabinet_dirs.as_slice(),
+                        model.default_cabinet_dir.as_deref(),
+                        model.cabinet_folders_expanded,
+                    ),
+                    _ => (&[][..], None, false),
+                };
+
+                if !recent_dirs.is_empty() {
+                    let arrow = if expanded { "▾" } else { "▸" };
+                    let header_lbl = format!("{arrow} RECENT FOLDERS ({})", recent_dirs.len());
+                    if menu_ui
+                        .selectable_label(
+                            expanded,
+                            egui::RichText::new(header_lbl)
+                                .font(font_ui(11.0))
+                                .color(ACID_LIME.to_color32()),
+                        )
+                        .clicked()
+                    {
+                        match kind {
+                            FileSlotKind::NeuralModel => {
+                                model.model_folders_expanded = !model.model_folders_expanded;
+                            }
+                            FileSlotKind::CabinetIr => {
+                                model.cabinet_folders_expanded = !model.cabinet_folders_expanded;
+                            }
+                            _ => {}
+                        }
+                    }
+
+                    if expanded {
+                        let dirs_owned: Vec<String> = recent_dirs.to_vec();
+                        let default_owned = default_dir.map(str::to_owned);
+                        for dir in dirs_owned {
+                            let is_default = default_owned.as_deref() == Some(dir.as_str());
+                            let folder_name = std::path::Path::new(&dir)
+                                .file_name()
+                                .and_then(|n| n.to_str())
+                                .filter(|s| !s.is_empty())
+                                .unwrap_or(&dir);
+                            let label = if is_default {
+                                format!("  ★ {folder_name}  [DEFAULT]")
+                            } else {
+                                format!("    {folder_name}")
+                            };
+                            let resp = menu_ui
+                                .selectable_label(is_default, label)
+                                .on_hover_text(format!("{dir}\nClick to set as default folder"));
+                            if resp.clicked() {
+                                sink.select_default_folder(kind, &dir);
+                            }
+                        }
+                    }
+                    menu_ui.separator();
+                }
+
                 let entries_len = match kind {
                     FileSlotKind::NeuralModel => model.models.len(),
                     FileSlotKind::CabinetIr => model.cabinets.len(),
@@ -1058,6 +1122,7 @@ impl<'a> AidaHeaderFileSlot<'a> {
                             }
                             _ => {}
                         }
+                        menu_ui.memory_mut(|m| m.close_popup());
                     }
                 }
             },

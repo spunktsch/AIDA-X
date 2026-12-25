@@ -72,12 +72,8 @@ pub fn is_matching_preset_file(path: &Path, slot: FileSlotKind) -> bool {
 }
 
 /// Builds the top-bar [`FilePresetEntry`] list starting with the bundled default at index `0`,
-/// followed by all sorted matching sibling files in `selected_file`'s parent directory, and
-/// returns `(entries, active_index)`.
-pub fn build_preset_entries_for_path(
-    selected_file: &Path,
-    slot: FileSlotKind,
-) -> (Vec<FilePresetEntry>, usize) {
+/// followed by all sorted matching files inside `dir`.
+pub fn build_preset_entries_for_dir(dir: &Path, slot: FileSlotKind) -> Vec<FilePresetEntry> {
     let default_name = match slot {
         FileSlotKind::NeuralModel => DEFAULT_MODEL_DISPLAY_NAME,
         FileSlotKind::CabinetIr => DEFAULT_CABINET_DISPLAY_NAME,
@@ -90,22 +86,17 @@ pub fn build_preset_entries_for_path(
         state_value: STATE_DEFAULT_FILE.to_owned(),
     }];
 
-    let canonical_target =
-        fs::canonicalize(selected_file).unwrap_or_else(|_| selected_file.to_path_buf());
-
-    let mut siblings: Vec<PathBuf> = Vec::new();
-    if let Some(parent) = selected_file.parent() {
-        if let Ok(read_dir) = fs::read_dir(parent) {
-            for entry in read_dir.flatten() {
-                let p = entry.path();
-                if p.is_file() && is_matching_preset_file(&p, slot) {
-                    siblings.push(p);
-                }
+    let mut files: Vec<PathBuf> = Vec::new();
+    if let Ok(read_dir) = fs::read_dir(dir) {
+        for entry in read_dir.flatten() {
+            let p = entry.path();
+            if p.is_file() && is_matching_preset_file(&p, slot) {
+                files.push(p);
             }
         }
     }
 
-    siblings.sort_by(|a, b| {
+    files.sort_by(|a, b| {
         let a_key = a
             .file_name()
             .and_then(|s| s.to_str())
@@ -119,40 +110,63 @@ pub fn build_preset_entries_for_path(
         a_key.cmp(&b_key)
     });
 
-    let mut selected_idx = 0usize;
-    let mut found_selected = false;
-
-    for path in siblings {
-        let canon = fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
+    for path in files {
         let display = path
             .file_name()
             .and_then(|n| n.to_str())
             .unwrap_or("custom")
             .to_owned();
         let state_val = path.to_string_lossy().into_owned();
-        let idx = entries.len();
         entries.push(FilePresetEntry {
             display_name: display,
             state_value: state_val,
         });
+    }
+
+    entries
+}
+
+/// Builds the top-bar [`FilePresetEntry`] list starting with the bundled default at index `0`,
+/// followed by all sorted matching sibling files in `selected_file`'s parent directory, and
+/// returns `(entries, active_index)`.
+pub fn build_preset_entries_for_path(
+    selected_file: &Path,
+    slot: FileSlotKind,
+) -> (Vec<FilePresetEntry>, usize) {
+    let mut entries = match selected_file.parent() {
+        Some(parent) => build_preset_entries_for_dir(parent, slot),
+        None => build_preset_entries_for_dir(Path::new(""), slot),
+    };
+
+    let canonical_target =
+        fs::canonicalize(selected_file).unwrap_or_else(|_| selected_file.to_path_buf());
+
+    let mut selected_idx = None;
+    for (idx, entry) in entries.iter().enumerate().skip(1) {
+        let p = Path::new(&entry.state_value);
+        let canon = fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
         if canon == canonical_target {
-            selected_idx = idx;
-            found_selected = true;
+            selected_idx = Some(idx);
+            break;
         }
     }
 
-    if !found_selected {
-        let display = selected_file
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("custom")
-            .to_owned();
-        selected_idx = entries.len();
-        entries.push(FilePresetEntry {
-            display_name: display,
-            state_value: selected_file.to_string_lossy().into_owned(),
-        });
-    }
+    let selected_idx = match selected_idx {
+        Some(idx) => idx,
+        None => {
+            let display = selected_file
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("custom")
+                .to_owned();
+            let idx = entries.len();
+            entries.push(FilePresetEntry {
+                display_name: display,
+                state_value: selected_file.to_string_lossy().into_owned(),
+            });
+            idx
+        }
+    };
 
     (entries, selected_idx)
 }
