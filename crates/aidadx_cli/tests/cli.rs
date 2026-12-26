@@ -418,3 +418,142 @@ fn validate_info_and_benchmark_support_wavenet_and_stacked_rnn_with_metadata() {
         "malformed WaveNet with wrong weight count must fail validation"
     );
 }
+
+#[test]
+fn m3_cli_capture_check_and_train_submit_watch_validate_end_to_end() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::thread;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let wav_path = tmp.path().join("target.wav");
+    {
+        let sr = 48_000u32;
+        let spec = hound::WavSpec {
+            channels: 1,
+            sample_rate: sr,
+            bits_per_sample: 32,
+            sample_format: hound::SampleFormat::Float,
+        };
+        let mut w = hound::WavWriter::create(&wav_path, spec).unwrap();
+        for i in 0..(sr * 2) {
+            let mut s = 0.2 * (2.0 * std::f32::consts::PI * 220.0 * (i as f32) / (sr as f32)).sin();
+            if i == sr / 4 {
+                s = 0.85;
+            }
+            w.write_sample(s).unwrap();
+        }
+        w.finalize().unwrap();
+    }
+
+    // 1. `capture-check --json` succeeds on valid WAV.
+    let cc = cli_bin()
+        .args([
+            "capture-check",
+            "--target",
+            wav_path.to_str().unwrap(),
+            "--input-preset",
+            "aidax",
+            "--min-seconds",
+            "1.0",
+            "--json",
+        ])
+        .output()
+        .expect("run capture-check");
+    assert!(cc.status.success(), "capture-check failed: {:?}", cc);
+    let cc_json: Value = serde_json::from_slice(&cc.stdout).expect("valid capture-check json");
+    assert_eq!(cc_json["target"]["sample_rate"], 48_000);
+    assert_eq!(cc_json["target"]["blip_preview"]["detected"], true);
+
+    // 2. `train submit --watch --out --validate` against local RunPod mock serving a real valid LSTM model.
+    let valid_model: Value =
+        serde_json::from_str(&aidadx_core::pipeline::test_models::lstm_json(1, 12, 7)).unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = thread::spawn(move || {
+        for step in 0..2 {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut buf = [0u8; 8192];
+            let _ = stream.read(&mut buf);
+            let body = if step == 0 {
+                serde_json::json!({"id": "cli-mock-1", "status": "IN_QUEUE"}).to_string()
+            } else {
+                serde_json::json!({
+                    "id": "cli-mock-1",
+                    "status": "COMPLETED",
+                    "output": {
+                        "status": "completed",
+                        "job_id": "cli-mock-1",
+                        "size_bytes": 1024,
+                        "uploaded": false,
+                        "metrics_uploaded": false,
+                        "metrics": {"esr": 0.005, "snr_db": 23.0},
+                        "timings_sec": {"train": 10.0},
+                        "model_aidax": valid_model
+                    }
+                })
+                .to_string()
+            };
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            stream.write_all(resp.as_bytes()).unwrap();
+        }
+    });
+
+    let out_model = tmp.path().join("trained.aidax");
+    let reg_file = tmp.path().join("jobs.json");
+    let submit = cli_bin()
+        .env("RUNPOD_API_KEY", "rp_test_cli_key")
+        .env("AIDAX_JOBS_REGISTRY", &reg_file)
+        .args([
+            "train",
+            "submit",
+            "--backend",
+            "runpod",
+            "--endpoint-id",
+            "ep-cli",
+            "--base-url",
+            &format!("http://{addr}"),
+            "--preset",
+            "snapshot_lstm12_2",
+            "--input-preset",
+            "aidax",
+            "--target",
+            "https://storage.example.com/target.wav",
+            "--name",
+            "CLI Test Amp",
+            "--watch",
+            "--poll-ms",
+            "50",
+            "--out",
+            out_model.to_str().unwrap(),
+            "--validate",
+            "--json",
+        ])
+        .output()
+        .expect("run train submit");
+    server.join().unwrap();
+    assert!(
+        submit.status.success(),
+        "train submit failed: stderr={}",
+        String::from_utf8_lossy(&submit.stderr)
+    );
+    assert!(out_model.is_file());
+    let submit_json: Value = serde_json::from_slice(&submit.stdout).expect("valid submit json");
+    assert_eq!(submit_json["info"]["architecture"], "LSTM_12_1");
+
+    // 3. `train list --json` persists the completed job without leaking RUNPOD_API_KEY.
+    let list = cli_bin()
+        .env("AIDAX_JOBS_REGISTRY", &reg_file)
+        .args(["train", "list", "--json"])
+        .output()
+        .expect("run train list");
+    assert!(list.status.success());
+    let list_str = String::from_utf8_lossy(&list.stdout);
+    assert!(list_str.contains("cli-mock-1"));
+    assert!(!list_str.contains("rp_test_cli_key"));
+}
+
