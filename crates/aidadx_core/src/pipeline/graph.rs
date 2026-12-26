@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use crate::convolver::TwoStageConvolver;
-use crate::model::DynamicModel;
+use crate::model::{ActiveModelMetadata, DynamicModel};
 
 use super::engine::{AidaEngine, BypassMode, FrequencySmoothing};
 use super::loader::{FileLoader, FileSource, LogFn};
@@ -140,6 +140,7 @@ impl AudioGraphBuilder {
         let outputs = Arc::new(EngineOutputs::default());
 
         let has_preloaded_model = self.model.is_some();
+        let preloaded_model_metadata = self.model.as_ref().map(DynamicModel::active_metadata);
         if let Some(mut model) = self.model {
             let _ = model.prewarm(self.params.param1, self.params.param2);
             engine.model_slot().publish(Box::new(model));
@@ -161,6 +162,7 @@ impl AudioGraphBuilder {
                 self.logger,
                 has_preloaded_model,
                 initial_cab_rate,
+                preloaded_model_metadata.clone(),
             );
 
             let model_req = if let Some(src) = self.model_source {
@@ -194,6 +196,7 @@ impl AudioGraphBuilder {
             engine,
             outputs,
             loader,
+            preloaded_model_metadata,
         }
     }
 }
@@ -210,12 +213,21 @@ pub struct AudioGraph {
     engine: AidaEngine,
     outputs: Arc<EngineOutputs>,
     loader: Option<FileLoader>,
+    preloaded_model_metadata: Option<ActiveModelMetadata>,
 }
 
 impl AudioGraph {
     /// Starts configuring a new [`AudioGraph`].
     pub fn builder() -> AudioGraphBuilder {
         AudioGraphBuilder::new()
+    }
+
+    /// Off-RT snapshot of the active neural model's metadata, sample rate, and calibration.
+    pub fn active_model_metadata(&self) -> Option<ActiveModelMetadata> {
+        self.loader
+            .as_ref()
+            .and_then(FileLoader::active_model_metadata)
+            .or_else(|| self.preloaded_model_metadata.clone())
     }
 
     /// Processes a mono audio buffer in place. Real-time safe (zero allocations/frees).

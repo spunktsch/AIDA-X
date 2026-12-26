@@ -125,6 +125,7 @@ fn run(cli: Cli) -> Result<(), CliError> {
                 println!("Layer type:    {}", info.layer_type);
                 println!("Input size:    {}", info.input_size);
                 println!("Hidden size:   {}", info.hidden_size);
+                println!("Sample rate:   {:.0} Hz", info.sample_rate);
                 println!("In skip:       {}", info.in_skip);
                 println!(
                     "Input gain:    {:+.2} dB ({:.4}x)",
@@ -139,6 +140,27 @@ fn run(cli: Cli) -> Result<(), CliError> {
                 }
                 if let Some(out_dbu) = info.output_level_dbu {
                     println!("Out level dBu: {:+.2} dBu", out_dbu);
+                }
+                if let Some(name) = &info.metadata.name {
+                    println!("Name:          {name}");
+                }
+                if let Some(author) = &info.metadata.author {
+                    println!("Author:        {author}");
+                }
+                if let Some(gear) = &info.metadata.gear_make {
+                    println!("Gear:          {gear}");
+                }
+                if let Some(license) = &info.metadata.license {
+                    println!("License:       {license}");
+                }
+                if let Some(esr) = info.metadata.esr {
+                    println!("ESR:           {esr:.6}");
+                }
+                if let Some(snr_db) = info.metadata.snr_db {
+                    println!("SNR:           {snr_db:.2} dB");
+                }
+                if !info.metadata.param_names.is_empty() {
+                    println!("Params:        {}", info.metadata.param_names.join(", "));
                 }
                 println!("Total weights: {}", info.total_weights);
                 println!("Layers:");

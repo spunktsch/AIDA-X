@@ -34,7 +34,7 @@ use crate::handoff::Handoff;
 use crate::ir::{
     blend_irs, load_ir_bytes, load_ir_file, resample, IrData, IrMicType, SpatialIrGrid,
 };
-use crate::model::DynamicModel;
+use crate::model::{ActiveModelMetadata, DynamicModel};
 
 use super::engine::{CabinetSlot, ModelSlot};
 use super::outputs::EngineOutputs;
@@ -196,6 +196,10 @@ struct Shared {
     spatial_atomic: AtomicSpatialCoords,
     /// Off-RT mailbox carrying initial coordinates computed when a spatial IR grid loads.
     pending_initial_coords: Mutex<Option<SpatialIrParams>>,
+    /// Off-RT snapshot of the active neural model's metadata, sample rate, and calibration.
+    active_model_metadata: Mutex<Option<ActiveModelMetadata>>,
+    /// Monotonic counter bumped (Release) whenever `active_model_metadata` updates.
+    model_metadata_generation: AtomicU64,
 }
 
 impl Shared {
@@ -239,6 +243,14 @@ impl Shared {
             *e = None;
         }
     }
+
+    fn set_active_model_metadata(&self, meta: ActiveModelMetadata) {
+        if let Ok(mut slot) = self.active_model_metadata.lock() {
+            *slot = Some(meta);
+        }
+        self.model_metadata_generation
+            .fetch_add(1, Ordering::Release);
+    }
 }
 
 /// Handle to the background loading thread (runs synchronously on `wasm32`).
@@ -265,7 +277,7 @@ impl FileLoader {
         cabinet_slot: Arc<CabinetSlot>,
         logger: Option<LogFn>,
     ) -> Self {
-        Self::spawn_with_initial_state(model_slot, cabinet_slot, None, logger, false, None)
+        Self::spawn_with_initial_state(model_slot, cabinet_slot, None, logger, false, None, None)
     }
 
     /// Starts the loader thread with an attached [`EngineOutputs`] handle (so Spatial IR
@@ -283,6 +295,7 @@ impl FileLoader {
             logger,
             false,
             None,
+            None,
         )
     }
 
@@ -295,6 +308,7 @@ impl FileLoader {
         logger: Option<LogFn>,
         model_loaded: bool,
         cabinet_loaded_rate: Option<f64>,
+        initial_model_metadata: Option<ActiveModelMetadata>,
     ) -> Self {
         #[cfg(not(target_arch = "wasm32"))]
         let (tx, rx) = mpsc::channel();
@@ -302,9 +316,12 @@ impl FileLoader {
             .filter(|sr| sr.is_finite() && *sr > 0.0)
             .unwrap_or(0.0)
             .to_bits();
+        let initial_meta_gen = u64::from(initial_model_metadata.is_some());
         let shared = Arc::new(Shared {
             sample_rate: AtomicU64::new(initial_sr_bits),
             logger,
+            active_model_metadata: Mutex::new(initial_model_metadata),
+            model_metadata_generation: AtomicU64::new(initial_meta_gen),
             ..Shared::default()
         });
         let worker = Worker {
@@ -463,6 +480,27 @@ impl FileLoader {
     /// The most recent load error, if any (for an editor to display).
     pub fn last_error(&self) -> Option<String> {
         self.shared.last_error.lock().ok().and_then(|e| e.clone())
+    }
+
+    /// Monotonic counter bumped (`Ordering::Release`) each time a new neural model succeeds
+    /// and updates [`Self::active_model_metadata`]. UI threads can poll this lock-free before
+    /// cloning the metadata snapshot.
+    #[inline]
+    pub fn model_metadata_generation(&self) -> u64 {
+        self.shared
+            .model_metadata_generation
+            .load(Ordering::Acquire)
+    }
+
+    /// Off-RT snapshot of the currently active neural model's identity, calibration, sample
+    /// rate, and [`crate::model::ModelMetadata`]. Updated exclusively on the background
+    /// loader thread; never touched by the real-time audio thread.
+    pub fn active_model_metadata(&self) -> Option<ActiveModelMetadata> {
+        self.shared
+            .active_model_metadata
+            .lock()
+            .ok()
+            .and_then(|m| m.clone())
     }
 
     /// The most recent neural model load error, cleared when a requested model load succeeds.
@@ -950,6 +988,8 @@ impl Worker {
                 if clear_error_on_ok {
                     self.shared.clear_model_error();
                 }
+                let active_meta = model.active_metadata();
+                self.shared.set_active_model_metadata(active_meta);
                 publish(&self.model_slot, model);
                 self.model_requested = Some(source.clone());
                 self.model_loaded = true;
@@ -1708,5 +1748,97 @@ mod tests {
         assert_eq!(outputs.ir_mic2_type(), IrMicType::None);
         assert_eq!(outputs.ir1_axes(), 0);
         assert_eq!(outputs.ir2_axes(), 0);
+    }
+
+    #[test]
+    fn active_model_metadata_propagates_off_rt_and_survives_failed_load() {
+        use crate::model::WaveNetTopology;
+        use crate::pipeline::graph::AudioGraph;
+        use crate::pipeline::test_models::wavenet_json;
+
+        let (_engine, _out, loader) = setup();
+        assert_eq!(loader.model_metadata_generation(), 0);
+        assert!(loader.active_model_metadata().is_none());
+
+        // 1. Default bundled model publishes its metadata off-RT.
+        loader.request_model(FileSource::Default, 0.0, 0.0, true);
+        assert!(loader.wait_idle(WAIT));
+        assert_eq!(loader.model_metadata_generation(), 1);
+        let default_meta = loader
+            .active_model_metadata()
+            .expect("default model metadata must be populated");
+        assert_eq!(
+            default_meta.metadata.gear_make.as_deref(),
+            Some("Egnater Tweaker 40")
+        );
+        assert_eq!(default_meta.sample_rate, 48_000.0);
+
+        // 2. WaveNet .aidax model with custom param_names + dBu calibration bumps generation.
+        #[cfg(feature = "rtneural")]
+        {
+            let dir = tempfile::tempdir().unwrap();
+            let wn_path = dir.path().join("meta_wn.aidax");
+            let raw = wavenet_json(
+                WaveNetTopology::A2Nano,
+                3,
+                19,
+                Some(serde_json::json!({
+                    "samplerate": 44100,
+                    "metadata": {
+                        "name": "Dual Knob WaveNet",
+                        "author": "AIDA Lab",
+                        "gear_make": "Soldano SLO",
+                        "license": "CC BY-NC 4.0",
+                        "esr": 0.006,
+                        "snr_db": 22.2,
+                        "input_level_dbu": 15.0,
+                        "output_level_dbu": 9.0,
+                        "param_names": ["Drive", "Presence"]
+                    }
+                })),
+            );
+            std::fs::write(&wn_path, raw).unwrap();
+
+            loader.request_model(FileSource::Path(wn_path), 0.5, 0.5, true);
+            assert!(loader.wait_idle(WAIT));
+            assert_eq!(loader.model_metadata_generation(), 2);
+            let wn_meta = loader.active_model_metadata().unwrap();
+            assert_eq!(wn_meta.architecture, "WaveNet_A2Nano_3");
+            assert_eq!(wn_meta.input_size, 3);
+            assert_eq!(wn_meta.sample_rate, 44_100.0);
+            assert_eq!(wn_meta.input_level_dbu, Some(15.0));
+            assert_eq!(wn_meta.output_level_dbu, Some(9.0));
+            assert_eq!(wn_meta.metadata.gear_make.as_deref(), Some("Soldano SLO"));
+            assert_eq!(
+                wn_meta.metadata.param_names,
+                vec!["Drive".to_owned(), "Presence".to_owned()]
+            );
+
+            // 3. Failed later load MUST preserve active model metadata and generation.
+            loader.request_model(missing(), 0.0, 0.0, true);
+            assert!(loader.wait_idle(WAIT));
+            assert!(loader.last_model_error().is_some());
+            assert_eq!(loader.model_metadata_generation(), 2);
+            assert_eq!(loader.active_model_metadata(), Some(wn_meta.clone()));
+
+            // 4. AudioGraph with preloaded model (no background loader) also exposes active_model_metadata.
+            let preloaded = DynamicModel::from_json(
+                std::str::from_utf8(DEFAULT_MODEL_JSON).unwrap(),
+            )
+            .unwrap();
+            let graph = AudioGraph::builder()
+                .sample_rate(48_000.0)
+                .max_block_size(128)
+                .model(preloaded)
+                .background_loader(false)
+                .build();
+            let graph_meta = graph
+                .active_model_metadata()
+                .expect("preloaded AudioGraph must expose active_model_metadata");
+            assert_eq!(
+                graph_meta.metadata.gear_make.as_deref(),
+                Some("Egnater Tweaker 40")
+            );
+        }
     }
 }
