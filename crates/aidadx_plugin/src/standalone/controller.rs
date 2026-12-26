@@ -9,7 +9,7 @@ use std::sync::Arc;
 use aidadx_core::pipeline::drums::{DrumRuntimeConfig, StepPattern};
 use aidadx_core::pipeline::{
     AudioGraph, EngineOutputs, FileLoader, FileSource, ParameterIndex, TransportContext,
-    STATE_DEFAULT_FILE,
+    IR1_DIST_ID, IR_BLEND_ID, SPATIAL_IR_INPUT_PARAMETERS, STATE_DEFAULT_FILE,
 };
 use aidadx_ui::model::{
     DrumStatusSeverity, FileSlotKind, MicrophonePermissionState, NoopEditSink, ParamEditSink,
@@ -161,9 +161,10 @@ impl StandaloneController {
                 eprintln!("AIDA-X loader error: {msg}");
             }
         });
-        let loader = FileLoader::spawn_with_logger(
+        let loader = FileLoader::spawn_with_outputs(
             graph.engine().model_slot(),
             graph.engine().cabinet_slot(),
+            Arc::clone(&outputs),
             Some(logger),
         );
         loader.request_model(
@@ -327,6 +328,17 @@ impl StandaloneController {
         self.ui_model.cpu_load_norm = cpu.clamp(0.0, 1.0);
         self.ui_model.delay_host_tempo_active = false;
         self.ui_model.delay_effective_bpm = self.param_bridge.internal_bpm();
+        if let Some(init) = self.loader.take_initial_spatial_coords() {
+            self.ui_model.params.spatial = init;
+            for desc in &SPATIAL_IR_INPUT_PARAMETERS {
+                if let Some(val) = init.get(desc.id) {
+                    self.param_bridge.store_extended_parameter(desc.id, val);
+                    if let Some(graph) = self.offline_graph.as_mut() {
+                        let _ = graph.set_extended_parameter(desc.id, val);
+                    }
+                }
+            }
+        }
         let live_perm = self.permission_backend.query();
         let prev_perm = self.last_mic_permission;
         self.last_mic_permission = live_perm;
@@ -417,6 +429,11 @@ impl StandaloneController {
         self.drum_bridge.collect_garbage();
         self.ui_model.model_error = self.loader.last_model_error();
         self.ui_model.cabinet_error = self.loader.last_cabinet_error();
+        let loader_ref = &self.loader;
+        self.ui_model
+            .sync_model_metadata(loader_ref.model_metadata_generation(), || {
+                loader_ref.active_model_metadata()
+            });
     }
 
     /// Returns a reference to the shared [`EngineOutputs`] (`ModelInputSize`, `MeterIn`, `MeterOut`).
@@ -1170,6 +1187,10 @@ impl ParamEditSink for StandaloneSinkBorrow<'_> {
         if let Some(graph) = self.offline_graph.as_mut() {
             let _ = graph.set_extended_parameter(id, plain_value);
         }
+        if (IR1_DIST_ID..=IR_BLEND_ID).contains(&id) {
+            self.loader
+                .update_spatial_coords(self.param_bridge.spatial_params());
+        }
     }
 
     fn end_extended_edit(&mut self, _id: u32) {
@@ -1249,6 +1270,10 @@ impl ParamEditSink for StandaloneSinkBorrow<'_> {
     fn refresh_audio_devices(&mut self) {
         self.pending_actions
             .push(DeferredStandaloneAction::RefreshDevices);
+    }
+
+    fn capture_load_trained_model(&mut self, path: &str) {
+        self.select_model(path);
     }
 
     fn load_drum_midi(&mut self, path: &str) {

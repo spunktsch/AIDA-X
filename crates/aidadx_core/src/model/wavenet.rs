@@ -11,7 +11,13 @@
 
 use serde_json::Value;
 
-use crate::model::types::{db_to_coef, LayerType, ModelConfig, ModelError, ModelResult};
+use crate::model::parser::{
+    parse_gain_db, parse_in_skip, parse_level_dbu, parse_model_metadata, parse_sample_rate,
+};
+use crate::model::types::{
+    db_to_coef, LayerType, ModelArch, ModelConfig, ModelError, ModelMetadata, ModelResult,
+    STANDARD_REF_DBU,
+};
 
 /// Legacy warm-up duration (in silence samples) for recurrent models without a stored
 /// initial state or with conditioning inputs (`input_size > 1`).
@@ -81,6 +87,304 @@ impl WaveNetTopology {
     pub const fn warmup_samples(self) -> usize {
         self.receptive_field()
     }
+
+    /// Maps `(topology, input_size ∈ 1..=3)` to its canonical [`ModelArch`] variant.
+    pub const fn to_model_arch(self, input_size: usize) -> Option<ModelArch> {
+        match (self, input_size) {
+            (WaveNetTopology::A1, 1) => Some(ModelArch::WaveNetA1_1),
+            (WaveNetTopology::A1, 2) => Some(ModelArch::WaveNetA1_2),
+            (WaveNetTopology::A1, 3) => Some(ModelArch::WaveNetA1_3),
+            (WaveNetTopology::A2, 1) => Some(ModelArch::WaveNetA2_1),
+            (WaveNetTopology::A2, 2) => Some(ModelArch::WaveNetA2_2),
+            (WaveNetTopology::A2, 3) => Some(ModelArch::WaveNetA2_3),
+            (WaveNetTopology::A2Nano, 1) => Some(ModelArch::WaveNetA2Nano_1),
+            (WaveNetTopology::A2Nano, 2) => Some(ModelArch::WaveNetA2Nano_2),
+            (WaveNetTopology::A2Nano, 3) => Some(ModelArch::WaveNetA2Nano_3),
+            _ => None,
+        }
+    }
+}
+
+/// Per-layer-array flat weight count matching RTNeural `WaveNetLayerArrayT::get_num_weights()`.
+pub fn wavenet_layer_array_weight_count(
+    in_size: usize,
+    condition_size: usize,
+    channels: usize,
+    head_size: usize,
+    kernels: &[usize],
+    head_kernel_size: usize,
+    has_head_bias: bool,
+) -> usize {
+    let rechannel = channels * in_size;
+    let layers: usize = kernels
+        .iter()
+        .map(|&k| {
+            channels * channels * k
+                + channels
+                + channels * condition_size
+                + channels * channels
+                + channels
+        })
+        .sum();
+    let head = head_size * channels * head_kernel_size + if has_head_bias { head_size } else { 0 };
+    rechannel + layers + head
+}
+
+/// Exact flat `weights` array length expected by RTNeural `WaveNetModelT::get_num_weights()`
+/// (all layer arrays plus the trailing `head_scale` scalar).
+pub fn wavenet_expected_weight_count(topology: WaveNetTopology, input_size: usize) -> usize {
+    match topology {
+        WaveNetTopology::A1 => {
+            wavenet_layer_array_weight_count(
+                input_size,
+                input_size,
+                16,
+                8,
+                &WAVENET_A1_KERNELS,
+                1,
+                false,
+            ) + wavenet_layer_array_weight_count(
+                16,
+                input_size,
+                8,
+                1,
+                &WAVENET_A1_KERNELS,
+                1,
+                true,
+            ) + 1
+        }
+        WaveNetTopology::A2 => {
+            wavenet_layer_array_weight_count(
+                input_size,
+                input_size,
+                8,
+                1,
+                &WAVENET_A2_KERNELS,
+                16,
+                true,
+            ) + 1
+        }
+        WaveNetTopology::A2Nano => {
+            wavenet_layer_array_weight_count(
+                input_size,
+                input_size,
+                3,
+                1,
+                &WAVENET_A2_KERNELS,
+                16,
+                true,
+            ) + 1
+        }
+    }
+}
+
+/// Summary of a single validated WaveNet layer array.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WaveNetLayerArrayInfo {
+    pub channels: usize,
+    pub head_size: usize,
+    pub activation: String,
+    pub weight_count: usize,
+}
+
+/// Validated WaveNet model summary matching RTNeural's `loadWaveNetModel()` checks.
+#[derive(Debug, Clone, PartialEq)]
+pub struct WaveNetInfo {
+    pub arch: ModelArch,
+    pub topology: WaveNetTopology,
+    pub input_size: usize,
+    pub in_skip: i64,
+    pub in_gain: f32,
+    pub out_gain: f32,
+    pub input_level_dbu: Option<f32>,
+    pub output_level_dbu: Option<f32>,
+    pub sample_rate: f64,
+    pub metadata: ModelMetadata,
+    pub total_weights: usize,
+    pub layer_arrays: Vec<WaveNetLayerArrayInfo>,
+}
+
+impl WaveNetInfo {
+    /// Input gain in dB including `input_level_dbu` compensation vs [`STANDARD_REF_DBU`].
+    pub fn effective_in_gain_db(&self) -> f32 {
+        match self.input_level_dbu {
+            Some(dbu) => self.in_gain + (STANDARD_REF_DBU - dbu),
+            None => self.in_gain,
+        }
+    }
+
+    /// Output gain in dB including `output_level_dbu` compensation vs [`STANDARD_REF_DBU`].
+    pub fn effective_out_gain_db(&self) -> f32 {
+        match self.output_level_dbu {
+            Some(dbu) => self.out_gain + (dbu - STANDARD_REF_DBU),
+            None => self.out_gain,
+        }
+    }
+}
+
+/// Strictly validates a WaveNet JSON document against every check enforced by RTNeural's
+/// `RTNeural::json_parser::loadWaveNetModel()` (topology, `condition_size`, `head_dilation`,
+/// `head_bias`, `activation`, `activation_alpha`, exact finite `weights` length, and `in_skip`).
+pub fn validate_wavenet(root: &Value) -> ModelResult<WaveNetInfo> {
+    let (topology, input_size) = detect_wavenet_topology(root)?;
+    let arch = topology.to_model_arch(input_size).ok_or_else(|| {
+        ModelError::Unsupported(format!("unsupported WaveNet input_size {input_size}"))
+    })?;
+    let in_skip = parse_in_skip(root)?;
+
+    let layers = root
+        .get("layers")
+        .and_then(Value::as_array)
+        .ok_or_else(|| ModelError::Parse("missing WaveNet `layers` array".into()))?;
+
+    let mut layer_arrays = Vec::with_capacity(layers.len());
+    for (idx, layer_json) in layers.iter().enumerate() {
+        let (expected_in, channels, head_size, kernels, head_kernel, expected_head_bias, default_act) =
+            match (topology, idx) {
+                (WaveNetTopology::A1, 0) => {
+                    (input_size, 16, 8, &WAVENET_A1_KERNELS[..], 1, false, "tanh")
+                }
+                (WaveNetTopology::A1, 1) => {
+                    (16, 8, 1, &WAVENET_A1_KERNELS[..], 1, true, "tanh")
+                }
+                (WaveNetTopology::A2, 0) => (
+                    input_size,
+                    8,
+                    1,
+                    &WAVENET_A2_KERNELS[..],
+                    16,
+                    true,
+                    "leaky_relu",
+                ),
+                (WaveNetTopology::A2Nano, 0) => (
+                    input_size,
+                    3,
+                    1,
+                    &WAVENET_A2_KERNELS[..],
+                    16,
+                    true,
+                    "leaky_relu",
+                ),
+                _ => {
+                    return Err(ModelError::Unsupported(format!(
+                        "unexpected WaveNet layer array index {idx}"
+                    )));
+                }
+            };
+
+        if let Some(cond) = layer_json.get("condition_size") {
+            if cond.as_u64() != Some(input_size as u64) {
+                return Err(ModelError::Unsupported(format!(
+                    "WaveNet layer array {idx}: condition_size must be {input_size}"
+                )));
+            }
+        }
+
+        if let Some(hd) = layer_json.get("head_dilation") {
+            if hd.as_u64() != Some(1) {
+                return Err(ModelError::Unsupported(format!(
+                    "WaveNet layer array {idx}: head_dilation must be 1"
+                )));
+            }
+        }
+
+        // RTNeural defaults omitted `head_bias` to `false` and requires exact match with
+        // `LayerArrayType::n_has_head_bias` (true on A1[1], A2[0], A2Nano[0]).
+        let head_bias = match layer_json.get("head_bias") {
+            Some(v) => v.as_bool().ok_or_else(|| {
+                ModelError::Parse(format!(
+                    "WaveNet layer array {idx}: `head_bias` must be a boolean"
+                ))
+            })?,
+            None => false,
+        };
+        if head_bias != expected_head_bias {
+            return Err(ModelError::Unsupported(format!(
+                "WaveNet layer array {idx}: expected head_bias = {expected_head_bias}"
+            )));
+        }
+
+        let activation = match layer_json.get("activation") {
+            Some(v) => {
+                let s = v.as_str().ok_or_else(|| {
+                    ModelError::Parse(format!(
+                        "WaveNet layer array {idx}: `activation` must be a string"
+                    ))
+                })?;
+                let ok = match topology {
+                    WaveNetTopology::A1 => s == "tanh",
+                    WaveNetTopology::A2 | WaveNetTopology::A2Nano => {
+                        s == "leaky_relu" || s == "prelu"
+                    }
+                };
+                if !ok {
+                    return Err(ModelError::Unsupported(format!(
+                        "WaveNet layer array {idx}: unsupported activation `{s}` for {}",
+                        topology.name()
+                    )));
+                }
+                s.to_owned()
+            }
+            None => default_act.to_owned(),
+        };
+
+        if let Some(alpha) = layer_json.get("activation_alpha") {
+            if !alpha.as_f64().is_some_and(f64::is_finite) {
+                return Err(ModelError::Parse(format!(
+                    "WaveNet layer array {idx}: `activation_alpha` must be a finite number"
+                )));
+            }
+        }
+
+        let weight_count = wavenet_layer_array_weight_count(
+            expected_in,
+            input_size,
+            channels,
+            head_size,
+            kernels,
+            head_kernel,
+            expected_head_bias,
+        );
+        layer_arrays.push(WaveNetLayerArrayInfo {
+            channels,
+            head_size,
+            activation,
+            weight_count,
+        });
+    }
+
+    let weights = root
+        .get("weights")
+        .and_then(Value::as_array)
+        .ok_or_else(|| ModelError::Parse("missing WaveNet `weights` array".into()))?;
+    let expected_weights = wavenet_expected_weight_count(topology, input_size);
+    if weights.len() != expected_weights {
+        return Err(ModelError::Parse(format!(
+            "WaveNet weight count mismatch for {}: got {}, expected {expected_weights}",
+            arch.arch_name(),
+            weights.len()
+        )));
+    }
+    if !weights.iter().all(|w| w.as_f64().is_some_and(f64::is_finite)) {
+        return Err(ModelError::Parse(
+            "WaveNet `weights` must contain only finite numbers".into(),
+        ));
+    }
+
+    Ok(WaveNetInfo {
+        arch,
+        topology,
+        input_size,
+        in_skip,
+        in_gain: parse_gain_db(root, "in_gain"),
+        out_gain: parse_gain_db(root, "out_gain"),
+        input_level_dbu: parse_level_dbu(root, "input_level_dbu"),
+        output_level_dbu: parse_level_dbu(root, "output_level_dbu"),
+        sample_rate: parse_sample_rate(root),
+        metadata: parse_model_metadata(root),
+        total_weights: expected_weights,
+        layer_arrays,
+    })
 }
 
 /// Returns `true` when the parsed JSON declares `"architecture": "wavenet"`.
@@ -294,6 +598,10 @@ pub struct WaveNetModel {
     pub input_skip: bool,
     pub input_gain: f32,
     pub output_gain: f32,
+    pub input_level_dbu: Option<f32>,
+    pub output_level_dbu: Option<f32>,
+    pub sample_rate: f64,
+    pub metadata: ModelMetadata,
     pub receptive_field: usize,
     /// Per-layer dilated convolutions (flat across all arrays for cache locality & zero alloc).
     layers: Vec<DilatedConv1d>,
@@ -319,21 +627,15 @@ impl WaveNetModel {
 
     pub fn from_value(root: &Value) -> ModelResult<Self> {
         let (topology, input_size) = detect_wavenet_topology(root)?;
-        let in_skip = root
-            .get("in_skip")
-            .and_then(Value::as_i64)
-            .unwrap_or(0)
-            != 0;
-        let in_gain = root
-            .get("in_gain")
-            .and_then(Value::as_f64)
-            .filter(|v| v.is_finite())
-            .unwrap_or(0.0) as f32;
-        let out_gain = root
-            .get("out_gain")
-            .and_then(Value::as_f64)
-            .filter(|v| v.is_finite())
-            .unwrap_or(0.0) as f32;
+        let in_skip = parse_in_skip(root)? != 0;
+        let input_level_dbu = parse_level_dbu(root, "input_level_dbu");
+        let output_level_dbu = parse_level_dbu(root, "output_level_dbu");
+        let in_gain = parse_gain_db(root, "in_gain")
+            + input_level_dbu.map_or(0.0, |dbu| STANDARD_REF_DBU - dbu);
+        let out_gain = parse_gain_db(root, "out_gain")
+            + output_level_dbu.map_or(0.0, |dbu| dbu - STANDARD_REF_DBU);
+        let sample_rate = parse_sample_rate(root);
+        let metadata = parse_model_metadata(root);
 
         let (channels, head_kernel, kernels, dilations): (usize, usize, &[usize], &[usize]) =
             match topology {
@@ -360,6 +662,10 @@ impl WaveNetModel {
             input_skip: in_skip,
             input_gain: db_to_coef(in_gain),
             output_gain: db_to_coef(out_gain),
+            input_level_dbu,
+            output_level_dbu,
+            sample_rate,
+            metadata,
             receptive_field,
             layers,
             prelu_alpha,

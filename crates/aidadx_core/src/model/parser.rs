@@ -20,7 +20,9 @@
 //!
 //! Other top-level keys (`metadata`, `input_batch`, `output_batch`, ...) are ignored.
 
-use crate::model::types::{LayerConfig, LayerType, ModelConfig, ModelError, ModelResult, WeightArray};
+use crate::model::types::{
+    LayerConfig, LayerType, ModelConfig, ModelError, ModelMetadata, ModelResult, WeightArray,
+};
 
 use serde_json::Value;
 
@@ -116,6 +118,123 @@ fn parse_layer(v: &Value) -> ModelResult<LayerConfig> {
     })
 }
 
+fn parse_non_empty_str(v: &Value) -> Option<String> {
+    v.as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned)
+}
+
+fn parse_finite_f32(v: &Value) -> Option<f32> {
+    v.as_f64().map(|x| x as f32).filter(|x| x.is_finite())
+}
+
+/// Parses and validates optional `in_skip` (`0` or `1`; missing or non-numeric defaults to `0`).
+pub fn parse_in_skip(root: &Value) -> ModelResult<i64> {
+    let in_skip = match root.get("in_skip") {
+        Some(Value::Number(n)) => n.as_f64().unwrap_or(0.0) as i64,
+        _ => 0,
+    };
+    if !(0..=1).contains(&in_skip) {
+        return Err(ModelError::Unsupported(format!(
+            "in_skip = {in_skip} (only 0 or 1 supported)"
+        )));
+    }
+    Ok(in_skip)
+}
+
+/// Parses a finite numeric gain field in dB from `root[key]`, defaulting to `0.0`.
+pub fn parse_gain_db(root: &Value, key: &str) -> f32 {
+    root.get(key).and_then(parse_finite_f32).unwrap_or(0.0)
+}
+
+/// Parses an optional finite numeric calibration level in dBu (`metadata.<key>` takes
+/// precedence over top-level `root.<key>`). Strictly numeric: string/bool/null/non-finite
+/// values return `None`.
+pub fn parse_level_dbu(root: &Value, key: &str) -> Option<f32> {
+    let metadata = root.get("metadata").and_then(Value::as_object);
+    metadata
+        .and_then(|m| m.get(key))
+        .and_then(parse_finite_f32)
+        .or_else(|| root.get(key).and_then(parse_finite_f32))
+}
+
+/// Parses the native training sample rate (`root.samplerate` -> `root.sample_rate` ->
+/// `metadata.samplerate` -> `metadata.sample_rate`), accepting numeric values first with
+/// a trimmed numeric string fallback for legacy models (e.g. `"48000"`).
+/// Defaults to [`crate::model::sr_correction::DEFAULT_MODEL_SAMPLE_RATE`] (`48_000.0`).
+pub fn parse_sample_rate(root: &Value) -> f64 {
+    let parse_positive_sr = |v: &Value| -> Option<f64> {
+        v.as_f64()
+            .or_else(|| v.as_str().and_then(|s| s.trim().parse::<f64>().ok()))
+            .filter(|&sr| sr.is_finite() && sr > 0.0)
+    };
+    let metadata = root.get("metadata").and_then(Value::as_object);
+    root.get("samplerate")
+        .and_then(parse_positive_sr)
+        .or_else(|| root.get("sample_rate").and_then(parse_positive_sr))
+        .or_else(|| {
+            metadata
+                .and_then(|m| m.get("samplerate"))
+                .and_then(parse_positive_sr)
+        })
+        .or_else(|| {
+            metadata
+                .and_then(|m| m.get("sample_rate"))
+                .and_then(parse_positive_sr)
+        })
+        .unwrap_or(crate::model::sr_correction::DEFAULT_MODEL_SAMPLE_RATE)
+}
+
+/// Parses descriptive, evaluation, and positional parameter-label [`ModelMetadata`]
+/// shared across RNN and WaveNet models (`metadata.*` takes precedence over top-level `root.*`).
+///
+/// - `gear_make` falls back to legacy AIDA-X `based` when `gear_make` is absent.
+/// - `esr` and `snr_db` are strictly numeric & finite (`!is_finite()` or non-number -> `None`).
+/// - `param_names` preserves positional conditioning channel mapping (`index 0` = `PARAM1`,
+///   `index 1` = `PARAM2`), clamping to at most 2 entries and trimming trailing empty entries
+///   while preserving a leading empty slot (e.g. `["", "Tone"]` keeps `"Tone"` at `PARAM2`).
+pub fn parse_model_metadata(root: &Value) -> ModelMetadata {
+    let meta = root.get("metadata").and_then(Value::as_object);
+    let get_str = |key: &str| -> Option<String> {
+        meta.and_then(|m| m.get(key))
+            .and_then(parse_non_empty_str)
+            .or_else(|| root.get(key).and_then(parse_non_empty_str))
+    };
+    let get_f32 = |key: &str| -> Option<f32> {
+        meta.and_then(|m| m.get(key))
+            .and_then(parse_finite_f32)
+            .or_else(|| root.get(key).and_then(parse_finite_f32))
+    };
+
+    let param_names = meta
+        .and_then(|m| m.get("param_names"))
+        .and_then(Value::as_array)
+        .or_else(|| root.get("param_names").and_then(Value::as_array))
+        .map(|arr| {
+            let mut names: Vec<String> = arr
+                .iter()
+                .take(2)
+                .map(|v| parse_non_empty_str(v).unwrap_or_default())
+                .collect();
+            while names.last().is_some_and(|s| s.is_empty()) {
+                names.pop();
+            }
+            names
+        })
+        .unwrap_or_default();
+
+    ModelMetadata {
+        name: get_str("name"),
+        author: get_str("author"),
+        gear_make: get_str("gear_make").or_else(|| get_str("based")),
+        license: get_str("license"),
+        esr: get_f32("esr"),
+        snr_db: get_f32("snr_db"),
+        param_names,
+    }
+}
+
 /// Parses a model JSON document. Optional fields follow the C++ loader:
 /// a non-numeric or missing `in_skip`/`in_gain`/`out_gain` falls back to 0 / 0 dB / 0 dB.
 pub fn parse_model(json_str: &str) -> ModelResult<ModelConfig> {
@@ -134,48 +253,13 @@ pub fn parse_model_value(root: &Value) -> ModelResult<ModelConfig> {
         return Err(parse_err("last dimension of `in_shape` must be an integer"));
     }
 
-    let in_skip = match root.get("in_skip") {
-        Some(Value::Number(n)) => n.as_f64().unwrap_or(0.0) as i64,
-        _ => 0,
-    };
-    if !(0..=1).contains(&in_skip) {
-        return Err(ModelError::Unsupported(format!("in_skip = {in_skip} (only 0 or 1 supported)")));
-    }
-
-    let gain_db = |key: &str| match root.get(key) {
-        Some(Value::Number(n)) => {
-            let v = n.as_f64().unwrap_or(0.0) as f32;
-            if v.is_finite() { v } else { 0.0 }
-        }
-        _ => 0.0,
-    };
-
-    let metadata = root.get("metadata").and_then(Value::as_object);
-    let level_dbu = |key: &str| -> Option<f32> {
-        let parse_finite = |v: &Value| {
-            v.as_f64()
-                .map(|x| x as f32)
-                .filter(|x| x.is_finite())
-        };
-        metadata
-            .and_then(|m| m.get(key))
-            .and_then(parse_finite)
-            .or_else(|| root.get(key).and_then(parse_finite))
-    };
-
-    let parse_positive_sr = |v: &Value| {
-        v.as_f64().filter(|&sr| sr.is_finite() && sr > 0.0)
-    };
-    let sample_rate = root
-        .get("samplerate")
-        .and_then(parse_positive_sr)
-        .or_else(|| root.get("sample_rate").and_then(parse_positive_sr))
-        .or_else(|| {
-            metadata
-                .and_then(|m| m.get("samplerate"))
-                .and_then(parse_positive_sr)
-        })
-        .unwrap_or(crate::model::sr_correction::DEFAULT_MODEL_SAMPLE_RATE);
+    let in_skip = parse_in_skip(root)?;
+    let in_gain = parse_gain_db(root, "in_gain");
+    let out_gain = parse_gain_db(root, "out_gain");
+    let input_level_dbu = parse_level_dbu(root, "input_level_dbu");
+    let output_level_dbu = parse_level_dbu(root, "output_level_dbu");
+    let sample_rate = parse_sample_rate(root);
+    let metadata = parse_model_metadata(root);
 
     let layers = root
         .get("layers")
@@ -188,11 +272,12 @@ pub fn parse_model_value(root: &Value) -> ModelResult<ModelConfig> {
     Ok(ModelConfig {
         in_shape,
         in_skip,
-        in_gain: gain_db("in_gain"),
-        out_gain: gain_db("out_gain"),
-        input_level_dbu: level_dbu("input_level_dbu"),
-        output_level_dbu: level_dbu("output_level_dbu"),
+        in_gain,
+        out_gain,
+        input_level_dbu,
+        output_level_dbu,
         sample_rate,
+        metadata,
         layers,
     })
 }

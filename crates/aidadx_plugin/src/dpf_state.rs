@@ -49,6 +49,9 @@ fn parse_dpf_param_value(symbol: &str, raw_value: &str) -> Option<ParamValue> {
         "TFREQ" => Some((1000.0, 4000.0)),
         "MASTER" => Some((-15.0, 15.0)),
         "PARAM1" | "PARAM2" => Some((0.0, 1.0)),
+        "IR1Dist" | "IR1Pos" | "IR1Angle" | "IR2Dist" | "IR2Pos" | "IR2Angle" | "IRBlend" => {
+            Some((0.0, 1.0))
+        }
         _ => None,
     };
     if let Some((min, max)) = float_range {
@@ -466,5 +469,34 @@ mod tests {
         assert!(!state.params.contains_key("MID"));
         assert!(!state.params.contains_key("TREBLE"));
         assert!(!state.params.contains_key("DEPTH"));
+    }
+
+    #[test]
+    fn dpf_v1_2_spatial_ir_params_parse_and_migrate() {
+        let blob = build_dpf_blob(
+            None,
+            &[],
+            &[
+                ("IR1Dist", "0.25"),
+                ("IR1Pos", "0.75"),
+                ("IR1Angle", "0.1"),
+                ("IR2Dist", "0.9"),
+                ("IR2Pos", "0.2"),
+                ("IR2Angle", "0.8"),
+                ("IRBlend", "0.6"),
+                ("IRMic1Type", "1"), // read-only output ignored cleanly
+            ],
+            true,
+        );
+
+        let mut state = parse_dpf_state(&blob).expect("v1.2.0 spatial DPF blob must parse");
+        assert!(!state.params.contains_key("IRMic1Type"));
+        crate::parameters::migrate_symbol_keys(&mut state.params, ParamIdScheme::Clap);
+        crate::parameters::populate_missing_extended_defaults(&mut state.params);
+
+        let blend_key = crate::parameters::dpf_compatible_param_id("IRBlend", 93);
+        let dist_key = crate::parameters::dpf_compatible_param_id("IR1Dist", 87);
+        assert!(matches!(state.params.get(&dist_key), Some(ParamValue::F32(v)) if (*v - 0.25).abs() < 1e-6));
+        assert!(matches!(state.params.get(&blend_key), Some(ParamValue::F32(v)) if (*v - 0.6).abs() < 1e-6));
     }
 }

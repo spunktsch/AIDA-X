@@ -2,6 +2,8 @@
 
 use std::fmt;
 
+use serde::{Deserialize, Serialize};
+
 /// Error type for model parsing, validation and inference.
 #[derive(Debug)]
 pub enum ModelError {
@@ -101,6 +103,53 @@ impl LayerConfig {
     }
 }
 
+/// Descriptive, evaluation, and parameter-label metadata stored in `.aidax` / `.json` models.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ModelMetadata {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub author: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gear_make: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub license: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub esr: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub snr_db: Option<f32>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub param_names: Vec<String>,
+}
+
+impl ModelMetadata {
+    /// Returns `true` when all optional metadata fields are absent and `param_names` is empty.
+    pub fn is_empty(&self) -> bool {
+        self.name.is_none()
+            && self.author.is_none()
+            && self.gear_make.is_none()
+            && self.license.is_none()
+            && self.esr.is_none()
+            && self.snr_db.is_none()
+            && self.param_names.is_empty()
+    }
+}
+
+/// Off-RT snapshot of the active neural model's identity, calibration, sample rate,
+/// and [`ModelMetadata`], published by `FileLoader` for UI / CLI / iOS consumers.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ActiveModelMetadata {
+    pub architecture: String,
+    pub input_size: usize,
+    pub sample_rate: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_level_dbu: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_level_dbu: Option<f32>,
+    #[serde(default)]
+    pub metadata: ModelMetadata,
+}
+
 /// Standard nominal reference instrument level (+12.0 dBu, MOD Dwarf / standard Hi-Z).
 pub const STANDARD_REF_DBU: f32 = 12.0;
 
@@ -120,6 +169,8 @@ pub struct ModelConfig {
     pub output_level_dbu: Option<f32>,
     /// Native training sample rate in Hz (`48_000.0` when omitted).
     pub sample_rate: f64,
+    /// Descriptive, evaluation, and parameter-label metadata (`metadata.*` or top-level).
+    pub metadata: ModelMetadata,
     pub layers: Vec<LayerConfig>,
 }
 

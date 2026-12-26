@@ -6,6 +6,7 @@ members = [
     "crates/aidadx_plugin",
     "crates/aidadx_ios",
     "crates/aidadx_cli",
+    "crates/aidadx_train_client",
     "crates/aidadx_rtneural",
     "crates/aidadx_web_dsp",
     "crates/aidadx_web",

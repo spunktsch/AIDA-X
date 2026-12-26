@@ -9,12 +9,13 @@ use aidadx_core::pipeline::drums::{
     DRUM_PARAMETERS, DRUM_PARAM_COUNT, DRUM_PATTERN_IDX_ID, DRUM_PLAY_ID,
 };
 use aidadx_core::pipeline::{
-    create_tuner_ring, AudioGraph, EngineOutputs, ParamSnapshot, ParameterIndex, TransportContext,
-    TunerConsumer, TunerProcessor, TunerTap, DEFAULT_TUNER_RING_CAPACITY, DELAY_BYPASS_ID,
-    DELAY_PARAMETERS, DELAY_PARAM_COUNT, DELAY_TRAILS_ID, GATE_BYPASS_ID, GATE_LOOKAHEAD_ID,
-    GATE_PARAMETERS, GATE_PARAM_COUNT, PARAMETERS, REVERB_BYPASS_ID, REVERB_PARAMETERS,
-    REVERB_PARAM_COUNT, REVERB_TRAILS_ID, TUNER_ACCIDENTALS_ID, TUNER_ACTIVE_ID, TUNER_PARAMETERS,
-    TUNER_PARAM_COUNT,
+    create_tuner_ring, AudioGraph, EngineOutputs, ParamSnapshot, ParameterIndex, SpatialIrParams,
+    TransportContext, TunerConsumer, TunerProcessor, TunerTap, DEFAULT_TUNER_RING_CAPACITY,
+    DELAY_BYPASS_ID, DELAY_PARAMETERS, DELAY_PARAM_COUNT, DELAY_TRAILS_ID, GATE_BYPASS_ID,
+    GATE_LOOKAHEAD_ID, GATE_PARAMETERS, GATE_PARAM_COUNT, IR1_DIST_ID, IR_BLEND_ID, PARAMETERS,
+    REVERB_BYPASS_ID, REVERB_PARAMETERS, REVERB_PARAM_COUNT, REVERB_TRAILS_ID,
+    SPATIAL_IR_INPUT_PARAMETERS, SPATIAL_IR_INPUT_PARAM_COUNT, TUNER_ACCIDENTALS_ID,
+    TUNER_ACTIVE_ID, TUNER_PARAMETERS, TUNER_PARAM_COUNT,
 };
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{BufferSize, SampleFormat, Stream, StreamConfig, SupportedBufferSize};
@@ -440,23 +441,24 @@ impl AdaptiveRingReader {
     }
 }
 
-/// Number of extended parameters (`11` Gate + `5` Tuner + `16` Delay + `20` Reverb + `10` Drums = `62`).
+/// Number of extended parameters (`11` Gate + `5` Tuner + `16` Delay + `20` Reverb + `10` Drums + `7` Spatial IR = `69`).
 pub const EXTENDED_PARAM_COUNT: usize = GATE_PARAM_COUNT
     + TUNER_PARAM_COUNT
     + DELAY_PARAM_COUNT
     + REVERB_PARAM_COUNT
-    + DRUM_PARAM_COUNT;
+    + DRUM_PARAM_COUNT
+    + SPATIAL_IR_INPUT_PARAM_COUNT;
 
-/// Canonical IDs of all 62 extended parameters (`24..=34`, `35..=39`, `40..=55`, `56..=75`,
-/// `77..=86`; slot `76` reserved for `OVERSAMPLING_ID`) in dense slot order.
+/// Canonical IDs of all 69 extended parameters (`24..=34`, `35..=39`, `40..=55`, `56..=75`,
+/// `77..=86`, `87..=93`; slot `76` reserved for `OVERSAMPLING_ID`) in dense slot order.
 pub const EXTENDED_PARAM_IDS: [u32; EXTENDED_PARAM_COUNT] = [
     24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47,
     48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71,
-    72, 73, 74, 75, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86,
+    72, 73, 74, 75, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93,
 ];
 
-/// Maps a canonical extended parameter ID (`24..=34`, `35..=39`, `40..=55`, `56..=75`, `77..=86`)
-/// to its dense slot (`0..62`). Slot `76` is intentionally unassigned.
+/// Maps a canonical extended parameter ID (`24..=34`, `35..=39`, `40..=55`, `56..=75`,
+/// `77..=86`, `87..=93`) to its dense slot (`0..69`). Slot `76` is intentionally unassigned.
 #[inline]
 pub const fn extended_id_to_slot(id: u32) -> Option<usize> {
     if id >= GATE_BYPASS_ID && id <= GATE_LOOKAHEAD_ID {
@@ -480,12 +482,21 @@ pub const fn extended_id_to_slot(id: u32) -> Option<usize> {
                 + REVERB_PARAM_COUNT
                 + (id - DRUM_PLAY_ID) as usize,
         )
+    } else if id >= IR1_DIST_ID && id <= IR_BLEND_ID {
+        Some(
+            GATE_PARAM_COUNT
+                + TUNER_PARAM_COUNT
+                + DELAY_PARAM_COUNT
+                + REVERB_PARAM_COUNT
+                + DRUM_PARAM_COUNT
+                + (id - IR1_DIST_ID) as usize,
+        )
     } else {
         None
     }
 }
 
-/// Wait-free UI -> audio thread bridge for all 21 legacy + 62 extended input parameters plus
+/// Wait-free UI -> audio thread bridge for all 21 legacy + 69 extended input parameters plus
 /// standalone internal BPM (`40.0..=300.0`, default `120.0`).
 pub struct AtomicParamBridge {
     values: [AtomicU32; 21],
@@ -520,12 +531,26 @@ impl AtomicParamBridge {
             {
                 REVERB_PARAMETERS[slot - GATE_PARAM_COUNT - TUNER_PARAM_COUNT - DELAY_PARAM_COUNT]
                     .default
-            } else {
+            } else if slot
+                < GATE_PARAM_COUNT
+                    + TUNER_PARAM_COUNT
+                    + DELAY_PARAM_COUNT
+                    + REVERB_PARAM_COUNT
+                    + DRUM_PARAM_COUNT
+            {
                 DRUM_PARAMETERS[slot
                     - GATE_PARAM_COUNT
                     - TUNER_PARAM_COUNT
                     - DELAY_PARAM_COUNT
                     - REVERB_PARAM_COUNT]
+                    .default
+            } else {
+                SPATIAL_IR_INPUT_PARAMETERS[slot
+                    - GATE_PARAM_COUNT
+                    - TUNER_PARAM_COUNT
+                    - DELAY_PARAM_COUNT
+                    - REVERB_PARAM_COUNT
+                    - DRUM_PARAM_COUNT]
                     .default
             };
             let v = snapshot.get_extended_param(id).unwrap_or(default);
@@ -621,6 +646,20 @@ impl AtomicParamBridge {
         }
         *last_seen_gen = gen;
         true
+    }
+
+    /// Reads the current 7 Spatial IR Grid input parameters (`87..=93`) as a [`SpatialIrParams`].
+    #[inline]
+    pub fn spatial_params(&self) -> SpatialIrParams {
+        let base = GATE_PARAM_COUNT
+            + TUNER_PARAM_COUNT
+            + DELAY_PARAM_COUNT
+            + REVERB_PARAM_COUNT
+            + DRUM_PARAM_COUNT;
+        let arr = std::array::from_fn(|i| {
+            f32::from_bits(self.extended_values[base + i].load(Ordering::Relaxed))
+        });
+        SpatialIrParams::from_array(arr)
     }
 }
 

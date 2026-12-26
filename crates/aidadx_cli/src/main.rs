@@ -1,17 +1,20 @@
 use std::path::PathBuf;
 use std::process::ExitCode;
 
+mod train;
+
 use aidadx_cli::{benchmark_model, convert_ir, model_info, CliError, MAN_PAGE};
 use clap::{Parser, Subcommand};
+use train::{run_capture_check, run_train_command, CaptureCheckArgs, TrainSubcommand};
 
 #[derive(Debug, Parser)]
 #[command(
     name = "aidadx_cli",
     version,
-    about = "Validate AIDA-X neural models, convert cabinet IRs, and benchmark inference",
-    long_about = "Headless CLI utility built on aidadx_core for CI validation and batch workflows.\n\
-                  Supports neural model JSON validation & inspection, WAV/FLAC IR conversion\n\
-                  with FFT resampling, and timed inference benchmarking."
+    about = "Validate AIDA-X neural models, convert cabinet IRs, benchmark inference, and run remote GPU training",
+    long_about = "Headless CLI utility built on aidadx_core and aidadx_train_client for CI validation,\n\
+                  capture pre-flight checks, remote GPU training (RunPod, Edge Impulse, Portal),\n\
+                  WAV/FLAC IR conversion, and timed inference benchmarking."
 )]
 struct Cli {
     #[command(subcommand)]
@@ -19,6 +22,7 @@ struct Cli {
 }
 
 #[derive(Debug, Subcommand)]
+#[allow(clippy::large_enum_variant)]
 enum Commands {
     /// Validate one or more neural model JSON files and print their architecture
     Validate {
@@ -69,6 +73,13 @@ enum Commands {
         /// Emit machine-readable JSON output
         #[arg(long)]
         json: bool,
+    },
+    /// Validate a local WAV capture before uploading for remote GPU training
+    CaptureCheck(CaptureCheckArgs),
+    /// Submit, monitor, cancel, pull, or list remote GPU training jobs
+    Train {
+        #[command(subcommand)]
+        command: TrainSubcommand,
     },
     /// Print the roff-formatted manual page (view with `aidadx_cli man | man -l -`)
     Man,
@@ -125,6 +136,7 @@ fn run(cli: Cli) -> Result<(), CliError> {
                 println!("Layer type:    {}", info.layer_type);
                 println!("Input size:    {}", info.input_size);
                 println!("Hidden size:   {}", info.hidden_size);
+                println!("Sample rate:   {:.0} Hz", info.sample_rate);
                 println!("In skip:       {}", info.in_skip);
                 println!(
                     "Input gain:    {:+.2} dB ({:.4}x)",
@@ -139,6 +151,27 @@ fn run(cli: Cli) -> Result<(), CliError> {
                 }
                 if let Some(out_dbu) = info.output_level_dbu {
                     println!("Out level dBu: {:+.2} dBu", out_dbu);
+                }
+                if let Some(name) = &info.metadata.name {
+                    println!("Name:          {name}");
+                }
+                if let Some(author) = &info.metadata.author {
+                    println!("Author:        {author}");
+                }
+                if let Some(gear) = &info.metadata.gear_make {
+                    println!("Gear:          {gear}");
+                }
+                if let Some(license) = &info.metadata.license {
+                    println!("License:       {license}");
+                }
+                if let Some(esr) = info.metadata.esr {
+                    println!("ESR:           {esr:.6}");
+                }
+                if let Some(snr_db) = info.metadata.snr_db {
+                    println!("SNR:           {snr_db:.2} dB");
+                }
+                if !info.metadata.param_names.is_empty() {
+                    println!("Params:        {}", info.metadata.param_names.join(", "));
                 }
                 println!("Total weights: {}", info.total_weights);
                 println!("Layers:");
@@ -220,6 +253,8 @@ fn run(cli: Cli) -> Result<(), CliError> {
             }
             Ok(())
         }
+        Commands::CaptureCheck(args) => run_capture_check(args),
+        Commands::Train { command } => run_train_command(command),
         Commands::Man => {
             print!("{MAN_PAGE}");
             Ok(())

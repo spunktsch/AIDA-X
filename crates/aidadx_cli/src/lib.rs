@@ -10,10 +10,11 @@ use std::time::Instant;
 
 use aidadx_core::ir::{decode_ir_bytes, resample, IrFormat};
 use aidadx_core::model::loader::{
-    create_model, detect_arch_from_config, validate_network, BACKEND,
+    detect_arch_from_config, validate_network, DynamicModel, BACKEND,
 };
-use aidadx_core::model::parser::parse_model;
-use aidadx_core::model::types::{db_to_coef, ModelArch, ModelConfig};
+use aidadx_core::model::parser::{parse_model, parse_model_value};
+use aidadx_core::model::types::{db_to_coef, ModelArch, ModelConfig, ModelMetadata};
+use aidadx_core::model::wavenet::{model_is_wavenet, validate_wavenet};
 use flacenc::bitsink::ByteSink;
 use flacenc::component::BitRepr;
 use flacenc::config::Encoder as FlacEncoderConfig;
@@ -39,7 +40,7 @@ impl From<std::io::Error> for CliError {
     }
 }
 
-/// Structured summary of a parsed and validated model.
+/// Structured summary of a parsed and validated model (RNN, Stacked RNN, or WaveNet).
 #[derive(Debug, Clone, Serialize)]
 pub struct ModelInfo {
     pub path: String,
@@ -47,6 +48,7 @@ pub struct ModelInfo {
     pub layer_type: String,
     pub input_size: usize,
     pub hidden_size: usize,
+    pub sample_rate: f64,
     pub in_skip: bool,
     pub in_gain_db: f32,
     pub in_gain_linear: f32,
@@ -56,6 +58,7 @@ pub struct ModelInfo {
     pub input_level_dbu: Option<f32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub output_level_dbu: Option<f32>,
+    pub metadata: ModelMetadata,
     pub total_weights: usize,
     pub layers: Vec<LayerInfo>,
 }
@@ -71,7 +74,7 @@ pub struct LayerInfo {
     pub weight_count: usize,
 }
 
-/// Load, parse, detect architecture, and validate a model JSON file.
+/// Load, parse, detect architecture, and validate a recurrent (single or stacked) model JSON file.
 pub fn load_and_validate_model(path: &Path) -> Result<(ModelConfig, ModelArch), CliError> {
     let raw = fs::read_to_string(path)
         .map_err(|e| CliError(format!("failed to read '{}': {e}", path.display())))?;
@@ -88,9 +91,61 @@ pub fn load_and_validate_model(path: &Path) -> Result<(ModelConfig, ModelArch), 
     Ok((config, arch))
 }
 
-/// Extract printable metadata for a validated model.
-pub fn model_info(path: &Path) -> Result<ModelInfo, CliError> {
-    let (config, arch) = load_and_validate_model(path)?;
+fn model_info_from_raw(path: &Path, raw: &str) -> Result<ModelInfo, CliError> {
+    let trimmed = raw.strip_prefix('\u{FEFF}').unwrap_or(raw);
+    let root: serde_json::Value = serde_json::from_str(trimmed)
+        .map_err(|e| CliError(format!("invalid model JSON '{}': {e}", path.display())))?;
+
+    if model_is_wavenet(&root) {
+        let wn = validate_wavenet(&root)
+            .map_err(|e| CliError(format!("validation failed for '{}': {e}", path.display())))?;
+        let layers: Vec<LayerInfo> = wn
+            .layer_arrays
+            .iter()
+            .enumerate()
+            .map(|(index, arr)| LayerInfo {
+                index,
+                layer_type: "wavenet-layer-array".to_owned(),
+                activation: arr.activation.clone(),
+                shape: vec![None, None, Some(arr.head_size as i64)],
+                units: arr.channels,
+                weight_count: arr.weight_count,
+            })
+            .collect();
+        let eff_in_db = wn.effective_in_gain_db();
+        let eff_out_db = wn.effective_out_gain_db();
+
+        return Ok(ModelInfo {
+            path: path.display().to_string(),
+            architecture: wn.arch.arch_name().to_owned(),
+            layer_type: "wavenet".to_owned(),
+            input_size: wn.input_size,
+            hidden_size: 0,
+            sample_rate: wn.sample_rate,
+            in_skip: wn.in_skip != 0,
+            in_gain_db: eff_in_db,
+            in_gain_linear: db_to_coef(eff_in_db),
+            out_gain_db: eff_out_db,
+            out_gain_linear: db_to_coef(eff_out_db),
+            input_level_dbu: wn.input_level_dbu,
+            output_level_dbu: wn.output_level_dbu,
+            metadata: wn.metadata,
+            total_weights: wn.total_weights,
+            layers,
+        });
+    }
+
+    let config = parse_model_value(&root)
+        .map_err(|e| CliError(format!("invalid model JSON '{}': {e}", path.display())))?;
+    let arch = detect_arch_from_config(&config).map_err(|e| {
+        CliError(format!(
+            "unsupported architecture in '{}': {e}",
+            path.display()
+        ))
+    })?;
+    validate_network(&config, arch)
+        .map_err(|e| CliError(format!("validation failed for '{}': {e}", path.display())))?;
+
     let layers: Vec<LayerInfo> = config
         .layers
         .iter()
@@ -117,6 +172,7 @@ pub fn model_info(path: &Path) -> Result<ModelInfo, CliError> {
         layer_type: arch.layer_type().to_string(),
         input_size: arch.input_size(),
         hidden_size: arch.hidden_size(),
+        sample_rate: config.sample_rate,
         in_skip: config.in_skip != 0,
         in_gain_db: eff_in_db,
         in_gain_linear: db_to_coef(eff_in_db),
@@ -124,9 +180,17 @@ pub fn model_info(path: &Path) -> Result<ModelInfo, CliError> {
         out_gain_linear: db_to_coef(eff_out_db),
         input_level_dbu: config.input_level_dbu,
         output_level_dbu: config.output_level_dbu,
+        metadata: config.metadata,
         total_weights,
         layers,
     })
+}
+
+/// Extract printable metadata for any validated AIDA-X model (single RNN, stacked RNN, or WaveNet).
+pub fn model_info(path: &Path) -> Result<ModelInfo, CliError> {
+    let raw = fs::read_to_string(path)
+        .map_err(|e| CliError(format!("failed to read '{}': {e}", path.display())))?;
+    model_info_from_raw(path, &raw)
 }
 
 /// Result of converting an impulse response file.
@@ -360,13 +424,16 @@ pub fn benchmark_model(
         return Err(CliError("sample-rate must be > 0".to_owned()));
     }
 
-    let (config, arch) = load_and_validate_model(path)?;
-    let mut model = create_model(&config).map_err(|e| {
+    let raw = fs::read_to_string(path)
+        .map_err(|e| CliError(format!("failed to read '{}': {e}", path.display())))?;
+    let info = model_info_from_raw(path, &raw)?;
+    let mut model = DynamicModel::from_json(&raw).map_err(|e| {
         CliError(format!(
             "failed to instantiate model '{}': {e}",
             path.display()
         ))
     })?;
+    model.prepare_sample_rate(sample_rate);
 
     // Deterministic 220 Hz sine input buffer.
     let input_block: Vec<f32> = (0..block_size)
@@ -426,7 +493,7 @@ pub fn benchmark_model(
 
     Ok(BenchmarkReport {
         path: path.display().to_string(),
-        architecture: arch.arch_name().to_owned(),
+        architecture: info.architecture,
         backend: BACKEND.to_owned(),
         sample_rate,
         block_size,
@@ -459,13 +526,15 @@ is a headless command-line utility built on
 for CI validation and batch audio workflows. It requires no GUI or GPU dependencies.
 .SH COMMANDS
 .TP
-.B validate \fI<MODEL.JSON>...\fR [\fB\-\-json\fR]
-Parse one or more neural model JSON files, detect their architecture (e.g. LSTM_40_1, GRU_12_3),
+.B validate \fI<MODEL.AIDAX|MODEL.JSON>...\fR [\fB\-\-json\fR]
+Parse one or more neural model files (single-layer RNN, stacked 2/3-layer RNN, or WaveNet
+A1/A2/A2Nano), detect their architecture (e.g. LSTM_40_1, GRU_12x2_1, WaveNet_A2_1),
 and verify all required fields and weight shapes. Exits non-zero if any file fails validation.
 .TP
-.B info \fI<MODEL.JSON>\fR [\fB\-\-json\fR]
+.B info \fI<MODEL.AIDAX|MODEL.JSON>\fR [\fB\-\-json\fR]
 Print detailed metadata for a model: architecture, layer type, input size, hidden size,
-in_skip, input/output gains (dB and linear), and per-layer weight counts.
+sample rate, in_skip, input/output gains (dB and linear), dBu calibration, descriptive/eval
+metadata (name, author, gear, license, ESR, SNR, param_names), and per-layer weight counts.
 .TP
 .B convert\-ir \fI<INPUT>\fR \fI<OUTPUT>\fR [\fB\-\-sample\-rate\fR \fIHZ\fR] [\fB\-\-bits\fR \fI16|24|32\fR]
 Decode a WAV or FLAC impulse response (mono or first channel of multichannel), optionally

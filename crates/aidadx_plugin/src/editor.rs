@@ -940,6 +940,10 @@ impl EditorSession {
                 );
                 self.ui_model.model_error = loader.last_model_error();
                 self.ui_model.cabinet_error = loader.last_cabinet_error();
+                self.ui_model
+                    .sync_model_metadata(loader.model_metadata_generation(), || {
+                        loader.active_model_metadata()
+                    });
             }
             EditorBackend::Direct { host } => sync_direct_ui_model(
                 &mut self.ui_model,

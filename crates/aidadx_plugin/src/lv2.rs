@@ -388,14 +388,18 @@ impl AidaLv2Instance {
         let params = ParamSnapshot::new();
         let mut engine = AidaEngine::new();
         engine.prepare(sr, block, &params);
-        let loader = Arc::new(loader::spawn_loader(&engine));
+        let outputs = Arc::new(PluginOutputs::default());
+        let loader = Arc::new(loader::spawn_loader_with_outputs(
+            &engine,
+            Arc::clone(&outputs),
+        ));
         loader.request_model(FileSource::Default, params.param1, params.param2, false);
         loader.request_cabinet(FileSource::Default, sr, false);
 
         Self {
             engine,
             loader,
-            outputs: Arc::new(PluginOutputs::default()),
+            outputs,
             sample_rate: sr,
             max_block_size: block,
             params,

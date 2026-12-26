@@ -67,8 +67,11 @@ fn ui_model_binds_all_21_input_parameters_and_formats_canonical_units() {
         assert!(!k.param.is_output());
     }
 
-    // Default `ANTIALIASING` (`66.216%`) formats as `"66%"`, and `0.0` formats as `"Off"`.
-    assert_eq!(model.format_trim_readout(ParameterIndex::INLPF), "66%");
+    // Default `ANTIALIASING` (`66.216%`) formats with 2 decimals (`"66.22%"`), any value `> 0.0`
+    // is active (`"0.01%"`), and `0.0` formats as `"Off"` (upstream `6eaa8fa`, `a9f97f3`).
+    assert_eq!(model.format_trim_readout(ParameterIndex::INLPF), "66.22%");
+    model.set_normalized(ParameterIndex::INLPF, 0.0001, &mut sink);
+    assert_eq!(model.format_trim_readout(ParameterIndex::INLPF), "0.01%");
     model.set_normalized(ParameterIndex::INLPF, 0.0, &mut sink);
     assert_eq!(model.format_trim_readout(ParameterIndex::INLPF), "Off");
 
@@ -215,3 +218,70 @@ fn stage_layout_enforces_16_by_9_floor_11px_font_floor_and_no_purple_border() {
         assert!(l.amp_head_unit.bottom() < l.bottom_bar.y);
     }
 }
+
+#[test]
+fn m1b_dynamic_param_labels_metadata_tooltip_and_spatial_ir_axis_masks() {
+    use aidadx_core::ir::IrMicType;
+    use aidadx_core::model::{ActiveModelMetadata, ModelMetadata};
+    use aidadx_core::pipeline::{
+        IR1_ANGLE_ID, IR1_DIST_ID, IR1_POS_ID, IR2_ANGLE_ID, IR2_DIST_ID, IR2_POS_ID, IR_BLEND_ID,
+    };
+    use aidadx_ui::model::{extended_param_descriptor, format_extended_param_value, FooterTab};
+
+    let outputs = Arc::new(EngineOutputs::new());
+    let mut model = UiModel::new(Arc::clone(&outputs));
+
+    // Default fallback labels before metadata arrives.
+    assert_eq!(model.knob_label(ParameterIndex::PARAM1, "PARAM 1"), "PARAM 1");
+    assert_eq!(model.knob_label(ParameterIndex::PARAM2, "PARAM 2"), "PARAM 2");
+    assert_eq!(model.footer_tab, FooterTab::FineTune);
+    assert!(!model.is_spatial_ir_active());
+    assert!(!model.is_spatial_axis_available(IR1_DIST_ID));
+    assert!(!model.is_spatial_axis_available(IR_BLEND_ID));
+
+    // Sync rich metadata with non-alphabetical ordered param_names (["Tone", "Gain"]).
+    let meta = ActiveModelMetadata {
+        architecture: "WaveNet_A2Nano_3".to_owned(),
+        input_size: 3,
+        sample_rate: 48_000.0,
+        input_level_dbu: Some(12.0),
+        output_level_dbu: Some(12.0),
+        metadata: ModelMetadata {
+            name: Some("6505MH Lead".to_owned()),
+            author: Some("spunktsch".to_owned()),
+            gear_make: Some("Peavey 6505MH".to_owned()),
+            license: Some("CC BY-NC 4.0".to_owned()),
+            esr: Some(0.0042),
+            snr_db: Some(23.8),
+            param_names: vec!["Tone".to_owned(), "Gain".to_owned()],
+        },
+    };
+    model.sync_model_metadata(1, || Some(meta.clone()));
+    assert_eq!(model.knob_label(ParameterIndex::PARAM1, "PARAM 1"), "TONE");
+    assert_eq!(model.knob_label(ParameterIndex::PARAM2, "PARAM 2"), "GAIN");
+    let tip = model.format_model_metadata_tooltip();
+    assert!(tip.contains("6505MH Lead (WaveNet_A2Nano_3)"));
+    assert!(tip.contains("Peavey 6505MH"));
+    assert!(tip.contains("ESR 0.0042"));
+    assert!(tip.contains("SNR 23.8 dB"));
+    assert!(tip.contains("CC BY-NC 4.0"));
+
+    // Spatial IR Grid availability: Mic 1 (SM57) varies DIST+POS (0b011), Mic 2 (R121) varies ANG only (0b100).
+    outputs.set_spatial_ir_state(IrMicType::Sm57, IrMicType::R121, 0b011, 0b100);
+    model.poll_engine_outputs();
+    assert!(model.is_spatial_ir_active());
+    assert!(model.is_spatial_axis_available(IR1_DIST_ID));
+    assert!(model.is_spatial_axis_available(IR1_POS_ID));
+    assert!(!model.is_spatial_axis_available(IR1_ANGLE_ID));
+    assert!(!model.is_spatial_axis_available(IR2_DIST_ID));
+    assert!(!model.is_spatial_axis_available(IR2_POS_ID));
+    assert!(model.is_spatial_axis_available(IR2_ANGLE_ID));
+    assert!(model.is_spatial_axis_available(IR_BLEND_ID));
+
+    // Extended descriptors and percentage formatting cover Spatial IR IDs 86..=92.
+    assert!(extended_param_descriptor(IR1_DIST_ID).is_some());
+    assert!(extended_param_descriptor(IR_BLEND_ID).is_some());
+    assert_eq!(format_extended_param_value(IR1_DIST_ID, 0.5), "50%");
+    assert_eq!(format_extended_param_value(IR_BLEND_ID, 0.25), "25%");
+}
+

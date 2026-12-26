@@ -26,7 +26,8 @@ use aidadx_core::pipeline::{
     TransportContext, TunerConsumer, TunerProcessor, TunerTap, TunerTelemetrySnapshot,
     DEFAULT_TUNER_RING_CAPACITY, DELAY_BYPASS_ID, DELAY_PARAMETERS, DELAY_PARAM_COUNT,
     DELAY_TRAILS_ID, GATE_BYPASS_ID, GATE_LOOKAHEAD_ID, GATE_PARAMETERS, GATE_PARAM_COUNT,
-    PARAMETERS, REVERB_BYPASS_ID, REVERB_PARAMETERS, REVERB_PARAM_COUNT, REVERB_TRAILS_ID,
+    IR1_DIST_ID, IR_BLEND_ID, PARAMETERS, REVERB_BYPASS_ID, REVERB_PARAMETERS, REVERB_PARAM_COUNT,
+    REVERB_TRAILS_ID, SPATIAL_IR_INPUT_PARAMETERS, SPATIAL_IR_INPUT_PARAM_COUNT,
     STATE_DEFAULT_FILE, TUNER_ACCIDENTALS_ID, TUNER_ACTIVE_ID, TUNER_PARAMETERS, TUNER_PARAM_COUNT,
 };
 
@@ -53,32 +54,33 @@ pub const AU_COCOA_VIEW_CLASS_NAME: &str = "CocoaAUView_aufx_aida_Aida";
 /// Legacy DPF parameter count (`0..=20` inputs + `21..=23` read-only meter outputs).
 pub const AU_LEGACY_PARAMETER_COUNT: usize = PARAMETERS.len();
 /// Extended parameter count (`24..=34` Gate + `35..=39` Tuner + `40..=55` Delay + `56..=75` Reverb
-/// + `77..=86` Drums; slot `76` reserved for `OVERSAMPLING_ID`).
+/// + `77..=86` Drums + `87..=93` Spatial IR; slot `76` reserved for `OVERSAMPLING_ID`).
 pub const AU_EXTENDED_PARAMETER_COUNT: usize = GATE_PARAM_COUNT
     + TUNER_PARAM_COUNT
     + DELAY_PARAM_COUNT
     + REVERB_PARAM_COUNT
-    + DRUM_PARAM_COUNT;
-/// Total parameter count exposed to Audio Unit hosts (`24` legacy + `62` extended = `86`).
+    + DRUM_PARAM_COUNT
+    + SPATIAL_IR_INPUT_PARAM_COUNT;
+/// Total parameter count exposed to Audio Unit hosts (`24` legacy + `69` extended = `93`).
 pub const AU_TOTAL_PARAMETERS: usize = AU_LEGACY_PARAMETER_COUNT + AU_EXTENDED_PARAMETER_COUNT;
-/// Canonical IDs of the 62 extended AU parameters (`24..=34`, `35..=39`, `40..=55`, `56..=75`,
-/// `77..=86`).
+/// Canonical IDs of the 69 extended AU parameters (`24..=34`, `35..=39`, `40..=55`, `56..=75`,
+/// `77..=86`, `87..=93`).
 pub const AU_EXTENDED_PARAMETER_IDS: [u32; AU_EXTENDED_PARAMETER_COUNT] = [
     24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47,
     48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71,
-    72, 73, 74, 75, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86,
+    72, 73, 74, 75, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93,
 ];
-/// Canonical IDs of all 86 AU parameters (`0..=23`, `24..=34`, `35..=39`, `40..=55`, `56..=75`,
-/// `77..=86`) returned by `kAudioUnitProperty_ParameterList`.
+/// Canonical IDs of all 93 AU parameters (`0..=23`, `24..=34`, `35..=39`, `40..=55`, `56..=75`,
+/// `77..=86`, `87..=93`) returned by `kAudioUnitProperty_ParameterList`.
 pub const AU_PARAMETER_IDS: [u32; AU_TOTAL_PARAMETERS] = [
     0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25,
     26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49,
     50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73,
-    74, 75, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86,
+    74, 75, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93,
 ];
 
 /// Returns `true` when `id` is a valid canonical AU parameter ID (`0..=23`, `24..=34`, `35..=39`,
-/// `40..=55`, `56..=75`, `77..=86`). Slot `76` is intentionally unassigned.
+/// `40..=55`, `56..=75`, `77..=86`, `87..=93`). Slot `76` is intentionally unassigned.
 #[inline]
 pub const fn is_valid_au_param_id(id: u32) -> bool {
     id < AU_LEGACY_PARAMETER_COUNT as u32
@@ -87,10 +89,11 @@ pub const fn is_valid_au_param_id(id: u32) -> bool {
         || (id >= DELAY_BYPASS_ID && id <= DELAY_TRAILS_ID)
         || (id >= REVERB_BYPASS_ID && id <= REVERB_TRAILS_ID)
         || (id >= DRUM_PLAY_ID && id <= DRUM_PATTERN_IDX_ID)
+        || (id >= IR1_DIST_ID && id <= IR_BLEND_ID)
 }
 
 /// Returns the static [`ExtendedParamDescriptor`] for an extended AU parameter ID (`24..=34`,
-/// `35..=39`, `40..=55`, `56..=75`, or `77..=86`), or `None` for legacy/gap IDs.
+/// `35..=39`, `40..=55`, `56..=75`, `77..=86`, or `87..=93`), or `None` for legacy/gap IDs.
 #[inline]
 pub fn extended_descriptor(id: u32) -> Option<&'static ExtendedParamDescriptor> {
     if (GATE_BYPASS_ID..=GATE_LOOKAHEAD_ID).contains(&id) {
@@ -103,6 +106,8 @@ pub fn extended_descriptor(id: u32) -> Option<&'static ExtendedParamDescriptor> 
         Some(&REVERB_PARAMETERS[(id - REVERB_BYPASS_ID) as usize])
     } else if (DRUM_PLAY_ID..=DRUM_PATTERN_IDX_ID).contains(&id) {
         Some(&DRUM_PARAMETERS[(id - DRUM_PLAY_ID) as usize])
+    } else if (IR1_DIST_ID..=IR_BLEND_ID).contains(&id) {
+        Some(&SPATIAL_IR_INPUT_PARAMETERS[(id - IR1_DIST_ID) as usize])
     } else {
         None
     }
@@ -864,8 +869,16 @@ impl AuSharedBridge {
 
     #[cfg(all(target_os = "macos", feature = "ui"))]
     pub(crate) fn set_extended_param_from_ui(&self, id: u32, value: f32) {
-        if let Ok(mut guard) = self.state.lock() {
+        let spatial = if let Ok(mut guard) = self.state.lock() {
             let _ = guard.params.set_extended_param(id, value);
+            (IR1_DIST_ID..=IR_BLEND_ID)
+                .contains(&id)
+                .then_some(guard.params.spatial)
+        } else {
+            None
+        };
+        if let Some(coords) = spatial {
+            self.loader.notify_spatial_coords_rt(coords);
         }
     }
 }
@@ -909,9 +922,11 @@ impl AuPluginCore {
         let cap = AU_DEFAULT_MAX_FRAMES as usize;
         let initial_params = ParamSnapshot::new();
         engine.prepare(default_sr, cap, &initial_params);
-        let loader = Arc::new(loader::spawn_loader(&engine));
-
         let outputs = Arc::new(PluginOutputs::default());
+        let loader = Arc::new(loader::spawn_loader_with_outputs(
+            &engine,
+            Arc::clone(&outputs),
+        ));
         let telemetry = Arc::new(PluginHostTelemetry::default());
         telemetry
             .sample_rate_hz
@@ -1289,7 +1304,11 @@ impl AuPluginCore {
             .get_extended_param(param)
             .unwrap_or(desc.default);
         let prev_latency = self.latency_snapshot();
+        let prev_spatial = self.params_rt.spatial;
         let _ = self.params_rt.set_extended_param(param, clamped);
+        if self.params_rt.spatial != prev_spatial {
+            self.loader.notify_spatial_coords_rt(self.params_rt.spatial);
+        }
         self.engine.set_params(&self.params_rt);
         if let Ok(mut guard) = self.bridge.state.lock() {
             let _ = guard.params.set_extended_param(param, clamped);
@@ -3099,7 +3118,7 @@ mod macos_cf {
 
     use aidadx_core::pipeline::{
         ParamSnapshot, ParameterIndex, DELAY_PARAMETERS, DRUM_PARAMETERS, GATE_PARAMETERS,
-        PARAMETERS, REVERB_PARAMETERS, TUNER_PARAMETERS,
+        PARAMETERS, REVERB_PARAMETERS, SPATIAL_IR_INPUT_PARAMETERS, TUNER_PARAMETERS,
     };
 
     use super::{
@@ -3486,6 +3505,7 @@ mod macos_cf {
                     .chain(DELAY_PARAMETERS.iter())
                     .chain(REVERB_PARAMETERS.iter())
                     .chain(DRUM_PARAMETERS.iter())
+                    .chain(SPATIAL_IR_INPUT_PARAMETERS.iter())
                 {
                     let val: f32 = snap.params.get_extended_param(desc.id).unwrap_or(desc.default);
                     let k_ref = cf_string_from_str(desc.symbol);
@@ -3662,6 +3682,7 @@ mod macos_cf {
                             .chain(DELAY_PARAMETERS.iter())
                             .chain(REVERB_PARAMETERS.iter())
                             .chain(DRUM_PARAMETERS.iter())
+                            .chain(SPATIAL_IR_INPUT_PARAMETERS.iter())
                         {
                             if desc.symbol == sym {
                                 let _ = out_snap

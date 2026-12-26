@@ -13,6 +13,7 @@
 
 pub mod au;
 pub mod audio;
+pub mod capture;
 pub mod dpf_state;
 #[cfg(feature = "ui")]
 pub mod editor;
@@ -772,6 +773,7 @@ pub struct AidaX<F: HostFormat> {
     tuner_tap: TunerTap,
     tuner_poller: Arc<PluginTunerPoller>,
     last_reported_latency: u32,
+    last_spatial: aidadx_core::pipeline::SpatialIrParams,
     _format: PhantomData<fn() -> F>,
 }
 
@@ -783,13 +785,19 @@ pub type AidaXVst3 = AidaX<Vst3Format>;
 impl<F: HostFormat> Default for AidaX<F> {
     fn default() -> Self {
         let engine = AidaEngine::new();
-        let loader = Arc::new(loader::spawn_loader(&engine));
+        let params = Arc::new(AidaParams::new(F::PARAM_ID_SCHEME));
+        let outputs = Arc::new(PluginOutputs::default());
+        let loader = Arc::new(loader::spawn_loader_with_outputs(
+            &engine,
+            Arc::clone(&outputs),
+        ));
         let drum_bridge = Arc::new(PluginDrumBridge::from_engine(&engine));
         let (tuner_tap, tuner_consumer) = create_tuner_ring(DEFAULT_TUNER_RING_CAPACITY);
         let tuner_poller = Arc::new(PluginTunerPoller::new(tuner_consumer, 48_000));
+        let last_spatial = params.snapshot().spatial;
         Self {
-            params: Arc::new(AidaParams::new(F::PARAM_ID_SCHEME)),
-            outputs: Arc::new(PluginOutputs::default()),
+            params,
+            outputs,
             telemetry: Arc::new(PluginHostTelemetry::default()),
             engine,
             loader,
@@ -797,6 +805,7 @@ impl<F: HostFormat> Default for AidaX<F> {
             tuner_tap,
             tuner_poller,
             last_reported_latency: 0,
+            last_spatial,
             _format: PhantomData,
         }
     }
@@ -876,6 +885,7 @@ impl<F: HostFormat> AidaX<F> {
             .request_model(FileSource::from_state(&model), p.param1, p.param2, false);
         self.loader
             .request_cabinet(FileSource::from_state(&cabinet), sample_rate, false);
+        self.loader.update_spatial_coords(p.spatial);
     }
 }
 
@@ -972,6 +982,7 @@ impl<F: HostFormat> Plugin for AidaX<F> {
             .block_size
             .store(buffer_config.max_buffer_size.max(1), Ordering::Relaxed);
         let snapshot = self.params.snapshot();
+        self.last_spatial = snapshot.spatial;
         self.engine.prepare(
             buffer_config.sample_rate as f64,
             buffer_config.max_buffer_size as usize,
@@ -1007,6 +1018,10 @@ impl<F: HostFormat> Plugin for AidaX<F> {
         let host_pos_beats = transport.pos_beats().filter(|b| b.is_finite());
         self.telemetry.set_host_tempo_bpm(host_bpm);
         let mut snapshot = self.params.snapshot();
+        if snapshot.spatial != self.last_spatial {
+            self.last_spatial = snapshot.spatial;
+            self.loader.notify_spatial_coords_rt(snapshot.spatial);
+        }
         resolve_plugin_drum_host_sync(&mut snapshot, host_bpm, host_pos_beats);
         self.engine.set_params(&snapshot);
         let effective_bpm = host_bpm.unwrap_or_else(|| self.telemetry.manual_bpm());

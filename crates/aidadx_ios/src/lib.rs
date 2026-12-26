@@ -10,12 +10,14 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 pub mod ffi;
+pub mod train_ffi;
 
 pub use aidadx_ui::assets::{
     self, AssetBundleStats, AssetError, FontAssetId, FontDescriptor, PlateAssetId, PlateDescriptor,
     SvgAssetId, SvgDescriptor, FONTS, PLATES, SVGS,
 };
 pub use ffi::*;
+pub use train_ffi::*;
 
 /// Summary of files materialized by [`export_swiftui_bundle`].
 #[derive(Debug, Clone, PartialEq, Eq)]
