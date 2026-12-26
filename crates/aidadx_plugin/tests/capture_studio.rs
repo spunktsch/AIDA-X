@@ -201,8 +201,10 @@ fn m4_capture_drawer_renders_headlessly_without_nan_at_1280_and_960() {
     });
 
     for (w, h) in [(1280.0_f32, 720.0_f32), (960.0_f32, 540.0_f32)] {
-        let mut raw = egui::RawInput::default();
-        raw.screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(w, h)));
+        let raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(w, h))),
+            ..Default::default()
+        };
         let out = ctx.run(raw, |c| {
             app.draw(c, &mut model, &mut NoopEditSink);
         });

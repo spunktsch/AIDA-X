@@ -1118,9 +1118,9 @@ fn oversampling_cpu_load_split_errors_and_drum_host_sync_standalone_override() {
             read_c_string_from(|b, c| unsafe { aidadx_ios_graph_last_model_error(graph, b, c) });
         let c_err =
             read_c_string_from(|b, c| unsafe { aidadx_ios_graph_last_cabinet_error(graph, b, c) });
-        if m_err.is_some() && c_err.is_some() {
-            assert!(m_err.unwrap().contains("missing_model.json"));
-            assert!(c_err.unwrap().contains("missing_cab.wav"));
+        if let (Some(m), Some(c)) = (m_err, c_err) {
+            assert!(m.contains("missing_model.json"));
+            assert!(c.contains("missing_cab.wav"));
             assert!(
                 read_c_string_from(|b, c| unsafe { aidadx_ios_graph_last_load_error(graph, b, c) })
                     .is_some()
@@ -1271,9 +1271,11 @@ fn drum_c_abi_kit_sample_midi_resampling_ram_cap_and_v3_state_round_trip() {
     assert!(decoded_pat.cell(DrumPad::China, 0, 3).is_active());
 
     // 3. Config JSON get/set
-    let mut cfg = DrumRuntimeConfig::default();
-    cfg.count_in = true;
-    cfg.bpm_locked = true;
+    let mut cfg = DrumRuntimeConfig {
+        count_in: true,
+        bpm_locked: true,
+        ..Default::default()
+    };
     cfg.pads[DrumPad::Snare.index()].vol_db = -2.5;
     let cfg_json = CString::new(cfg.to_json().unwrap()).unwrap();
     assert!(unsafe { aidadx_ios_graph_drum_set_config_json(graph, cfg_json.as_ptr()) });
