@@ -560,6 +560,8 @@ pub struct TransportContext {
     pub tempo_bpm: Option<f64>,
     /// Whether host transport playback is currently rolling.
     pub is_playing: bool,
+    /// Current host song position in quarter-note beats, if provided by the DAW.
+    pub pos_beats: Option<f64>,
 }
 
 /// Complete Stereo Delay parameter snapshot (`40..=55`).

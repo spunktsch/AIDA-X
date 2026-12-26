@@ -28,13 +28,17 @@ fn ios_xcodegen_plists_and_swift_sources_match_auv3_and_ffi_contracts() {
     assert!(auv3_plist.contains("<string>AIDA</string>"));
     assert!(auv3_plist.contains("<integer>66048</integer>"));
 
-    // 3. `AUParameterTree` builder uses single-source Rust introspection (`0..=23` + `24..=75`).
+    // 3. `AUParameterTree` builder uses single-source Rust introspection (`0..=23` + `24..=86`).
     let tree_swift =
         fs::read_to_string(ios_root.join("Shared/Audio/AidaParameterTreeBuilder.swift")).unwrap();
     assert!(tree_swift.contains("aidadx_ios_param_count()"));
     assert!(tree_swift.contains("aidadx_ios_param_descriptor("));
     assert!(tree_swift.contains("aidadx_ios_extended_param_count()"));
     assert!(tree_swift.contains("aidadx_ios_extended_param_descriptor("));
+    assert!(tree_swift.contains("oversamplingAddress: AUParameterAddress = 76"));
+    assert!(tree_swift.contains("case 0...23, 76:"));
+    assert!(tree_swift.contains("case 77...86:"));
+    assert!(tree_swift.contains("withIdentifier: \"drums\""));
     assert!(tree_swift.contains("AUParameterTree.createParameter("));
     assert!(tree_swift.contains("AUParameterTree.createGroup("));
 
@@ -43,6 +47,11 @@ fn ios_xcodegen_plists_and_swift_sources_match_auv3_and_ffi_contracts() {
     assert!(au_swift.contains("aidadx_ios_graph_latency_samples("));
     assert!(au_swift.contains("aidadx_ios_graph_poll_telemetry("));
     assert!(au_swift.contains("aidadx_ios_graph_set_manual_bpm("));
+    assert!(au_swift.contains("aidadx_ios_graph_drum_audition_pad("));
+    assert!(au_swift.contains("aidadx_ios_graph_last_model_error("));
+    assert!(au_swift.contains("aidadx_ios_graph_last_cabinet_error("));
+    assert!(au_swift.contains("func configureStandaloneInputChannels("));
+    assert!(au_swift.contains("var onExternalStateRestored:"));
 
     // 4. Every `aidadx_ios_*` C-ABI call in Swift/ObjC sources is declared in `aidadx_ios.h`.
     for rel in [
@@ -51,6 +60,9 @@ fn ios_xcodegen_plists_and_swift_sources_match_auv3_and_ffi_contracts() {
         "Shared/Audio/AidaAudioUnit.swift",
         "Shared/UI/AidaTheme.swift",
         "Shared/UI/AidaViewModel.swift",
+        "Shared/UI/AidaLandscapeAmpHeadView.swift",
+        "Shared/UI/AidaLandscapeOverlaysView.swift",
+        "Shared/UI/AidaDrumBayView.swift",
     ] {
         let content = fs::read_to_string(ios_root.join(rel)).unwrap();
         for token in content.split(|c: char| !c.is_ascii_alphanumeric() && c != '_') {
@@ -67,16 +79,19 @@ fn ios_xcodegen_plists_and_swift_sources_match_auv3_and_ffi_contracts() {
     let picker_swift =
         fs::read_to_string(ios_root.join("Shared/UI/AidaDocumentPicker.swift")).unwrap();
     assert!(picker_swift.contains("UIDocumentPickerViewController"));
+    assert!(picker_swift.contains("func retainAccess("));
 
     let widgets_swift =
         fs::read_to_string(ios_root.join("Shared/UI/AidaTouchWidgets.swift")).unwrap();
     assert!(widgets_swift.contains("minHeight: 44"));
-    assert!(widgets_swift.contains("minWidth: 64, minHeight: 92"));
+    assert!(widgets_swift.contains("minWidth: compactMode ? (dialSize < 30 ? max(dialSize * 0.95, 34) : max(dialSize * 1.05, 42)) : 64"));
+    assert!(widgets_swift.contains("minHeight: compactMode ? (dialSize < 30 ? max(dialSize * 1.35, 44) : max(dialSize * 1.45, 58)) : 92"));
 
     let session_swift =
         fs::read_to_string(ios_root.join("Shared/Audio/AidaStandaloneAudioManager.swift")).unwrap();
     assert!(session_swift.contains(".playAndRecord"));
     assert!(session_swift.contains("setPreferredIOBufferDuration"));
+    assert!(session_swift.contains("[64, 128, 256, 512, 1024]"));
 
     // 6. Compact iOS shell contracts (`TICKET-040`)
     let shell_swift =
@@ -84,7 +99,8 @@ fn ios_xcodegen_plists_and_swift_sources_match_auv3_and_ffi_contracts() {
     let theme_swift = fs::read_to_string(ios_root.join("Shared/UI/AidaTheme.swift")).unwrap();
     let vm_swift = fs::read_to_string(ios_root.join("Shared/UI/AidaViewModel.swift")).unwrap();
     assert!(shell_swift.contains("AidaSignalChainStrip"));
-    assert!(shell_swift.contains("AidaAxMonogramShape"));
+    assert!(shell_swift.contains("baffleHeroBanner"));
+    assert!(shell_swift.contains("ipadStudioStage"));
     assert!(shell_swift.contains("\"Rigs\""));
     assert!(shell_swift.contains("\"Tuner\""));
     assert!(shell_swift.contains("\"Tap\""));
@@ -144,6 +160,77 @@ fn ios_xcodegen_plists_and_swift_sources_match_auv3_and_ffi_contracts() {
     let project_yml = fs::read_to_string(ios_root.join("project.yml")).unwrap();
     assert!(project_yml.contains("AVKit.framework"));
 
-    assert!(repo_root.join("scripts/build-ios.sh").is_file());
+    // 9. Standalone iOS physical-device readiness, signing & mono/stereo pull contracts
+    let assets_root_json =
+        fs::read_to_string(ios_root.join("AidaXApp/Assets.xcassets/Contents.json")).unwrap();
+    assert!(assets_root_json.contains("\"version\""));
+    let appicon_json = fs::read_to_string(
+        ios_root.join("AidaXApp/Assets.xcassets/AppIcon.appiconset/Contents.json"),
+    )
+    .unwrap();
+    assert!(appicon_json.contains("AppIcon-1024.png"));
+    assert!(ios_root
+        .join("AidaXApp/Assets.xcassets/AppIcon.appiconset/AppIcon-1024.png")
+        .is_file());
+
+    assert!(project_yml.contains("CODE_SIGN_STYLE: Automatic"));
+    assert!(!project_yml.contains("DEVELOPMENT_TEAM"));
+    assert!(!project_yml.contains("PROVISIONING_PROFILE_SPECIFIER"));
+    assert!(project_yml.contains("schemes:\n  AidaXApp:"));
+
+    for ent in [
+        "AidaXApp/AidaXApp.entitlements",
+        "AidaXAUv3/AidaXAUv3.entitlements",
+    ] {
+        let content = fs::read_to_string(ios_root.join(ent)).unwrap();
+        assert!(
+            !content.contains("com.apple.security.application-groups"),
+            "{ent} should not require com.apple.security.application-groups for Personal Team signing"
+        );
+    }
+
+    assert!(au_swift.contains("override var canProcessInPlace: Bool { false }"));
+    let kernel_h =
+        fs::read_to_string(ios_root.join("Shared/Bridging/AidaRealtimeKernel.h")).unwrap();
+    assert!(kernel_h.contains("#define kAidaMaxInputChannels 16"));
+    let kernel_m =
+        fs::read_to_string(ios_root.join("Shared/Bridging/AidaRealtimeKernel.m")).unwrap();
+    assert!(kernel_m.contains("scratch->input_channels"));
+    assert!(kernel_m.contains("(scratch->input_channels >= 2) ? 2 : 1"));
+    assert!(kernel_m.contains("aidadx_ios_graph_set_transport_ex("));
+
+    // 10. Landscape Comp 3, Drum Machine (`77..=86`), Oversampling (`76`), XcodeGen plist safety & AidaXTests
+    for rel in [
+        "Shared/UI/AidaLandscapeAmpHeadView.swift",
+        "Shared/UI/AidaLandscapeOverlaysView.swift",
+        "Shared/UI/AidaDrumBayView.swift",
+        "Tests/AidaXParityTests.swift",
+    ] {
+        assert!(
+            ios_root.join(rel).is_file(),
+            "missing required iOS source/test file: {rel}"
+        );
+    }
+
+    let landscape_swift =
+        fs::read_to_string(ios_root.join("Shared/UI/AidaLandscapeAmpHeadView.swift")).unwrap();
+    assert!(landscape_swift.contains("AidaStageLayout"));
+    assert!(landscape_swift.contains("AidaDrumBayOverlay"));
+    assert!(landscape_swift.contains("AidaGateBayOverlay"));
+    assert!(landscape_swift.contains("AidaDelayBayOverlay"));
+    assert!(landscape_swift.contains("AidaReverbBayOverlay"));
+
+    assert!(vm_swift.contains("public static let oversampling: UInt32 = 76"));
+    assert!(vm_swift.contains("public static let drumPlay: UInt32 = 77"));
+    assert!(vm_swift.contains("public static let drumPatternIdx: UInt32 = 86"));
+
+    assert!(project_yml.contains("AidaXTests:"));
+    assert!(project_yml.contains("type: bundle.unit-test"));
+    assert!(project_yml.contains("INFOPLIST_FILE: AidaXApp/Info.plist"));
+    assert!(project_yml.contains("INFOPLIST_FILE: AidaXAUv3/Info.plist"));
+    assert!(!project_yml.contains("\n    info:\n"));
+
+    let build_sh = fs::read_to_string(repo_root.join("scripts/build-ios.sh")).unwrap();
+    assert!(build_sh.contains("SIM_ARCH_ARGS=(ARCHS=arm64 ONLY_ACTIVE_ARCH=NO)"));
     assert!(ios_root.join("project.yml").is_file());
 }

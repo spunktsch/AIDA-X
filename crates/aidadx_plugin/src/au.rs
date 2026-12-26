@@ -2,10 +2,10 @@
 //! generator (`TICKET-009`).
 //!
 //! Reproduces the C++/DPF Audio Unit v2 identity (`type = 'aufx'`, `subtype = 'aida'`,
-//! `manufacturer = 'Aida'`, `factoryFunction = "PluginAUFactory"`), exposes all 76 parameters
+//! `manufacturer = 'Aida'`, `factoryFunction = "PluginAUFactory"`), exposes all 86 parameters
 //! (legacy `0..=20` automatable inputs with parameter `17` mapped to `"Bypass"`, `21..=23`
-//! `MeterReadOnly` outputs, plus extended `24..=34` Gate, `35..=39` Tuner, `40..=55` Delay, and
-//! `56..=75` Reverb), supports `{1, 1}` mono and `{2, 2}` stereo non-interleaved 32-bit
+//! `MeterReadOnly` outputs, plus extended `24..=34` Gate, `35..=39` Tuner, `40..=55` Delay,
+//! `56..=75` Reverb, and `77..=86` Drums with slot `76` reserved), supports `{1, 1}` mono and `{2, 2}` stereo non-interleaved 32-bit
 //! float streams, implements 100% DPF-compatible `ClassInfo` (`CFDictionary`) state save/restore
 //! for seamless Logic Pro / GarageBand session migration, and embeds the Comp 3 Metal `wgpu` +
 //! `egui` editor on macOS via `kAudioUnitProperty_CocoaUI` (`CocoaAUView_aufx_aida_Aida`).
@@ -18,6 +18,9 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
+use aidadx_core::pipeline::drums::{
+    DRUM_PARAMETERS, DRUM_PARAM_COUNT, DRUM_PATTERN_IDX_ID, DRUM_PLAY_ID,
+};
 use aidadx_core::pipeline::{
     create_tuner_ring, AidaEngine, ExtendedParamDescriptor, ParamSnapshot, ParameterIndex,
     TransportContext, TunerConsumer, TunerProcessor, TunerTap, TunerTelemetrySnapshot,
@@ -50,33 +53,34 @@ pub const AU_COCOA_VIEW_CLASS_NAME: &str = "CocoaAUView_aufx_aida_Aida";
 
 /// Legacy DPF parameter count (`0..=20` inputs + `21..=23` read-only meter outputs).
 pub const AU_LEGACY_PARAMETER_COUNT: usize = PARAMETERS.len();
-/// Extended parameter count (`24..=34` Gate + `35..=39` Tuner + `40..=55` Delay + `56..=75`
-/// Reverb + `86..=92` Spatial IR).
+/// Extended parameter count (`24..=34` Gate + `35..=39` Tuner + `40..=55` Delay + `56..=75` Reverb
+/// + `77..=86` Drums + `87..=93` Spatial IR; slot `76` reserved for `OVERSAMPLING_ID`).
 pub const AU_EXTENDED_PARAMETER_COUNT: usize = GATE_PARAM_COUNT
     + TUNER_PARAM_COUNT
     + DELAY_PARAM_COUNT
     + REVERB_PARAM_COUNT
+    + DRUM_PARAM_COUNT
     + SPATIAL_IR_INPUT_PARAM_COUNT;
-/// Total parameter count exposed to Audio Unit hosts (`24` legacy + `59` extended = `83`).
+/// Total parameter count exposed to Audio Unit hosts (`24` legacy + `69` extended = `93`).
 pub const AU_TOTAL_PARAMETERS: usize = AU_LEGACY_PARAMETER_COUNT + AU_EXTENDED_PARAMETER_COUNT;
-/// Canonical IDs of the 59 extended AU parameters (`24..=34`, `35..=39`, `40..=55`, `56..=75`,
-/// `86..=92`).
+/// Canonical IDs of the 69 extended AU parameters (`24..=34`, `35..=39`, `40..=55`, `56..=75`,
+/// `77..=86`, `87..=93`).
 pub const AU_EXTENDED_PARAMETER_IDS: [u32; AU_EXTENDED_PARAMETER_COUNT] = [
     24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47,
     48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71,
-    72, 73, 74, 75, 86, 87, 88, 89, 90, 91, 92,
+    72, 73, 74, 75, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93,
 ];
-/// Canonical IDs of all 83 AU parameters (`0..=23`, `24..=34`, `35..=39`, `40..=55`, `56..=75`,
-/// `86..=92`) returned by `kAudioUnitProperty_ParameterList`.
+/// Canonical IDs of all 93 AU parameters (`0..=23`, `24..=34`, `35..=39`, `40..=55`, `56..=75`,
+/// `77..=86`, `87..=93`) returned by `kAudioUnitProperty_ParameterList`.
 pub const AU_PARAMETER_IDS: [u32; AU_TOTAL_PARAMETERS] = [
     0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25,
     26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49,
     50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73,
-    74, 75, 86, 87, 88, 89, 90, 91, 92,
+    74, 75, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93,
 ];
 
 /// Returns `true` when `id` is a valid canonical AU parameter ID (`0..=23`, `24..=34`, `35..=39`,
-/// `40..=55`, `56..=75`, `86..=92`).
+/// `40..=55`, `56..=75`, `77..=86`, `87..=93`). Slot `76` is intentionally unassigned.
 #[inline]
 pub const fn is_valid_au_param_id(id: u32) -> bool {
     id < AU_LEGACY_PARAMETER_COUNT as u32
@@ -84,11 +88,12 @@ pub const fn is_valid_au_param_id(id: u32) -> bool {
         || (id >= TUNER_ACTIVE_ID && id <= TUNER_ACCIDENTALS_ID)
         || (id >= DELAY_BYPASS_ID && id <= DELAY_TRAILS_ID)
         || (id >= REVERB_BYPASS_ID && id <= REVERB_TRAILS_ID)
+        || (id >= DRUM_PLAY_ID && id <= DRUM_PATTERN_IDX_ID)
         || (id >= IR1_DIST_ID && id <= IR_BLEND_ID)
 }
 
 /// Returns the static [`ExtendedParamDescriptor`] for an extended AU parameter ID (`24..=34`,
-/// `35..=39`, `40..=55`, `56..=75`, or `86..=92`), or `None` for legacy/gap IDs.
+/// `35..=39`, `40..=55`, `56..=75`, `77..=86`, or `87..=93`), or `None` for legacy/gap IDs.
 #[inline]
 pub fn extended_descriptor(id: u32) -> Option<&'static ExtendedParamDescriptor> {
     if (GATE_BYPASS_ID..=GATE_LOOKAHEAD_ID).contains(&id) {
@@ -99,6 +104,8 @@ pub fn extended_descriptor(id: u32) -> Option<&'static ExtendedParamDescriptor> 
         Some(&DELAY_PARAMETERS[(id - DELAY_BYPASS_ID) as usize])
     } else if (REVERB_BYPASS_ID..=REVERB_TRAILS_ID).contains(&id) {
         Some(&REVERB_PARAMETERS[(id - REVERB_BYPASS_ID) as usize])
+    } else if (DRUM_PLAY_ID..=DRUM_PATTERN_IDX_ID).contains(&id) {
+        Some(&DRUM_PARAMETERS[(id - DRUM_PLAY_ID) as usize])
     } else if (IR1_DIST_ID..=IR_BLEND_ID).contains(&id) {
         Some(&SPATIAL_IR_INPUT_PARAMETERS[(id - IR1_DIST_ID) as usize])
     } else {
@@ -136,6 +143,20 @@ pub fn au_enum_value_strings(elem: u32) -> Option<&'static [&'static str]> {
             "Cathedral",
         ]),
         58 => Some(&["1970s", "1980s", "NOW"]),
+        85 => Some(&["0.5x", "1x", "2x"]),
+        86 => Some(&[
+            "Classic Rock 4/4",
+            "Hard Rock Driving",
+            "Punk / D-Beat",
+            "Thrash Gallop",
+            "Double-Kick Metal",
+            "Metalcore Breakdown",
+            "Blast Beat",
+            "Doom / Stoner",
+            "Prog Metal 7/8",
+            "Metronome Click",
+            "Custom",
+        ]),
         _ => None,
     }
 }
@@ -1792,12 +1813,18 @@ impl AuPluginCore {
                             "Sharp".to_owned()
                         }
                     }
-                    41 | 44 => {
+                    41 | 44 | 85 | 86 => {
                         let labels = au_enum_value_strings(req.in_param_id).unwrap_or(&[]);
                         if labels.is_empty() {
                             format!("{val:.3}")
                         } else {
-                            let default_idx = if req.in_param_id == 41 { 1 } else { 7 };
+                            let default_idx = match req.in_param_id {
+                                41 => 1,
+                                44 => 7,
+                                85 => 1,
+                                86 => 4,
+                                _ => 0,
+                            };
                             let idx = if val.is_finite() {
                                 val.round().clamp(0.0, (labels.len() - 1) as f32) as usize
                             } else {
@@ -2543,21 +2570,23 @@ impl AuPluginCore {
         }
 
         self.sync_params_from_bridge();
-        let params = self.params_rt;
+        let mut params = self.params_rt;
         if params.tuner.active {
             self.tuner_tap.push_slice(&self.scratch_mono[..frames]);
         }
-        self.engine.set_params(&params);
         let mut tempo_bpm: Option<f64> = None;
+        let mut host_pos_beats: Option<f64> = None;
         let mut is_playing = false;
         if let Some(proc_fn) = self.host_callbacks.beat_and_tempo_proc {
             let mut beat: f64 = 0.0;
             let mut tempo: f64 = 0.0;
-            if proc_fn(self.host_callbacks.host_user_data, &mut beat, &mut tempo) == NO_ERR
-                && tempo.is_finite()
-                && tempo > 0.0
-            {
-                tempo_bpm = Some(tempo);
+            if proc_fn(self.host_callbacks.host_user_data, &mut beat, &mut tempo) == NO_ERR {
+                if tempo.is_finite() && tempo > 0.0 {
+                    tempo_bpm = Some(tempo);
+                }
+                if beat.is_finite() {
+                    host_pos_beats = Some(beat);
+                }
             }
         }
         if let Some(proc_fn) = self.host_callbacks.transport_state_proc {
@@ -2601,10 +2630,15 @@ impl AuPluginCore {
                 is_playing = playing != 0;
             }
         }
+        if tempo_bpm.is_none() && host_pos_beats.is_none() {
+            params.drums.host_sync = false;
+        }
+        self.engine.set_params(&params);
         self.telemetry.set_host_tempo_bpm(tempo_bpm);
         self.engine.set_transport(TransportContext {
             tempo_bpm: Some(tempo_bpm.unwrap_or_else(|| self.telemetry.manual_bpm())),
             is_playing,
+            pos_beats: host_pos_beats,
         });
         if num_channels >= 2 {
             self.scratch_right[..frames].copy_from_slice(&self.scratch_mono[..frames]);
@@ -3083,8 +3117,8 @@ mod macos_cf {
     use std::ptr;
 
     use aidadx_core::pipeline::{
-        ParamSnapshot, ParameterIndex, DELAY_PARAMETERS, GATE_PARAMETERS, PARAMETERS,
-        REVERB_PARAMETERS, TUNER_PARAMETERS,
+        ParamSnapshot, ParameterIndex, DELAY_PARAMETERS, DRUM_PARAMETERS, GATE_PARAMETERS,
+        PARAMETERS, REVERB_PARAMETERS, TUNER_PARAMETERS,
     };
 
     use super::{
@@ -3470,6 +3504,7 @@ mod macos_cf {
                     .chain(TUNER_PARAMETERS.iter())
                     .chain(DELAY_PARAMETERS.iter())
                     .chain(REVERB_PARAMETERS.iter())
+                    .chain(DRUM_PARAMETERS.iter())
                     .chain(SPATIAL_IR_INPUT_PARAMETERS.iter())
                 {
                     let val: f32 = snap.params.get_extended_param(desc.id).unwrap_or(desc.default);
@@ -3646,6 +3681,7 @@ mod macos_cf {
                             .chain(TUNER_PARAMETERS.iter())
                             .chain(DELAY_PARAMETERS.iter())
                             .chain(REVERB_PARAMETERS.iter())
+                            .chain(DRUM_PARAMETERS.iter())
                             .chain(SPATIAL_IR_INPUT_PARAMETERS.iter())
                         {
                             if desc.symbol == sym {

@@ -1,18 +1,13 @@
 import SwiftUI
 import UIKit
 
-/// Silkscreen dial numeral variants matching desktop `DialScaleStyle`.
-public enum AidaDialScaleStyle {
-    case zeroToTen
-    case centerZero
-    case ticksOnly
-}
-
-/// Touch-optimized (`>= 64x94pt` hit target, `62pt` default dial) Comp 3 two-tier cream-ivory
-/// Bakelite rotary knob (`knob-cream`) with stationary world-space lighting, 11 radial ticks,
-/// optional `warnAbove` amber safety arc (Delay Feedback `> 100%`), optional outer sidechain
-/// key ring (Gate Threshold), vertical drag with horizontal fine-adjust (`0.3x` when dragging
-/// sideways `> 40pt`), double-tap reset, and VoiceOver adjustable actions (`TICKET-011`, `TICKET-041`).
+/// Touch-optimized (`>= 64x94pt` standard hit target, or scaled `compactMode` for Landscape
+/// faceplate & Comp 3 bays) two-tier cream-ivory Bakelite rotary knob (`knob-cream`) with
+/// stationary world-space lighting, 11 radial ticks, `DialScaleStyle` numerals (`0` for
+/// `.centerZero`; `0`, `5`, `10` for `.zeroToTen`), optional `warnAbove` amber safety arc
+/// (Delay Feedback `> 100%`), optional outer sidechain key ring (Gate Threshold), vertical drag
+/// with horizontal fine-adjust (`0.3x` when dragging horizontally `> 28pt`), double-tap reset,
+/// and VoiceOver adjustable actions (`TICKET-011`, `TICKET-041`).
 public struct AidaTouchRotaryKnob: View {
     @ObservedObject var viewModel: AidaViewModel
     let address: UInt32
@@ -22,9 +17,11 @@ public struct AidaTouchRotaryKnob: View {
     var accentColor: Color = AidaTheme.meterGreen
     var warnAbove: Float? = nil
     var keyRingNormalized: Double? = nil
+    var compactMode: Bool = false
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var dragStartNormalized: Double?
+    @State private var isDragging: Bool = false
 
     public init(
         viewModel: AidaViewModel,
@@ -34,7 +31,8 @@ public struct AidaTouchRotaryKnob: View {
         dialSize: CGFloat = 62.0,
         accentColor: Color = AidaTheme.meterGreen,
         warnAbove: Float? = nil,
-        keyRingNormalized: Double? = nil
+        keyRingNormalized: Double? = nil,
+        compactMode: Bool = false
     ) {
         self.viewModel = viewModel
         self.address = addr.rawValue
@@ -44,6 +42,7 @@ public struct AidaTouchRotaryKnob: View {
         self.accentColor = accentColor
         self.warnAbove = warnAbove
         self.keyRingNormalized = keyRingNormalized
+        self.compactMode = compactMode
     }
 
     public init(
@@ -54,7 +53,8 @@ public struct AidaTouchRotaryKnob: View {
         dialSize: CGFloat = 62.0,
         accentColor: Color = AidaTheme.meterGreen,
         warnAbove: Float? = nil,
-        keyRingNormalized: Double? = nil
+        keyRingNormalized: Double? = nil,
+        compactMode: Bool = false
     ) {
         self.viewModel = viewModel
         self.address = address
@@ -64,6 +64,7 @@ public struct AidaTouchRotaryKnob: View {
         self.accentColor = accentColor
         self.warnAbove = warnAbove
         self.keyRingNormalized = keyRingNormalized
+        self.compactMode = compactMode
     }
 
     public var body: some View {
@@ -74,13 +75,20 @@ public struct AidaTouchRotaryKnob: View {
         let effectiveAccent: Color = isWarning ? AidaTheme.warnAmber : accentColor
         let norm = viewModel.normalizedValue(address: address)
         let angleDegrees = -135.0 + norm * 270.0
+        let canvasSide = dialSize * 1.32
+        let labelFontSize: CGFloat = compactMode
+            ? (dialSize < 30 ? max(dialSize * 0.28, 6.5) : max(min(dialSize * 0.19, 11.0), 9.0))
+            : 11.0
+        let readoutFontSize: CGFloat = compactMode
+            ? (dialSize < 30 ? max(dialSize * 0.26, 6.5) : max(min(dialSize * 0.18, 11.0), 9.0))
+            : 11.0
 
-        VStack(spacing: 3) {
+        VStack(spacing: compactMode ? 1.5 : 3) {
             ZStack {
-                // 11 radial silkscreened ticks illuminating up to `norm` + optional key ring / warn arc
+                // 11 radial silkscreened ticks illuminating up to `norm` + optional key ring / warn arc / scale numerals
                 Canvas { context, size in
                     let center = CGPoint(x: size.width * 0.5, y: size.height * 0.5)
-                    let unit = size.width / 92.0
+                    let unit = size.width / 96.0
 
                     if let keyNorm = keyRingNormalized {
                         let clamped = min(max(keyNorm, 0.0), 1.0)
@@ -88,7 +96,7 @@ public struct AidaTouchRotaryKnob: View {
                             var keyPath = Path()
                             keyPath.addArc(
                                 center: center,
-                                radius: 42.5 * unit,
+                                radius: 43.0 * unit,
                                 startAngle: .degrees(-225.0),
                                 endAngle: .degrees(-225.0 + clamped * 270.0),
                                 clockwise: false
@@ -109,7 +117,7 @@ public struct AidaTouchRotaryKnob: View {
                             var warnPath = Path()
                             warnPath.addArc(
                                 center: center,
-                                radius: 41.8 * unit,
+                                radius: 42.2 * unit,
                                 startAngle: .degrees(-225.0 + warnNorm * 270.0),
                                 endAngle: .degrees(45.0),
                                 clockwise: false
@@ -128,7 +136,7 @@ public struct AidaTouchRotaryKnob: View {
                         let rad = (deg - 90.0) * .pi / 180.0
                         let isMajor = (i % 5 == 0)
                         let rIn = 33.0 * unit
-                        let rOut = (isMajor ? 39.0 : 36.6) * unit
+                        let rOut = (isMajor ? 39.2 : 36.6) * unit
                         let p1 = CGPoint(
                             x: center.x + CGFloat(cos(rad)) * rIn,
                             y: center.y + CGFloat(sin(rad)) * rIn
@@ -148,17 +156,47 @@ public struct AidaTouchRotaryKnob: View {
                         context.stroke(
                             path,
                             with: .color(color),
-                            lineWidth: isMajor ? 1.6 : 1.15
+                            lineWidth: isMajor ? max(1.4 * unit, 1.1) : max(1.0 * unit, 0.9)
                         )
                     }
+
+                    // Silkscreened scale numerals matching Rust `draw_knob_silkscreen_scale`
+                    let numColor = locked ? AidaTheme.knobLocked : AidaTheme.dialNumeralStroke
+                    let numSize = max(7.6 * unit, dialSize < 30 ? 5.5 : 7.0)
+                    let numRadius = 45.2 * unit
+
+                    func drawScaleNumeral(_ text: String, deg: Double) {
+                        let rad = (deg - 90.0) * .pi / 180.0
+                        let pt = CGPoint(
+                            x: center.x + CGFloat(cos(rad)) * numRadius,
+                            y: center.y + CGFloat(sin(rad)) * numRadius
+                        )
+                        let resolved = context.resolve(
+                            Text(text)
+                                .font(.system(size: numSize, weight: .semibold, design: .monospaced))
+                                .foregroundColor(numColor)
+                        )
+                        context.draw(resolved, at: pt, anchor: .center)
+                    }
+
+                    switch scaleStyle {
+                    case .centerZero:
+                        drawScaleNumeral("0", deg: 0.0)
+                    case .zeroToTen:
+                        drawScaleNumeral("0", deg: -135.0)
+                        drawScaleNumeral("5", deg: 0.0)
+                        drawScaleNumeral("10", deg: 135.0)
+                    case .ticksOnly:
+                        break
+                    }
                 }
-                .frame(width: dialSize * 1.28, height: dialSize * 1.28)
+                .frame(width: canvasSide, height: canvasSide)
 
                 // Stationary dark recessed hardware collar (`#120F0A`)
                 Circle()
                     .fill(Color(red: 0x12 / 255.0, green: 0x0F / 255.0, blue: 0x0A / 255.0))
                     .frame(width: dialSize * 0.80, height: dialSize * 0.80)
-                    .shadow(color: .black.opacity(0.65), radius: 4, x: 0, y: 3)
+                    .shadow(color: .black.opacity(locked ? 0.40 : 0.65), radius: compactMode ? 2.5 : 4, x: 0, y: compactMode ? 2 : 3)
 
                 // Rotating delit 3D cream fluted Bakelite hardware plate
                 Image(uiImage: AidaTheme.plateUIImage(.knobCream))
@@ -188,35 +226,54 @@ public struct AidaTouchRotaryKnob: View {
                     .frame(width: dialSize * 0.78, height: dialSize * 0.78)
                     .allowsHitTesting(false)
             }
-            .frame(width: max(dialSize * 1.28, 60), height: max(dialSize * 1.24, 58))
+            .frame(
+                width: compactMode ? canvasSide : max(canvasSide, 60),
+                height: compactMode ? dialSize * 1.18 : max(dialSize * 1.24, 58)
+            )
 
             Text(label)
-                .font(AidaTheme.silkscreenFont(11, weight: .bold))
+                .font(compactMode
+                    ? AidaTheme.compactSilkscreenFont(labelFontSize, weight: .bold)
+                    : AidaTheme.silkscreenFont(labelFontSize, weight: .bold))
                 .foregroundStyle(locked ? AidaTheme.knobLocked : AidaTheme.silkscreenIvory)
                 .lineLimit(1)
-                .minimumScaleFactor(0.85)
+                .minimumScaleFactor(0.8)
 
             Text(viewModel.formattedReadout(address: address))
-                .font(AidaTheme.monoReadoutFont(11))
-                .foregroundStyle(locked ? AidaTheme.knobLocked : (isWarning ? AidaTheme.warnAmber : AidaTheme.silkscreenBrass))
+                .font(compactMode
+                    ? AidaTheme.compactMonoFont(readoutFontSize)
+                    : AidaTheme.monoReadoutFont(readoutFontSize))
+                .foregroundStyle(
+                    locked
+                        ? AidaTheme.knobLocked
+                        : (isWarning
+                            ? AidaTheme.warnAmber
+                            : (isDragging ? AidaTheme.acidLimeBright : AidaTheme.silkscreenBrass))
+                )
                 .lineLimit(1)
+                .minimumScaleFactor(0.8)
         }
-        .frame(minWidth: 64, minHeight: 92)
+        .frame(
+            minWidth: compactMode ? (dialSize < 30 ? max(dialSize * 0.95, 34) : max(dialSize * 1.05, 42)) : 64,
+            minHeight: compactMode ? (dialSize < 30 ? max(dialSize * 1.35, 44) : max(dialSize * 1.45, 58)) : 92
+        )
         .contentShape(Rectangle())
         .gesture(
             DragGesture(minimumDistance: 1)
                 .onChanged { value in
                     guard !locked else { return }
+                    isDragging = true
                     let base = dragStartNormalized ?? viewModel.normalizedValue(address: address)
                     if dragStartNormalized == nil {
                         dragStartNormalized = base
                     }
-                    let fineScale = abs(value.translation.width) > 40.0 ? 0.30 : 1.0
+                    let fineScale = abs(value.translation.width) > 28.0 ? 0.30 : 1.0
                     let delta = Double(-value.translation.height / 140.0) * fineScale
                     viewModel.setNormalizedValue(address: address, normalized: base + delta)
                 }
                 .onEnded { _ in
                     dragStartNormalized = nil
+                    isDragging = false
                 }
         )
         .onTapGesture(count: 2) {
@@ -242,6 +299,498 @@ public struct AidaTouchRotaryKnob: View {
         }
     }
 }
+
+// MARK: - Reusable Comp 3 Hardware & Studio Chrome Widgets
+
+/// Exact vertical UV 3-slice hardware plate renderer matching `crates/aidadx_ui/src/widgets.rs::paint_textured_rect_uv`.
+/// Keeps the handle/tolex, baffle mosaic (`AX`), and bronze faceplate crisp at 1:1 natural
+/// ratios across any `AidaStageLayout` viewport aspect.
+public struct AidaComp3ThreeSlicePlate: View {
+    let plate: AidaTheme.HardwarePlate
+    let topUVEnd: CGFloat
+    let bottomUVStart: CGFloat
+    let topSliceHeight: CGFloat
+    let bottomSliceHeight: CGFloat
+    var midUVStart: CGFloat? = nil
+    var midUVEnd: CGFloat? = nil
+    var bottomUVEnd: CGFloat = 1.0
+    var topUVStart: CGFloat = 0.0
+
+    public init(
+        plate: AidaTheme.HardwarePlate,
+        topUVStart: CGFloat = 0.0,
+        topUVEnd: CGFloat,
+        midUVStart: CGFloat? = nil,
+        midUVEnd: CGFloat? = nil,
+        bottomUVStart: CGFloat,
+        bottomUVEnd: CGFloat = 1.0,
+        topSliceHeight: CGFloat,
+        bottomSliceHeight: CGFloat
+    ) {
+        self.plate = plate
+        self.topUVStart = topUVStart
+        self.topUVEnd = topUVEnd
+        self.midUVStart = midUVStart
+        self.midUVEnd = midUVEnd
+        self.bottomUVStart = bottomUVStart
+        self.bottomUVEnd = bottomUVEnd
+        self.topSliceHeight = topSliceHeight
+        self.bottomSliceHeight = bottomSliceHeight
+    }
+
+    public var body: some View {
+        let baseImg = AidaTheme.plateUIImage(plate)
+        let mStart = midUVStart ?? topUVEnd
+        let mEnd = midUVEnd ?? bottomUVStart
+
+        GeometryReader { geo in
+            let w = max(geo.size.width, 1)
+            let h = max(geo.size.height, 1)
+            let topH = min(max(topSliceHeight, 0), h)
+            let botH = min(max(bottomSliceHeight, 0), max(h - topH, 0))
+            let midH = max(h - topH - botH, 0)
+
+            VStack(spacing: 0) {
+                if topH > 0, let slice = Self.croppedSlice(from: baseImg, uvTop: topUVStart, uvBottom: topUVEnd) {
+                    Image(uiImage: slice)
+                        .resizable()
+                        .interpolation(.high)
+                        .frame(width: w, height: topH)
+                }
+                if midH > 0, let slice = Self.croppedSlice(from: baseImg, uvTop: mStart, uvBottom: mEnd) {
+                    Image(uiImage: slice)
+                        .resizable()
+                        .interpolation(.high)
+                        .frame(width: w, height: midH)
+                }
+                if botH > 0, let slice = Self.croppedSlice(from: baseImg, uvTop: bottomUVStart, uvBottom: bottomUVEnd) {
+                    Image(uiImage: slice)
+                        .resizable()
+                        .interpolation(.high)
+                        .frame(width: w, height: botH)
+                }
+            }
+        }
+        .allowsHitTesting(false)
+    }
+
+    private static let cacheLock = NSLock()
+    nonisolated(unsafe) private static var sliceCache: [String: UIImage] = [:]
+
+    private static func croppedSlice(from image: UIImage, uvTop: CGFloat, uvBottom: CGFloat) -> UIImage? {
+        guard let cg = image.cgImage else { return image }
+        let key = "\(cg.hashValue)_\(String(format: "%.5f_%.5f", uvTop, uvBottom))"
+        cacheLock.lock()
+        if let hit = sliceCache[key] {
+            cacheLock.unlock()
+            return hit
+        }
+        cacheLock.unlock()
+
+        let imgW = CGFloat(cg.width)
+        let imgH = CGFloat(cg.height)
+        let y0 = max(min(uvTop, 1.0), 0.0) * imgH
+        let y1 = max(min(uvBottom, 1.0), 0.0) * imgH
+        let sliceH = max(y1 - y0, 1.0)
+        let cropRect = CGRect(x: 0, y: y0, width: imgW, height: sliceH).integral
+        guard let sub = cg.cropping(to: cropRect) else { return image }
+        let result = UIImage(cgImage: sub, scale: image.scale, orientation: image.imageOrientation)
+
+        cacheLock.lock()
+        sliceCache[key] = result
+        cacheLock.unlock()
+        return result
+    }
+}
+
+/// Comp 3 Landscape 3D chrome hex-nut bat toggle switch (`ON/BYP`, `PRE/POST`, `PEAK/BP`)
+/// scaling proportionally inside `AidaStageLayout` (`bat-switch-up` <-> `bat-switch-down`).
+public struct AidaComp3BatSwitch: View {
+    @ObservedObject var viewModel: AidaViewModel
+    let address: UInt32
+    let topPoleLabel: String
+    let bottomPoleLabel: String
+    var invertUpPole: Bool = false
+    var switchSize: CGFloat = 36.0
+    var fontSize: CGFloat = 10.5
+    var minHitWidth: CGFloat = 36.0
+    var minHitHeight: CGFloat = 56.0
+
+    public init(
+        viewModel: AidaViewModel,
+        address: UInt32,
+        topPoleLabel: String,
+        bottomPoleLabel: String,
+        invertUpPole: Bool = false,
+        switchSize: CGFloat = 36.0,
+        fontSize: CGFloat = 10.5,
+        minHitWidth: CGFloat = 36.0,
+        minHitHeight: CGFloat = 56.0
+    ) {
+        self.viewModel = viewModel
+        self.address = address
+        self.topPoleLabel = topPoleLabel
+        self.bottomPoleLabel = bottomPoleLabel
+        self.invertUpPole = invertUpPole
+        self.switchSize = switchSize
+        self.fontSize = fontSize
+        self.minHitWidth = minHitWidth
+        self.minHitHeight = minHitHeight
+    }
+
+    public var body: some View {
+        let rawHigh = viewModel.plainValue(address: address) > 0.5
+        let isUp = invertUpPole ? rawHigh : !rawHigh
+
+        Button {
+            AidaHaptics.lightTap()
+            viewModel.toggleSwitch(address: address)
+        } label: {
+            VStack(spacing: 1.5) {
+                Text(topPoleLabel)
+                    .font(AidaTheme.compactSilkscreenFont(fontSize, weight: .bold))
+                    .foregroundStyle(isUp ? AidaTheme.silkscreenIvory : AidaTheme.silkscreenMuted)
+                    .lineLimit(1)
+
+                Image(uiImage: AidaTheme.plateUIImage(isUp ? .batSwitchUp : .batSwitchDown))
+                    .resizable()
+                    .interpolation(.high)
+                    .frame(width: switchSize, height: switchSize)
+                    .shadow(color: .black.opacity(0.60), radius: 2.5, x: 0, y: 2)
+
+                Text(bottomPoleLabel)
+                    .font(AidaTheme.compactSilkscreenFont(fontSize, weight: .bold))
+                    .foregroundStyle(!isUp ? AidaTheme.silkscreenIvory : AidaTheme.silkscreenMuted)
+                    .lineLimit(1)
+            }
+            .frame(minWidth: minHitWidth, minHeight: minHitHeight)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("\(topPoleLabel) / \(bottomPoleLabel) Switch")
+        .accessibilityValue(isUp ? topPoleLabel : bottomPoleLabel)
+    }
+}
+
+/// Comp 3 faceted emerald crystal pilot jewel (`pilot-jewel-lamp` <-> `pilot-jewel-off`).
+/// Defaults to indicator-only (`isInteractive: false`, matching Rust F2 where `ON/BYP` toggles bypass).
+public struct AidaComp3PilotJewel: View {
+    @ObservedObject var viewModel: AidaViewModel
+    var size: CGFloat = 44.0
+    var isInteractive: Bool = false
+
+    public init(viewModel: AidaViewModel, size: CGFloat = 44.0, isInteractive: Bool = false) {
+        self.viewModel = viewModel
+        self.size = size
+        self.isInteractive = isInteractive
+    }
+
+    public var body: some View {
+        let active = !viewModel.isGlobalBypassed
+        let jewel = Image(uiImage: AidaTheme.plateUIImage(active ? .pilotJewelLamp : .pilotJewelOff))
+            .resizable()
+            .interpolation(.high)
+            .frame(width: size, height: size)
+            .clipShape(Circle())
+            .shadow(color: .black.opacity(0.65), radius: 3, x: 0, y: 2)
+
+        if isInteractive {
+            Button {
+                AidaHaptics.mediumImpact()
+                viewModel.toggleSwitch(.globalBypass)
+            } label: {
+                jewel.frame(minWidth: max(size, 44), minHeight: max(size, 44))
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Amp Power Pilot Lamp")
+            .accessibilityValue(active ? "Active" : "Bypassed")
+        } else {
+            jewel
+                .accessibilityLabel("Amp Power Indicator")
+                .accessibilityValue(active ? "On" : "Bypassed")
+        }
+    }
+}
+
+/// Comp 3 Zone 4 `FINE-TUNE` continuous horizontal trim slider (`BFREQ`, `MFREQ`, `MID Q`,
+/// `TFREQ`, `ANTI-ALIAS`) with `#10100E` well, `#9EF902` active fill, `#DBD8CE` thumb,
+/// double-tap reset, horizontal drag, and tabular monospace readout.
+public struct AidaComp3TrimSlider: View {
+    @ObservedObject var viewModel: AidaViewModel
+    let address: UInt32
+    let label: String
+    var trackWidth: CGFloat = 58.0
+    var fontSize: CGFloat = 10.5
+    var compact: Bool = false
+
+    @State private var dragStartNorm: Double?
+
+    public init(
+        viewModel: AidaViewModel,
+        address: UInt32,
+        label: String,
+        trackWidth: CGFloat = 58.0,
+        fontSize: CGFloat = 10.5,
+        compact: Bool = false
+    ) {
+        self.viewModel = viewModel
+        self.address = address
+        self.label = label
+        self.trackWidth = trackWidth
+        self.fontSize = fontSize
+        self.compact = compact
+    }
+
+    public init(
+        viewModel: AidaViewModel,
+        addr: AidaParamAddr,
+        label: String,
+        trackWidth: CGFloat = 58.0,
+        fontSize: CGFloat = 10.5,
+        compact: Bool = false
+    ) {
+        self.init(
+            viewModel: viewModel,
+            address: addr.rawValue,
+            label: label,
+            trackWidth: trackWidth,
+            fontSize: fontSize,
+            compact: compact
+        )
+    }
+
+    public var body: some View {
+        let norm = min(max(viewModel.normalizedValue(address: address), 0.0), 1.0)
+        let readout = viewModel.formattedReadout(address: address)
+
+        HStack(spacing: compact ? 2.5 : 5) {
+            Text(label)
+                .font(compact
+                    ? AidaTheme.compactSilkscreenFont(fontSize, weight: .bold)
+                    : AidaTheme.silkscreenFont(fontSize, weight: .bold))
+                .foregroundStyle(AidaTheme.silkscreenMuted)
+                .lineLimit(1)
+                .minimumScaleFactor(0.85)
+                .fixedSize(horizontal: true, vertical: false)
+                .layoutPriority(1)
+
+            GeometryReader { geo in
+                let w = max(geo.size.width, 1)
+                let thumbW: CGFloat = compact ? 6 : 8
+                let trackH: CGFloat = compact ? 5 : 6
+                ZStack(alignment: .leading) {
+                    Capsule()
+                        .fill(AidaTheme.meterWell)
+                        .frame(width: w, height: trackH)
+                        .overlay(Capsule().strokeBorder(AidaTheme.barBorder, lineWidth: 0.8))
+
+                    Capsule()
+                        .fill(AidaTheme.acidLimeFocus)
+                        .frame(width: max(CGFloat(norm) * w, 2), height: trackH)
+
+                    RoundedRectangle(cornerRadius: 2)
+                        .fill(AidaTheme.silkscreenIvory)
+                        .frame(width: thumbW, height: compact ? 12 : 14)
+                        .offset(x: CGFloat(norm) * max(w - thumbW, 1))
+                        .shadow(color: .black.opacity(0.45), radius: 1.5, x: 0, y: 1)
+                }
+                .frame(width: w, height: geo.size.height)
+                .contentShape(Rectangle())
+                .gesture(
+                    DragGesture(minimumDistance: 0)
+                        .onChanged { val in
+                            let localX = min(max(val.location.x / max(w, 1), 0.0), 1.0)
+                            if dragStartNorm == nil {
+                                dragStartNorm = localX
+                            }
+                            viewModel.setNormalizedValue(address: address, normalized: Double(localX))
+                        }
+                        .onEnded { _ in
+                            dragStartNorm = nil
+                        }
+                )
+            }
+            .frame(minWidth: compact ? 24 : 36, idealWidth: trackWidth, maxWidth: trackWidth)
+            .frame(height: compact ? 24 : 28)
+            .onTapGesture(count: 2) {
+                viewModel.resetToDefault(address: address)
+            }
+
+            Text(readout)
+                .font(compact
+                    ? AidaTheme.compactMonoFont(fontSize)
+                    : AidaTheme.monoReadoutFont(fontSize))
+                .foregroundStyle(AidaTheme.silkscreenBrass)
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+                .fixedSize(horizontal: true, vertical: false)
+                .frame(minWidth: compact ? 30 : 42, alignment: .leading)
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(Text(label))
+        .accessibilityValue(Text(readout))
+        .accessibilityAdjustableAction { dir in
+            switch dir {
+            case .increment:
+                viewModel.setNormalizedValue(address: address, normalized: norm + 0.05)
+            case .decrement:
+                viewModel.setNormalizedValue(address: address, normalized: norm - 0.05)
+            @unknown default:
+                break
+            }
+        }
+    }
+}
+
+/// Comp 3 Zone 2 dual-channel L/R 12-segment peak meter pill (`IN` / `OUT`) matching
+/// `crates/aidadx_ui/src/widgets.rs::AidaMeter`.
+public struct AidaComp3SegmentedMeter: View {
+    public let tag: String
+    public let dbText: String
+    public let normalizedLevel: Float
+    public let colorCode: UInt8
+    public let ledOnLeft: Bool
+    public var compact: Bool = false
+    public var showDbText: Bool = true
+
+    public init(
+        tag: String,
+        dbText: String,
+        normalizedLevel: Float,
+        colorCode: UInt8 = 0,
+        ledOnLeft: Bool = true,
+        compact: Bool = false,
+        showDbText: Bool = true
+    ) {
+        self.tag = tag
+        self.dbText = dbText
+        self.normalizedLevel = normalizedLevel
+        self.colorCode = colorCode
+        self.ledOnLeft = ledOnLeft
+        self.compact = compact
+        self.showDbText = showDbText
+    }
+
+    private var ledDotColor: Color {
+        switch colorCode {
+        case 2: return AidaTheme.meterRed
+        case 1: return AidaTheme.meterYellow
+        default: return normalizedLevel > 0.01 ? AidaTheme.meterGreen : AidaTheme.meterUnlit
+        }
+    }
+
+    public var body: some View {
+        let clamped = min(max(normalizedLevel, 0.0), 1.0)
+        let litL = min(Int((clamped * 12.0).rounded()), 12)
+        let litR = min(max(Int((clamped * 12.0 - (clamped > 0.15 ? 0.35 : 0.0)).rounded()), 0), 12)
+        let segW: CGFloat = compact ? 1.3 : 2.3
+        let segGap: CGFloat = compact ? 0.8 : 1.2
+        let segH: CGFloat = compact ? 3.0 : 4.0
+        let dotSize: CGFloat = compact ? 4.0 : 6.0
+
+        HStack(spacing: compact ? 2.5 : 5) {
+            if ledOnLeft {
+                Circle()
+                    .fill(ledDotColor)
+                    .frame(width: dotSize, height: dotSize)
+            }
+
+            Text(tag)
+                .font(compact
+                    ? AidaTheme.compactSilkscreenFont(9.0, weight: .bold)
+                    : AidaTheme.silkscreenFont(11, weight: .bold))
+                .foregroundStyle(AidaTheme.silkscreenBrass)
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
+                .layoutPriority(1)
+
+            Spacer(minLength: 1)
+
+            if !compact && showDbText {
+                Text(dbText)
+                    .font(AidaTheme.monoReadoutFont(11))
+                    .foregroundStyle(AidaTheme.silkscreenIvory)
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+            }
+
+            VStack(spacing: compact ? 1.2 : 1.5) {
+                ForEach(0..<2, id: \.self) { ch in
+                    let threshold = (ch == 0) ? litL : litR
+                    HStack(spacing: segGap) {
+                        ForEach(0..<12, id: \.self) { idx in
+                            RoundedRectangle(cornerRadius: 0.6)
+                                .fill(segmentColor(index: idx, litCount: threshold))
+                                .frame(width: segW, height: segH)
+                        }
+                    }
+                }
+            }
+            .padding(.horizontal, compact ? 2 : 3)
+            .padding(.vertical, compact ? 2 : 2.5)
+            .background(AidaTheme.meterWell, in: RoundedRectangle(cornerRadius: 3))
+            .overlay(RoundedRectangle(cornerRadius: 3).strokeBorder(AidaTheme.barBorder, lineWidth: 0.8))
+
+            if !ledOnLeft {
+                Circle()
+                    .fill(ledDotColor)
+                    .frame(width: dotSize, height: dotSize)
+            }
+        }
+        .padding(.horizontal, compact ? 3.5 : 8)
+        .background(AidaTheme.pillSurface, in: RoundedRectangle(cornerRadius: 6))
+        .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(AidaTheme.pillBorder, lineWidth: 1))
+        .shadow(color: .black.opacity(0.45), radius: 2, x: 0, y: 1.5)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("\(tag) meter \(dbText)")
+    }
+
+    private func segmentColor(index: Int, litCount: Int) -> Color {
+        guard index < litCount else { return AidaTheme.meterUnlit }
+        if index >= 11 {
+            return AidaTheme.meterRed
+        } else if index >= 9 {
+            return AidaTheme.meterYellow
+        } else {
+            return AidaTheme.meterGreen
+        }
+    }
+}
+
+/// Comp 3 Zone 1 `CPU` horizontal utilization bar (`#10100E` well + `#A4F44D` / `#F4F14D` / `#F44D50` fill).
+public struct AidaComp3CpuMeterBar: View {
+    public let cpuLoadNorm: Float
+
+    public init(cpuLoadNorm: Float) {
+        self.cpuLoadNorm = cpuLoadNorm
+    }
+
+    public var body: some View {
+        let clamped = CGFloat(min(max(cpuLoadNorm, 0.0), 1.0))
+        let fillColor: Color = cpuLoadNorm > 0.85
+            ? AidaTheme.meterRed
+            : (cpuLoadNorm > 0.65 ? AidaTheme.meterYellow : AidaTheme.meterGreen)
+
+        GeometryReader { geo in
+            let innerW = max(geo.size.width - 2.0, 0)
+            ZStack(alignment: .leading) {
+                RoundedRectangle(cornerRadius: 2)
+                    .fill(AidaTheme.stageObsidian)
+                    .overlay(RoundedRectangle(cornerRadius: 2).strokeBorder(AidaTheme.barBorder, lineWidth: 1))
+
+                if clamped > 0.01 {
+                    RoundedRectangle(cornerRadius: 1)
+                        .fill(fillColor)
+                        .frame(width: max(innerW * clamped, 1.5), height: max(geo.size.height - 2.0, 1.5))
+                        .padding(1)
+                }
+            }
+        }
+        .accessibilityLabel("CPU load \(Int((cpuLoadNorm * 100).rounded())) percent")
+    }
+}
+
+// MARK: - Existing Shared Compact Stage & Sheet Widgets
 
 /// Consistent Comp 3 header inside each focused block stage (`GATE`, `EQ`, `CAB`, `DELAY`, `REVERB`).
 public struct AidaBlockStageHeader: View {
@@ -418,7 +967,6 @@ public struct AidaExtTogglePill: View {
         .accessibilityValue(on ? "On" : "Off")
     }
 }
-
 
 /// Faceted emerald crystal pilot jewel (`pilot-jewel-lamp` <-> `pilot-jewel-off`) with `>= 48x48pt` hit target.
 public struct AidaPilotJewelButton: View {
@@ -637,15 +1185,17 @@ public struct AidaTouchFileSlot: View {
 
     private var presets: [AidaPresetItem] {
         switch slot {
-        case .neuralModel: return viewModel.modelPresets
-        case .cabinetIR: return viewModel.cabinetPresets
+        case .neuralModel, .modelFolder: return viewModel.modelPresets
+        case .cabinetIR, .cabinetFolder: return viewModel.cabinetPresets
+        default: return []
         }
     }
 
     private var selectedIndex: Int {
         switch slot {
-        case .neuralModel: return viewModel.selectedModelIndex
-        case .cabinetIR: return viewModel.selectedCabinetIndex
+        case .neuralModel, .modelFolder: return viewModel.selectedModelIndex
+        case .cabinetIR, .cabinetFolder: return viewModel.selectedCabinetIndex
+        default: return 0
         }
     }
 
@@ -662,8 +1212,9 @@ public struct AidaTouchFileSlot: View {
                 ForEach(Array(presets.enumerated()), id: \.element.id) { idx, item in
                     Button {
                         switch slot {
-                        case .neuralModel: viewModel.selectModelPreset(at: idx)
-                        case .cabinetIR: viewModel.selectCabinetPreset(at: idx)
+                        case .neuralModel, .modelFolder: viewModel.selectModelPreset(at: idx)
+                        case .cabinetIR, .cabinetFolder: viewModel.selectCabinetPreset(at: idx)
+                        default: break
                         }
                     } label: {
                         HStack {
@@ -676,7 +1227,7 @@ public struct AidaTouchFileSlot: View {
                 }
             } label: {
                 HStack(spacing: 6) {
-                    Image(systemName: slot == .neuralModel ? "cpu" : "speaker.wave.2")
+                    Image(systemName: slot == .neuralModel || slot == .modelFolder ? "cpu" : "speaker.wave.2")
                         .font(.system(size: 12, weight: .semibold))
                         .foregroundStyle(AidaTheme.acidLime)
                     Text(currentTitle)

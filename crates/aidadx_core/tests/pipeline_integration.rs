@@ -1830,6 +1830,7 @@ fn delay_tempo_sync_math_120_bpm_quarter_dotted_eighth_triplet() {
         engine.set_transport(TransportContext {
             tempo_bpm: Some(120.0),
             is_playing: true,
+            pos_beats: None,
         });
         let outputs = EngineOutputs::new();
 

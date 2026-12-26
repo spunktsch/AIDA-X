@@ -24,6 +24,7 @@
 //!     [`AudioGraphBuilder`], and [`loader`].
 
 pub mod delay;
+pub mod drums;
 pub mod gate;
 pub mod meter;
 pub mod outputs;
@@ -48,6 +49,23 @@ pub use delay::{
     DELAY_LOCUT_ID, DELAY_MIX_ID, DELAY_MODE_ID, DELAY_MOD_DEPTH_ID, DELAY_MOD_RATE_ID,
     DELAY_PARAMETERS, DELAY_PARAM_COUNT, DELAY_RATIO_ID, DELAY_SUBDIV_ID, DELAY_SYNC_ID,
     DELAY_TIME_MS_ID, DELAY_TRAILS_ID, DELAY_WIDTH_ID,
+};
+pub use drums::{
+    decode_drum_sample_bytes, factory_preset, factory_preset_bpm, factory_preset_name,
+    load_drum_kit_manifest, load_drum_sample_file, parse_smf_bytes, parse_smf_file,
+    quantize_to_grid, remap_midi_note, sanitize_bars, AtomicDrumTelemetry, AuditionQueue,
+    CompiledGroove, DrumConfigSlot, DrumEngine, DrumGrooveSlot, DrumKit, DrumKitData, DrumKitSlot,
+    DrumLoadError, DrumPad, DrumPadConfig, DrumParamId, DrumParams, DrumPatternSlot,
+    DrumPlaybackSource, DrumRateMult, DrumRuntimeConfig, DrumSample, DrumTelemetrySnapshot,
+    FactoryPresetInfo, GrooveEvent, MidiMapPreset, PadSamples, StepCell, StepPattern,
+    TimeSignature, VelocityLayer, CHOKE_RAMP_SECONDS, DESKTOP_RAM_WARN_BYTES, DRUM_BPM_DEFAULT,
+    DRUM_BPM_ID, DRUM_BPM_MAX, DRUM_BPM_MIN, DRUM_CUSTOM_PATTERN_IDX, DRUM_HOST_SYNC_ID,
+    DRUM_HUMANIZE_ID, DRUM_LEVEL_ID, DRUM_PARAMETERS, DRUM_PARAM_COUNT, DRUM_PATTERN_IDX_ID,
+    DRUM_PLAY_ID, DRUM_RATE_MULT_ID, DRUM_ROOM_ID, DRUM_SMASH_ID, DRUM_SWING_ID,
+    FACTORY_PRESET_COUNT, FACTORY_PRESET_INFOS, MAX_DRUM_VOICES, MAX_PATTERN_BARS,
+    MAX_STEPS_PER_BAR, MAX_TOTAL_STEPS, MOBILE_RAM_CAP_BYTES, NUM_DRUM_PADS,
+    SILENCE_TRIM_THRESHOLD, STATE_KEY_DRUM_CONFIG, STATE_KEY_DRUM_KIT, STATE_KEY_DRUM_MIDI,
+    STATE_KEY_DRUM_PATTERN, STEAL_FADE_SECONDS,
 };
 pub use gate::{
     AtomicGateTelemetry, GateMode, GateParamId, GateParams, GatePosition, GateState,

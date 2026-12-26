@@ -1,74 +1,74 @@
-//! Spatial Impulse Response (IR) Grid parameter metadata (`86..=96`, reserving `77..=85`)
+//! Spatial Impulse Response (IR) Grid parameter metadata (`87..=97`, after Drums `77..=86`)
 //! and plain-value parameter snapshot (`SpatialIrParams`), ported from upstream
 //! `AidaDSP/AIDA-X` `feature/aidax-v1.2.0` (`src/DistrhoPluginCommon.hpp`, commits
 //! `f6f852c` and `5bbe6d1`).
 //!
-//! - Host-writable input parameters (`86..=92`, [`SPATIAL_IR_INPUT_PARAMETERS`]):
+//! - Host-writable input parameters (`87..=93`, [`SPATIAL_IR_INPUT_PARAMETERS`]):
 //!   `IR1Dist`, `IR1Pos`, `IR1Angle`, `IR2Dist`, `IR2Pos`, `IR2Angle`, `IRBlend`.
-//! - Read-only output parameters (`93..=96`, [`SPATIAL_IR_OUTPUT_PARAMETERS`]):
+//! - Read-only output parameters (`94..=97`, [`SPATIAL_IR_OUTPUT_PARAMETERS`]):
 //!   `IRMic1Type`, `IRMic2Type`, `IR1Axes`, `IR2Axes` (mirrored via [`super::EngineOutputs`]).
 
 use super::tuner::ExtendedParamDescriptor;
 
-/// Number of host-writable Spatial IR Grid input parameters (`86..=92`).
+/// Number of host-writable Spatial IR Grid input parameters (`87..=93`).
 pub const SPATIAL_IR_INPUT_PARAM_COUNT: usize = 7;
 
-/// Number of read-only Spatial IR Grid output parameters (`93..=96`).
+/// Number of read-only Spatial IR Grid output parameters (`94..=97`).
 pub const SPATIAL_IR_OUTPUT_PARAM_COUNT: usize = 4;
 
-/// Total number of Spatial IR Grid parameters (`86..=96`, inputs + outputs).
+/// Total number of Spatial IR Grid parameters (`87..=97`, inputs + outputs).
 pub const SPATIAL_IR_PARAM_COUNT: usize =
     SPATIAL_IR_INPUT_PARAM_COUNT + SPATIAL_IR_OUTPUT_PARAM_COUNT;
 
 /// Canonical parameter ID for `IR1Dist` (Float `0.0..=1.0`, default `0.5`).
-pub const IR1_DIST_ID: u32 = 86;
+pub const IR1_DIST_ID: u32 = 87;
 /// Canonical parameter ID for `IR1Pos` (Float `0.0..=1.0`, default `0.5`).
-pub const IR1_POS_ID: u32 = 87;
+pub const IR1_POS_ID: u32 = 88;
 /// Canonical parameter ID for `IR1Angle` (Float `0.0..=1.0`, default `0.5`).
-pub const IR1_ANGLE_ID: u32 = 88;
+pub const IR1_ANGLE_ID: u32 = 89;
 /// Canonical parameter ID for `IR2Dist` (Float `0.0..=1.0`, default `0.5`).
-pub const IR2_DIST_ID: u32 = 89;
+pub const IR2_DIST_ID: u32 = 90;
 /// Canonical parameter ID for `IR2Pos` (Float `0.0..=1.0`, default `0.5`).
-pub const IR2_POS_ID: u32 = 90;
+pub const IR2_POS_ID: u32 = 91;
 /// Canonical parameter ID for `IR2Angle` (Float `0.0..=1.0`, default `0.5`).
-pub const IR2_ANGLE_ID: u32 = 91;
+pub const IR2_ANGLE_ID: u32 = 92;
 /// Canonical parameter ID for `IRBlend` (Float `0.0..=1.0`, default `0.0`).
-pub const IR_BLEND_ID: u32 = 92;
+pub const IR_BLEND_ID: u32 = 93;
 
 /// Canonical output parameter ID for `IRMic1Type` (Enum `0..=4`, read-only).
-pub const IR_MIC1_TYPE_ID: u32 = 93;
+pub const IR_MIC1_TYPE_ID: u32 = 94;
 /// Canonical output parameter ID for `IRMic2Type` (Enum `0..=4`, read-only).
-pub const IR_MIC2_TYPE_ID: u32 = 94;
+pub const IR_MIC2_TYPE_ID: u32 = 95;
 /// Canonical output parameter ID for `IR1Axes` (Integer bitmask `0..=7`, read-only).
-pub const IR1_AXES_ID: u32 = 95;
+pub const IR1_AXES_ID: u32 = 96;
 /// Canonical output parameter ID for `IR2Axes` (Integer bitmask `0..=7`, read-only).
-pub const IR2_AXES_ID: u32 = 96;
+pub const IR2_AXES_ID: u32 = 97;
 
-/// Canonical Spatial IR Grid parameter IDs (`86..=96`).
+/// Canonical Spatial IR Grid parameter IDs (`87..=97`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[repr(u32)]
 pub enum SpatialIrParamId {
-    /// Mic 1 distance (`86`).
+    /// Mic 1 distance (`87`).
     Ir1Dist = IR1_DIST_ID,
-    /// Mic 1 lateral cone position (`87`).
+    /// Mic 1 lateral cone position (`88`).
     Ir1Pos = IR1_POS_ID,
-    /// Mic 1 angle (`88`).
+    /// Mic 1 angle (`89`).
     Ir1Angle = IR1_ANGLE_ID,
-    /// Mic 2 distance (`89`).
+    /// Mic 2 distance (`90`).
     Ir2Dist = IR2_DIST_ID,
-    /// Mic 2 lateral cone position (`90`).
+    /// Mic 2 lateral cone position (`91`).
     Ir2Pos = IR2_POS_ID,
-    /// Mic 2 angle (`91`).
+    /// Mic 2 angle (`92`).
     Ir2Angle = IR2_ANGLE_ID,
-    /// Dual-mic blend (`92`: `0.0` = Mic 1, `1.0` = Mic 2).
+    /// Dual-mic blend (`93`: `0.0` = Mic 1, `1.0` = Mic 2).
     IrBlend = IR_BLEND_ID,
-    /// Active Mic 1 type (`93`: `0..=4`, read-only output).
+    /// Active Mic 1 type (`94`: `0..=4`, read-only output).
     IrMic1Type = IR_MIC1_TYPE_ID,
-    /// Active Mic 2 type (`94`: `0..=4`, read-only output).
+    /// Active Mic 2 type (`95`: `0..=4`, read-only output).
     IrMic2Type = IR_MIC2_TYPE_ID,
-    /// Active Mic 1 varying-axis bitmask (`95`: `0..=7`, read-only output).
+    /// Active Mic 1 varying-axis bitmask (`96`: `0..=7`, read-only output).
     Ir1Axes = IR1_AXES_ID,
-    /// Active Mic 2 varying-axis bitmask (`96`: `0..=7`, read-only output).
+    /// Active Mic 2 varying-axis bitmask (`97`: `0..=7`, read-only output).
     Ir2Axes = IR2_AXES_ID,
 }
 
@@ -434,15 +434,15 @@ mod tests {
         assert_eq!(SpatialIrParamId::OUTPUTS.len(), 4);
 
         for (offset, &pid) in SpatialIrParamId::ALL.iter().enumerate() {
-            let expected_id = 86 + offset as u32;
+            let expected_id = 87 + offset as u32;
             assert_eq!(pid.id(), expected_id);
             assert_eq!(SpatialIrParamId::from_id(expected_id), Some(pid));
             assert_eq!(pid.descriptor().id, expected_id);
-            assert_eq!(pid.is_output(), expected_id >= 93);
+            assert_eq!(pid.is_output(), expected_id >= 94);
         }
 
         // Gap IDs and out-of-range IDs return None.
-        for bad in [0, 76, 77, 85, 97, 999] {
+        for bad in [0, 76, 77, 86, 98, 999] {
             assert_eq!(SpatialIrParamId::from_id(bad), None);
         }
 

@@ -194,6 +194,25 @@ pub const DELAY_HOST_SYNC_FILL: RgbaColor = REVERB_FREEZE_FILL;
 /// Stereo Delay `TAP` / `SYNC` / `TRAILS` active olive surface (`#2A3911`).
 pub const DELAY_ACTIVE_FILL: RgbaColor = PILL_ACTIVE_OLIVE;
 
+// ==================== DRUM SEQUENCER COMP 3 TOKENS (TICKET-031) ====================
+
+/// Drum step Accent (`vel >= 120`): canonical Acid-Lime (`#9EF902`).
+pub const DRUM_STEP_ACCENT: RgbaColor = ACID_LIME;
+/// Drum step Normal (`70..120`): warm Amber (`#F5A623`).
+pub const DRUM_STEP_NORMAL: RgbaColor = TUNER_AMBER;
+/// Drum step Ghost (`1..70`): muted Warm Olive (`#4D6001`, no cold slate-green).
+pub const DRUM_STEP_GHOST: RgbaColor = RgbaColor::rgb(0x4D, 0x60, 0x01);
+/// Drum step Ghost recessed surface (`#2A3911`).
+pub const DRUM_STEP_GHOST_BG: RgbaColor = PILL_ACTIVE_OLIVE;
+/// Drum pad Mute badge crimson (`#E83B45`).
+pub const DRUM_MUTE_RED: RgbaColor = TUNER_CRIMSON;
+/// Drum pad Solo badge warm Amber (`#F5A623`).
+pub const DRUM_SOLO_AMBER: RgbaColor = TUNER_AMBER;
+/// Drum `HOST SYNC` icy-cyan accent (`#7CE8FF`).
+pub const DRUM_HOST_SYNC_ACCENT: RgbaColor = DELAY_HOST_SYNC_ACCENT;
+/// Drum `HOST SYNC` recessed icy-blue fill (`#142933`).
+pub const DRUM_HOST_SYNC_FILL: RgbaColor = DELAY_HOST_SYNC_FILL;
+
 /// Maps a core [`MeterColor`] directly to its single-source `DESIGN.md` [`RgbaColor`].
 pub const fn meter_color_rgba(color: MeterColor) -> RgbaColor {
     let [r, g, b] = color.rgb();
@@ -398,5 +417,137 @@ impl StageLayout {
     /// Scales a display headline font size (`AIDA DSP`, `AI CRAFTED TONE`, `AIDA-X` wordmark).
     pub fn display_font_px(&self, cqw_fraction: f32) -> f32 {
         (self.stage.w * cqw_fraction).max(MIN_UI_FONT_PX)
+    }
+}
+
+/// Pure Zone 1 `top_bar` layout geometry including the `DRUMS` Split-Button (`TICKET-031`).
+///
+/// Computed without `egui` so both `app.rs` and headless `--no-default-features` tests verify
+/// non-overlapping hit targets across `960x540`, `1120x630`, and `1280x720`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TopBarDrumGeometry {
+    pub compact_header: bool,
+    pub show_drums_bpm: bool,
+    pub model_slot: LogicalRect,
+    pub cab_slot: LogicalRect,
+    pub tuner_rect: LogicalRect,
+    pub drums_rect: LogicalRect,
+    pub drums_play_rect: LogicalRect,
+    pub drums_bay_rect: LogicalRect,
+    pub reset_rect: LogicalRect,
+    pub cpu_bar_rect: LogicalRect,
+    pub cpu_label_left: f32,
+    pub host_right: f32,
+    pub use_full_host_status: bool,
+}
+
+/// Computes non-overlapping Zone 1 `top_bar` rects for `AMP`, `CAB`, `TUNER`, `DRUMS` split-button,
+/// host audio status readout, `CPU` bar, and gear/reset button.
+pub fn compute_top_bar_drum_geometry(
+    top_bar: LogicalRect,
+    cpu_label_w: f32,
+    host_status_full_w: f32,
+) -> TopBarDrumGeometry {
+    let w = top_bar.w;
+    let h = top_bar.h;
+    let cy = top_bar.y + h * 0.5;
+    let compact_header = w < 1080.0;
+    let show_drums_bpm = w >= COMPACT_STAGE_WIDTH;
+    let pad_x = w * 0.011;
+
+    let slot_h = (h * 0.72).max(24.0);
+    let slot_y = cy - slot_h * 0.5;
+
+    // Trimmed AMP/CAB widths (0.212) + 0.048 gap (preserving "CAB" label) frees 76.8px at 960px.
+    let model_slot = LogicalRect::new(top_bar.x + w * 0.188, slot_y, w * 0.212, slot_h);
+    let cab_slot = LogicalRect::new(top_bar.x + w * 0.448, slot_y, w * 0.212, slot_h);
+
+    let btn_h = (slot_h * 0.88).max(24.0);
+    let btn_y = cy - btn_h * 0.5;
+
+    let tuner_w = if compact_header {
+        64.0
+    } else if w < 1200.0 {
+        72.0
+    } else {
+        (w * 0.064).clamp(72.0, 84.0)
+    };
+    let tuner_gap = if compact_header {
+        4.0
+    } else if w < 1200.0 {
+        6.0
+    } else {
+        (w * 0.007).clamp(6.0, 9.0)
+    };
+    let tuner_rect = LogicalRect::new(cab_slot.right() + tuner_gap, btn_y, tuner_w, btn_h);
+
+    let drums_gap = if compact_header { 4.0 } else { 5.0 };
+    let drums_w = if !show_drums_bpm {
+        // 960px compact: [Play+LED 26px | DRUMS 62px] = 88px (BPM shown in hover tooltip)
+        88.0
+    } else if w < 1200.0 {
+        // 1120px compact-BPM: [Play+LED 26px | DRUMS 135 90px] = 116px (>= 11px clearance to 192k/2048)
+        116.0
+    } else {
+        // 1280px+ standard: [Play+LED 28px | DRUMS 135 108px] = 136px
+        (w * 0.106).clamp(132.0, 148.0)
+    };
+    let drums_play_w = if w < 1200.0 { 26.0 } else { 28.0 };
+    let drums_rect = LogicalRect::new(tuner_rect.right() + drums_gap, btn_y, drums_w, btn_h);
+    let drums_play_rect = LogicalRect::new(drums_rect.x, drums_rect.y, drums_play_w, btn_h);
+    let drums_bay_rect = LogicalRect::new(
+        drums_rect.x + drums_play_w,
+        drums_rect.y,
+        (drums_w - drums_play_w).max(40.0),
+        btn_h,
+    );
+
+    let right_edge = top_bar.right() - if compact_header { 6.0 } else { pad_x };
+    let gear_w = (w * 0.020).max(24.0);
+    let gear_h = slot_h * 0.84;
+    let reset_rect = LogicalRect::new(right_edge - gear_w, cy - gear_h * 0.5, gear_w, gear_h);
+
+    let cpu_bar_w = if compact_header {
+        22.0
+    } else {
+        (w * 0.024).max(26.0)
+    };
+    let cpu_bar_h = (h * 0.16).max(6.0);
+    let cpu_gap = if compact_header { 5.0 } else { w * 0.008 };
+    let cpu_bar_rect = LogicalRect::new(
+        reset_rect.x - cpu_gap - cpu_bar_w,
+        cy - cpu_bar_h * 0.5,
+        cpu_bar_w,
+        cpu_bar_h,
+    );
+
+    let cpu_label_gap = if compact_header { 4.0 } else { 6.0 };
+    let cpu_label_left = cpu_bar_rect.x - cpu_label_gap - cpu_label_w;
+
+    let host_gap = if compact_header {
+        6.0
+    } else if w < 1200.0 {
+        8.0
+    } else {
+        w * 0.011
+    };
+    let host_right = cpu_label_left - host_gap;
+    let use_full_host_status =
+        !compact_header && (host_right - host_status_full_w >= drums_rect.right() + 8.0);
+
+    TopBarDrumGeometry {
+        compact_header,
+        show_drums_bpm,
+        model_slot,
+        cab_slot,
+        tuner_rect,
+        drums_rect,
+        drums_play_rect,
+        drums_bay_rect,
+        reset_rect,
+        cpu_bar_rect,
+        cpu_label_left,
+        host_right,
+        use_full_host_status,
     }
 }

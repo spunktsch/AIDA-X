@@ -494,8 +494,8 @@ mod tests {
         crate::parameters::migrate_symbol_keys(&mut state.params, ParamIdScheme::Clap);
         crate::parameters::populate_missing_extended_defaults(&mut state.params);
 
-        let blend_key = crate::parameters::dpf_compatible_param_id("IRBlend", 92);
-        let dist_key = crate::parameters::dpf_compatible_param_id("IR1Dist", 86);
+        let blend_key = crate::parameters::dpf_compatible_param_id("IRBlend", 93);
+        let dist_key = crate::parameters::dpf_compatible_param_id("IR1Dist", 87);
         assert!(matches!(state.params.get(&dist_key), Some(ParamValue::F32(v)) if (*v - 0.25).abs() < 1e-6));
         assert!(matches!(state.params.get(&blend_key), Some(ParamValue::F32(v)) if (*v - 0.6).abs() < 1e-6));
     }

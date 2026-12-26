@@ -20,21 +20,35 @@
 use std::cell::UnsafeCell;
 use std::collections::BTreeMap;
 use std::ffi::{c_char, CStr};
+use std::path::Path;
 use std::ptr;
 use std::slice;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
 use aidadx_core::pipeline::{
-    create_tuner_ring, AudioGraph, DelayMode, DelaySubdiv, EngineOutputs, ExtendedParamDescriptor,
-    FileLoader, FileSource, GateMode, GatePosition, MeterBallistics, MeterColor, ModelInputSize,
-    ParamKind, ParamSnapshot, ParameterIndex, ReverbColor, ReverbMode, TransportContext,
-    TunerAccidentals, TunerConsumer, TunerDisplayMode, TunerProcessor, DEFAULT_TUNER_RING_CAPACITY,
-    DELAY_MODE_ID, DELAY_PARAMETERS, DELAY_PARAM_COUNT, DELAY_SUBDIV_ID, GATE_MODE_ID,
-    GATE_PARAMETERS, GATE_PARAM_COUNT, GATE_POS_ID, INPUT_PARAMETER_COUNT, PARAMETERS,
-    PARAMETER_COUNT, REVERB_COLOR_ID, REVERB_MODE_ID, REVERB_PARAMETERS, REVERB_PARAM_COUNT,
-    STATE_DEFAULT_FILE, STATE_KEY_CABINET, STATE_KEY_MODEL, TUNER_ACCIDENTALS_ID, TUNER_ACTIVE_ID,
-    TUNER_DISPLAY_ID, TUNER_PARAMETERS, TUNER_PARAM_COUNT, TUNER_REF_A4_DEFAULT, TUNER_REF_A4_ID,
+    create_tuner_ring,
+    drums::{
+        factory_preset, factory_preset_bpm, factory_preset_name, load_drum_kit_manifest,
+        load_drum_sample_file, parse_smf_file, quantize_to_grid, AuditionQueue, CompiledGroove,
+        DrumConfigSlot, DrumGrooveSlot, DrumKit, DrumKitSlot, DrumPad,
+        DrumPatternSlot, DrumPlaybackSource, DrumRateMult, DrumRuntimeConfig, StepPattern,
+        TimeSignature, DRUM_BPM_ID, DRUM_CUSTOM_PATTERN_IDX, DRUM_PARAMETERS, DRUM_PARAM_COUNT,
+        DRUM_PATTERN_IDX_ID, DRUM_RATE_MULT_ID, FACTORY_PRESET_COUNT, MOBILE_RAM_CAP_BYTES,
+        NUM_DRUM_PADS, STATE_KEY_DRUM_CONFIG, STATE_KEY_DRUM_KIT, STATE_KEY_DRUM_MIDI,
+        STATE_KEY_DRUM_PATTERN,
+    },
+    AudioGraph, DelayMode, DelaySubdiv, EngineOutputs, ExtendedParamDescriptor, FileLoader,
+    FileSource, GateMode, GatePosition, MeterBallistics, MeterColor, ModelInputSize,
+    OversamplingFactor, ParamKind, ParamSnapshot, ParameterIndex, ReverbColor, ReverbMode,
+    TransportContext, TunerAccidentals, TunerConsumer, TunerDisplayMode, TunerProcessor,
+    DEFAULT_TUNER_RING_CAPACITY, DELAY_MODE_ID, DELAY_PARAMETERS, DELAY_PARAM_COUNT,
+    DELAY_SUBDIV_ID, GATE_MODE_ID, GATE_PARAMETERS, GATE_PARAM_COUNT, GATE_POS_ID,
+    INPUT_PARAMETER_COUNT, OVERSAMPLING_DESCRIPTOR, OVERSAMPLING_ID, PARAMETERS, PARAMETER_COUNT,
+    REVERB_COLOR_ID, REVERB_MODE_ID, REVERB_PARAMETERS, REVERB_PARAM_COUNT, STATE_DEFAULT_FILE,
+    STATE_KEY_CABINET, STATE_KEY_MODEL, TUNER_ACCIDENTALS_ID, TUNER_ACTIVE_ID, TUNER_DISPLAY_ID,
+    TUNER_PARAMETERS, TUNER_PARAM_COUNT, TUNER_REF_A4_DEFAULT, TUNER_REF_A4_ID,
 };
 use aidadx_ui::model::{
     extended_normalized_to_plain, extended_param_descriptor, extended_plain_to_normalized,
@@ -45,15 +59,20 @@ use serde::{Deserialize, Serialize};
 
 /// First canonical extended parameter ID (`GATE_BYPASS_ID`).
 pub const EXTENDED_PARAM_FIRST_ID: u32 = 24;
-/// Last canonical extended parameter ID (`REVERB_TRAILS_ID`).
-pub const EXTENDED_PARAM_LAST_ID: u32 = 75;
-/// Total number of extended DSP/FX parameters (`11 + 5 + 16 + 20 = 52`).
-pub const EXTENDED_PARAM_COUNT: usize =
-    GATE_PARAM_COUNT + TUNER_PARAM_COUNT + DELAY_PARAM_COUNT + REVERB_PARAM_COUNT;
+/// Last canonical extended parameter ID (`DRUM_PATTERN_IDX_ID`).
+pub const EXTENDED_PARAM_LAST_ID: u32 = 86;
+/// Total number of extended DSP/FX parameters (`11 + 5 + 16 + 20 + 1 + 10 = 63`).
+pub const EXTENDED_PARAM_COUNT: usize = GATE_PARAM_COUNT
+    + TUNER_PARAM_COUNT
+    + DELAY_PARAM_COUNT
+    + REVERB_PARAM_COUNT
+    + 1
+    + DRUM_PARAM_COUNT;
 
 const DEFAULT_MANUAL_BPM: f64 = 120.0;
 const MIN_BPM: f64 = 20.0;
 const MAX_BPM: f64 = 300.0;
+const CURRENT_STATE_VERSION: u32 = 3;
 
 /// C-ABI parameter metadata generated 1:1 from [`aidadx_core::pipeline::PARAMETERS`] (`0..=23`)
 /// and extended descriptors (`24..=75`) so Swift builds `AUParameterTree` dynamically with zero
@@ -148,10 +167,30 @@ pub struct AidaIosTelemetrySnapshot {
     pub active_bpm: f64,
     /// `true` when AUv3 host transport supplied a valid tempo & playback is rolling.
     pub host_playing: bool,
-    /// Current algorithmic latency in samples (e.g. Gate `1.5 ms` lookahead PDC).
+    /// Current algorithmic latency in samples (e.g. Gate `1.5 ms` lookahead PDC + Oversampling).
     pub latency_samples: u32,
     /// Active engine sample rate in Hz.
     pub sample_rate: f64,
+    /// Smoothed DSP CPU utilization (`0.0..=1.0`).
+    pub cpu_load_norm: f32,
+    /// Most recent audio render block size in frames.
+    pub block_size: u32,
+    /// `true` when Drum Machine playback is actively rolling.
+    pub drum_playing: bool,
+    /// `true` when AUv3 host transport supplies tempo or beat position for Drum Host Sync.
+    pub drum_host_tempo_active: bool,
+    /// Current Drum Sequencer step index within the active bar.
+    pub drum_current_step: u32,
+    /// Current Drum Sequencer bar index (`0..bars`).
+    pub drum_current_bar: u32,
+    /// Monotonic Drum beat pulse counter.
+    pub drum_beat_pulse_counter: u32,
+    /// Remaining `1B` count-in clicks (`0` when inactive).
+    pub drum_count_in_remaining: u32,
+    /// Number of active voices in the Drum sampler pool.
+    pub drum_active_voices: u32,
+    /// Bitmask of Drum pads (`bit 0..11`) triggered since last poll.
+    pub drum_pad_hit_mask: u32,
 }
 
 /// Wait-free atomic transport bridge between AUv3 `musicalContextBlock`, Standalone Tap Tempo,
@@ -160,6 +199,8 @@ struct AtomicIosTransport {
     host_tempo_bits: AtomicU64,
     host_has_tempo: AtomicBool,
     host_is_playing: AtomicBool,
+    host_pos_beats_bits: AtomicU64,
+    host_has_pos_beats: AtomicBool,
     manual_bpm_bits: AtomicU64,
     generation: AtomicU64,
 }
@@ -170,25 +211,52 @@ impl AtomicIosTransport {
             host_tempo_bits: AtomicU64::new(0.0_f64.to_bits()),
             host_has_tempo: AtomicBool::new(false),
             host_is_playing: AtomicBool::new(false),
+            host_pos_beats_bits: AtomicU64::new(0.0_f64.to_bits()),
+            host_has_pos_beats: AtomicBool::new(false),
             manual_bpm_bits: AtomicU64::new(DEFAULT_MANUAL_BPM.to_bits()),
             generation: AtomicU64::new(1),
         }
     }
 
     #[inline]
-    fn set_host(&self, tempo_bpm: f64, has_tempo: bool, is_playing: bool) {
+    fn set_host_ex(
+        &self,
+        tempo_bpm: f64,
+        has_tempo: bool,
+        is_playing: bool,
+        pos_beats: f64,
+        has_pos_beats: bool,
+    ) {
         let valid_tempo = has_tempo && tempo_bpm.is_finite() && tempo_bpm >= MIN_BPM;
         let clamped = if valid_tempo {
             tempo_bpm.clamp(MIN_BPM, MAX_BPM)
         } else {
             0.0
         };
+        let valid_beats = has_pos_beats && pos_beats.is_finite();
+        let safe_beats = if valid_beats { pos_beats } else { 0.0 };
+
         self.host_tempo_bits
             .store(clamped.to_bits(), Ordering::Relaxed);
         self.host_has_tempo.store(valid_tempo, Ordering::Relaxed);
+        self.host_pos_beats_bits
+            .store(safe_beats.to_bits(), Ordering::Relaxed);
+        self.host_has_pos_beats
+            .store(valid_beats, Ordering::Relaxed);
         self.host_is_playing
-            .store(valid_tempo && is_playing, Ordering::Relaxed);
+            .store((valid_tempo || valid_beats) && is_playing, Ordering::Relaxed);
         self.generation.fetch_add(1, Ordering::Release);
+    }
+
+    #[inline]
+    fn set_host(&self, tempo_bpm: f64, has_tempo: bool, is_playing: bool) {
+        self.set_host_ex(tempo_bpm, has_tempo, is_playing, 0.0, false);
+    }
+
+    #[inline]
+    fn has_host_tempo_or_beats(&self) -> bool {
+        self.host_has_tempo.load(Ordering::Relaxed)
+            || self.host_has_pos_beats.load(Ordering::Relaxed)
     }
 
     #[inline]
@@ -205,12 +273,19 @@ impl AtomicIosTransport {
 
     #[inline]
     fn current_context(&self) -> TransportContext {
+        let pos_beats = if self.host_has_pos_beats.load(Ordering::Relaxed) {
+            let b = f64::from_bits(self.host_pos_beats_bits.load(Ordering::Relaxed));
+            b.is_finite().then_some(b)
+        } else {
+            None
+        };
         if self.host_has_tempo.load(Ordering::Relaxed) {
             let bpm = f64::from_bits(self.host_tempo_bits.load(Ordering::Relaxed));
             if bpm.is_finite() && bpm >= MIN_BPM {
                 return TransportContext {
                     tempo_bpm: Some(bpm.clamp(MIN_BPM, MAX_BPM)),
                     is_playing: self.host_is_playing.load(Ordering::Relaxed),
+                    pos_beats,
                 };
             }
         }
@@ -222,7 +297,8 @@ impl AtomicIosTransport {
         };
         TransportContext {
             tempo_bpm: Some(safe_manual),
-            is_playing: false,
+            is_playing: pos_beats.is_some() && self.host_is_playing.load(Ordering::Relaxed),
+            pos_beats,
         }
     }
 
@@ -238,7 +314,7 @@ impl AtomicIosTransport {
 }
 
 /// Wait-free atomic parameter bridge between `AUParameterTree` / SwiftUI and the real-time
-/// `AUInternalRenderBlock`, covering both legacy (`0..=20`) and extended (`24..=75`) inputs.
+/// `AUInternalRenderBlock`, covering both legacy (`0..=20`) and extended (`24..=86`) inputs.
 struct AtomicIosParams {
     values: [AtomicU32; INPUT_PARAMETER_COUNT],
     ext_values: [AtomicU32; EXTENDED_PARAM_COUNT],
@@ -256,7 +332,7 @@ impl AtomicIosParams {
         });
         let ext_values = std::array::from_fn(|slot| {
             let id = EXTENDED_PARAM_FIRST_ID + slot as u32;
-            let default = extended_param_descriptor(id).map_or(0.0, |d| d.default);
+            let default = ios_extended_param_descriptor(id).map_or(0.0, |d| d.default);
             let v = initial.get_extended_param(id).unwrap_or(default);
             AtomicU32::new(v.to_bits())
         });
@@ -393,28 +469,160 @@ struct SerializedIosState {
     cabinet_file: String,
     #[serde(default)]
     params: BTreeMap<String, f32>,
+    #[serde(rename = "drum_kit_path", default = "default_file_string")]
+    drum_kit_path: String,
+    #[serde(rename = "drum_midi_path", default)]
+    drum_midi_path: Option<String>,
+    #[serde(rename = "drum_pattern_json", default)]
+    drum_pattern_json: Option<String>,
+    #[serde(rename = "drum_config_json", default)]
+    drum_config_json: Option<String>,
 }
 
 const fn default_state_version() -> u32 {
-    2
+    CURRENT_STATE_VERSION
 }
 
 fn default_file_string() -> String {
     STATE_DEFAULT_FILE.to_owned()
 }
 
+fn empty_compiled_groove() -> CompiledGroove {
+    CompiledGroove {
+        name: String::new(),
+        events: Vec::new(),
+        loop_beats: 4.0,
+        initial_bpm: None,
+        time_sig: TimeSignature::FourFour,
+        raw_note_count: 0,
+    }
+}
+
+struct IosDrumState {
+    active_kit: DrumKit,
+    kit_path: String,
+    sample_rate: f64,
+    active_pattern: StepPattern,
+    synced_pattern_idx: u8,
+    active_config: DrumRuntimeConfig,
+    active_midi_path: Option<String>,
+    active_midi_groove: Option<CompiledGroove>,
+    last_error: Option<String>,
+}
+
+struct IosDrumBridge {
+    kit_slot: Arc<DrumKitSlot>,
+    pattern_slot: Arc<DrumPatternSlot>,
+    groove_slot: Arc<DrumGrooveSlot>,
+    config_slot: Arc<DrumConfigSlot>,
+    audition_queue: Arc<AuditionQueue>,
+    state: Mutex<IosDrumState>,
+}
+
+impl IosDrumBridge {
+    fn from_graph(graph: &AudioGraph, sample_rate: f64) -> Self {
+        Self {
+            kit_slot: graph.drum_kit_slot(),
+            pattern_slot: graph.drum_pattern_slot(),
+            groove_slot: graph.drum_groove_slot(),
+            config_slot: graph.drum_config_slot(),
+            audition_queue: graph.drum_audition_queue(),
+            state: Mutex::new(IosDrumState {
+                active_kit: DrumKit::default_rock_metal_kit(sample_rate),
+                kit_path: STATE_DEFAULT_FILE.to_owned(),
+                sample_rate,
+                active_pattern: factory_preset(4),
+                synced_pattern_idx: 4,
+                active_config: DrumRuntimeConfig::default(),
+                active_midi_path: None,
+                active_midi_groove: None,
+                last_error: None,
+            }),
+        }
+    }
+
+    fn collect_garbage(&self) {
+        self.kit_slot.collect_garbage();
+        self.pattern_slot.collect_garbage();
+        self.groove_slot.collect_garbage();
+        self.config_slot.collect_garbage();
+    }
+
+    fn reload_for_sample_rate(&self, sample_rate: f64) {
+        let sr = if sample_rate.is_finite() && sample_rate >= 8_000.0 {
+            sample_rate
+        } else {
+            48_000.0
+        };
+        let Ok(mut guard) = self.state.lock() else {
+            return;
+        };
+        if (sr - guard.sample_rate).abs() <= 0.5 {
+            return;
+        }
+        guard.sample_rate = sr;
+        let trim_silence = guard.active_config.trim_silence;
+        let kit_path = guard.kit_path.clone();
+        let mut kit = if kit_path.trim().is_empty() || kit_path.eq_ignore_ascii_case("default") {
+            DrumKit::default_rock_metal_kit(sr)
+        } else {
+            match load_drum_kit_manifest(Path::new(kit_path.trim()), sr, trim_silence) {
+                Ok(loaded) if !loaded.exceeds_mobile_ram_budget() => loaded,
+                Ok(_) => {
+                    guard.last_error = Some(format!(
+                        "Drum kit exceeds {} MB mobile RAM cap",
+                        MOBILE_RAM_CAP_BYTES / (1024 * 1024)
+                    ));
+                    DrumKit::default_rock_metal_kit(sr)
+                }
+                Err(err) => {
+                    guard.last_error = Some(format!("Drum kit reload failed: {err}"));
+                    DrumKit::default_rock_metal_kit(sr)
+                }
+            }
+        };
+
+        for (pad_idx, pad_cfg) in guard.active_config.pads.clone().iter().enumerate() {
+            if let (Some(pad), Some(path_str)) = (
+                DrumPad::from_index(pad_idx),
+                pad_cfg.custom_sample_path.as_deref(),
+            ) {
+                let trimmed = path_str.trim();
+                if !trimmed.is_empty() {
+                    if let Ok(sample) =
+                        load_drum_sample_file(Path::new(trimmed), sr, pad_cfg.trim_silence && trim_silence)
+                    {
+                        let candidate = kit.with_replaced_pad(pad, sample);
+                        if !candidate.exceeds_mobile_ram_budget() {
+                            kit = candidate;
+                        }
+                    }
+                }
+            }
+        }
+
+        guard.active_kit = kit.clone();
+        drop(guard);
+        self.kit_slot.publish(Box::new(kit));
+        self.collect_garbage();
+    }
+}
+
 /// Opaque C-ABI handle owning the AIDA-X audio engine, lock-free parameter/transport bridge,
-/// background file loader, off-RT tuner pitch engine, and UI meter ballistics (`AidaIosGraph *`
-/// in C/Swift).
+/// background file loader, off-RT tuner pitch engine, Drum Machine bridge, and UI meter ballistics
+/// (`AidaIosGraph *` in C/Swift).
 pub struct AidaIosGraph {
     rt: UnsafeCell<RealtimeRenderState>,
     params: AtomicIosParams,
     transport: AtomicIosTransport,
     outputs: Arc<EngineOutputs>,
     loader: FileLoader,
+    drums: IosDrumBridge,
     files: Mutex<PersistedFiles>,
     ui_meters: Mutex<(MeterBallistics, MeterBallistics)>,
     tuner_poller: Mutex<IosTunerPoller>,
+    cpu_load_bits: AtomicU32,
+    last_block_size: AtomicU32,
 }
 
 // SAFETY: `rt` (`RealtimeRenderState`) is only mutated inside `aidadx_ios_graph_prepare` /
@@ -472,6 +680,16 @@ const fn extended_slot_from_id(id: u32) -> Option<usize> {
     }
 }
 
+/// Local descriptor lookup so `OVERSAMPLING_ID (76)` is exposed in iOS without altering
+/// `aidadx_ui::model::extended_param_descriptor(76)` (`None` asserted by `drum_ui.rs`).
+fn ios_extended_param_descriptor(id: u32) -> Option<&'static ExtendedParamDescriptor> {
+    if id == OVERSAMPLING_ID {
+        Some(&OVERSAMPLING_DESCRIPTOR)
+    } else {
+        extended_param_descriptor(id)
+    }
+}
+
 fn extended_descriptor_by_slot(slot: u32) -> Option<&'static ExtendedParamDescriptor> {
     let idx = slot as usize;
     if idx < GATE_PARAM_COUNT {
@@ -486,7 +704,14 @@ fn extended_descriptor_by_slot(slot: u32) -> Option<&'static ExtendedParamDescri
         return DELAY_PARAMETERS.get(idx);
     }
     let idx = idx - DELAY_PARAM_COUNT;
-    REVERB_PARAMETERS.get(idx)
+    if idx < REVERB_PARAM_COUNT {
+        return REVERB_PARAMETERS.get(idx);
+    }
+    let idx = idx - REVERB_PARAM_COUNT;
+    if idx == 0 {
+        return Some(&OVERSAMPLING_DESCRIPTOR);
+    }
+    DRUM_PARAMETERS.get(idx - 1)
 }
 
 fn extended_enum_count(id: u32) -> u32 {
@@ -499,6 +724,9 @@ fn extended_enum_count(id: u32) -> u32 {
         DELAY_SUBDIV_ID => DelaySubdiv::COUNT as u32,
         REVERB_MODE_ID => ReverbMode::COUNT as u32,
         REVERB_COLOR_ID => ReverbColor::COUNT as u32,
+        OVERSAMPLING_ID => OversamplingFactor::ALL.len() as u32,
+        DRUM_RATE_MULT_ID => 3,
+        DRUM_PATTERN_IDX_ID => (FACTORY_PRESET_COUNT + 1) as u32,
         _ => 0,
     }
 }
@@ -523,6 +751,22 @@ fn extended_enum_label(id: u32, enum_index: u32) -> Option<&'static str> {
         DELAY_SUBDIV_ID => DelaySubdiv::ALL.get(enum_index as usize).map(|v| v.label()),
         REVERB_MODE_ID => ReverbMode::ALL.get(enum_index as usize).map(|v| v.label()),
         REVERB_COLOR_ID => ReverbColor::ALL.get(enum_index as usize).map(|v| v.label()),
+        OVERSAMPLING_ID => OversamplingFactor::ALL
+            .get(enum_index as usize)
+            .map(|v| v.label()),
+        DRUM_RATE_MULT_ID => match enum_index {
+            0 => Some(DrumRateMult::Half.label()),
+            1 => Some(DrumRateMult::Normal.label()),
+            2 => Some(DrumRateMult::Double.label()),
+            _ => None,
+        },
+        DRUM_PATTERN_IDX_ID => {
+            if (enum_index as usize) <= FACTORY_PRESET_COUNT {
+                Some(factory_preset_name(enum_index as usize))
+            } else {
+                None
+            }
+        }
         _ => None,
     }
 }
@@ -558,8 +802,8 @@ pub extern "C" fn aidadx_ios_param_count() -> u32 {
     PARAMETER_COUNT as u32
 }
 
-/// Returns the total number of extended DSP/FX parameters (`52`: `24..=34` Gate, `35..=39` Tuner,
-/// `40..=55` Delay, `56..=75` Reverb).
+/// Returns the total number of extended DSP/FX parameters (`63`: `24..=34` Gate, `35..=39` Tuner,
+/// `40..=55` Delay, `56..=75` Reverb, `76` Oversampling, `77..=86` Drums).
 #[no_mangle]
 pub extern "C" fn aidadx_ios_extended_param_count() -> u32 {
     EXTENDED_PARAM_COUNT as u32
@@ -607,8 +851,8 @@ pub unsafe extern "C" fn aidadx_ios_param_descriptor(
     true
 }
 
-/// Populates `out_desc` from extended DSP/FX descriptor tables (`slot` in `0..52`, producing
-/// canonical `address` values `24..=75`).
+/// Populates `out_desc` from extended DSP/FX descriptor tables (`slot` in `0..63`, producing
+/// canonical `address` values `24..=86`).
 ///
 /// # Safety
 /// `out_desc` must point to a valid writable [`AidaIosParamDescriptor`].
@@ -650,7 +894,7 @@ pub unsafe extern "C" fn aidadx_ios_param_enum_label(
     unsafe { copy_str_to_caller(label, out_buf, buf_cap) }
 }
 
-/// Copies the `enum_index`-th discrete label of extended parameter `address` (`24..=75`) into
+/// Copies the `enum_index`-th discrete label of extended parameter `address` (`24..=86`) into
 /// `out_buf` (NUL-terminated) and returns the required byte count including NUL (`0` if out of
 /// range).
 ///
@@ -669,7 +913,7 @@ pub unsafe extern "C" fn aidadx_ios_extended_param_enum_label(
     unsafe { copy_str_to_caller(label, out_buf, buf_cap) }
 }
 
-/// Formats `plain_value` for any parameter address (`0..=23` legacy or `24..=75` extended) using
+/// Formats `plain_value` for any parameter address (`0..=23` legacy or `24..=86` extended) using
 /// the canonical Comp 3 rules into `out_buf` and returns the required byte length including NUL.
 ///
 /// # Safety
@@ -685,6 +929,14 @@ pub unsafe extern "C" fn aidadx_ios_format_param_value(
         let formatted = format_param_value(param, plain_value, false);
         return unsafe { copy_str_to_caller(&formatted, out_buf, buf_cap) };
     }
+    if index == OVERSAMPLING_ID {
+        let label = if plain_value.is_finite() {
+            OversamplingFactor::from_param(plain_value).label()
+        } else {
+            OversamplingFactor::Off.label()
+        };
+        return unsafe { copy_str_to_caller(label, out_buf, buf_cap) };
+    }
     if extended_param_descriptor(index).is_some() {
         let formatted = format_extended_param_value(index, plain_value);
         return unsafe { copy_str_to_caller(&formatted, out_buf, buf_cap) };
@@ -692,33 +944,42 @@ pub unsafe extern "C" fn aidadx_ios_format_param_value(
     0
 }
 
-/// Converts a plain parameter value (`0..=23` or `24..=75`) into a normalized `[0.0..1.0]`
+/// Converts a plain parameter value (`0..=23` or `24..=86`) into a normalized `[0.0..1.0]`
 /// rotary/slider coordinate.
 #[no_mangle]
 pub extern "C" fn aidadx_ios_plain_to_normalized(index: u32, plain_value: f32) -> f32 {
     if let Some(desc) = PARAMETERS.get(index as usize) {
         return plain_to_normalized(desc, plain_value);
     }
-    if let Some(desc) = extended_param_descriptor(index) {
+    if let Some(desc) = ios_extended_param_descriptor(index) {
         return extended_plain_to_normalized(desc, plain_value);
     }
     0.0
 }
 
 /// Converts a normalized `[0.0..1.0]` rotary/slider coordinate into plain parameter units
-/// (`0..=23` or `24..=75`).
+/// (`0..=23` or `24..=86`).
 #[no_mangle]
 pub extern "C" fn aidadx_ios_normalized_to_plain(index: u32, normalized: f32) -> f32 {
     if let Some(desc) = PARAMETERS.get(index as usize) {
         return normalized_to_plain(desc, normalized);
     }
-    if let Some(desc) = extended_param_descriptor(index) {
+    if let Some(desc) = ios_extended_param_descriptor(index) {
         return extended_normalized_to_plain(desc, normalized);
     }
     0.0
 }
 
 // ==================== GRAPH LIFECYCLE & REAL-TIME AUDIO C-ABI ====================
+
+#[inline]
+fn resolve_ios_params(cached: &ParamSnapshot, host_has_tempo_or_beats: bool) -> ParamSnapshot {
+    let mut resolved = *cached;
+    if !host_has_tempo_or_beats {
+        resolved.drums.host_sync = false;
+    }
+    resolved
+}
 
 /// Creates a new [`AidaIosGraph`] prepared for `sample_rate` and `max_block_size`, automatically
 /// queuing the bundled default `.json` neural model and `.wav` cabinet IR on the background loader.
@@ -755,7 +1016,10 @@ pub extern "C" fn aidadx_ios_graph_create(
     loader.request_cabinet(FileSource::Default, safe_sr, false);
 
     let transport = AtomicIosTransport::new();
+    let resolved_initial = resolve_ios_params(&initial_params, transport.has_host_tempo_or_beats());
+    graph.set_params(&resolved_initial);
     graph.set_transport(transport.current_context());
+    let drums = IosDrumBridge::from_graph(&graph, safe_sr);
 
     let handle = AidaIosGraph {
         rt: UnsafeCell::new(RealtimeRenderState {
@@ -768,6 +1032,7 @@ pub extern "C" fn aidadx_ios_graph_create(
         transport,
         outputs,
         loader,
+        drums,
         files: Mutex::new(PersistedFiles::default()),
         ui_meters: Mutex::new((MeterBallistics::new(), MeterBallistics::new())),
         tuner_poller: Mutex::new(IosTunerPoller {
@@ -775,6 +1040,8 @@ pub extern "C" fn aidadx_ios_graph_create(
             processor: TunerProcessor::new(safe_sr),
             sample_rate: safe_sr,
         }),
+        cpu_load_bits: AtomicU32::new(0.0_f32.to_bits()),
+        last_block_size: AtomicU32::new(safe_block as u32),
     };
 
     Box::into_raw(Box::new(handle))
@@ -794,8 +1061,9 @@ pub unsafe extern "C" fn aidadx_ios_graph_destroy(handle: *mut AidaIosGraph) {
     }
 }
 
-/// Allocates/re-prepares DSP scratch buffers and resamples the active cabinet IR for
-/// `sample_rate` and `max_block_size` (call from `AUAudioUnit.allocateRenderResources`).
+/// Allocates/re-prepares DSP scratch buffers and resamples the active cabinet IR and Drum Kit /
+/// custom pad samples for `sample_rate` and `max_block_size` (call from
+/// `AUAudioUnit.allocateRenderResources`).
 ///
 /// # Safety
 /// `handle` must be valid and `aidadx_ios_graph_process_stereo` must not run concurrently.
@@ -819,11 +1087,19 @@ pub unsafe extern "C" fn aidadx_ios_graph_prepare(
     this.params
         .sample_rate_bits
         .store(safe_sr.to_bits(), Ordering::Release);
+    this.last_block_size
+        .store(safe_block as u32, Ordering::Relaxed);
+
+    this.drums.reload_for_sample_rate(safe_sr);
 
     let rt = unsafe { &mut *this.rt.get() };
     let current = this.params.snapshot();
     rt.cached_params = current;
-    rt.graph.set_params(&current);
+    rt.last_param_gen = this.params.generation.load(Ordering::Acquire);
+    rt.last_transport_gen = this.transport.generation.load(Ordering::Acquire);
+
+    let resolved = resolve_ios_params(&current, this.transport.has_host_tempo_or_beats());
+    rt.graph.set_params(&resolved);
     rt.graph.set_transport(this.transport.current_context());
     rt.graph.prepare(safe_sr, safe_block);
     this.params
@@ -854,7 +1130,7 @@ pub unsafe extern "C" fn aidadx_ios_graph_reset(handle: *mut AidaIosGraph) {
 ///
 /// - Zero heap allocations, zero frees, zero mutexes.
 /// - Polls any pending parameter and transport edits wait-free.
-/// - Runs the full signal chain (`GATE` -> `AMP` -> `EQ` -> `CAB` -> `DELAY` -> `REVERB` -> `OUT`).
+/// - Runs the full signal chain (`GATE` -> `AMP` -> `EQ` -> `CAB` -> `DELAY` -> `REVERB` -> `DRUMS` -> `OUT`).
 ///
 /// # Safety
 /// `handle` must be valid and serialized on the audio render thread; `out_left` must point to
@@ -870,22 +1146,27 @@ pub unsafe extern "C" fn aidadx_ios_graph_process_stereo(
     if handle.is_null() || out_left.is_null() || frames == 0 {
         return;
     }
+    let t0 = Instant::now();
     let len = frames as usize;
     let this = unsafe { &*handle };
     let rt = unsafe { &mut *this.rt.get() };
 
-    if this
+    let param_changed = this
         .params
-        .poll_into(&mut rt.last_param_gen, &mut rt.cached_params)
-    {
-        rt.graph.set_params(&rt.cached_params);
+        .poll_into(&mut rt.last_param_gen, &mut rt.cached_params);
+    let transport_changed = this.transport.poll_into(&mut rt.last_transport_gen);
+    if let Some(transport) = transport_changed {
+        rt.graph.set_transport(transport);
+    }
+    if param_changed || transport_changed.is_some() {
+        let resolved = resolve_ios_params(
+            &rt.cached_params,
+            this.transport.has_host_tempo_or_beats(),
+        );
+        rt.graph.set_params(&resolved);
         this.params
             .latency_samples
             .store(rt.graph.latency_samples() as u32, Ordering::Release);
-    }
-
-    if let Some(transport) = this.transport.poll_into(&mut rt.last_transport_gen) {
-        rt.graph.set_transport(transport);
     }
 
     unsafe {
@@ -903,11 +1184,23 @@ pub unsafe extern "C" fn aidadx_ios_graph_process_stereo(
             rt.graph.process_stereo(left_slice, right_slice);
         }
     }
+
+    this.last_block_size.store(frames, Ordering::Relaxed);
+    let sr = f64::from_bits(this.params.sample_rate_bits.load(Ordering::Relaxed)).max(8_000.0);
+    let budget_secs = (frames as f64) / sr;
+    if budget_secs > 0.0 {
+        let inst = (t0.elapsed().as_secs_f64() / budget_secs).clamp(0.0, 1.0) as f32;
+        let prev = f32::from_bits(this.cpu_load_bits.load(Ordering::Relaxed));
+        let prev_safe = if prev.is_finite() { prev } else { 0.0 };
+        let smoothed = ((prev_safe * 7.0 + inst) / 8.0).clamp(0.0, 1.0);
+        this.cpu_load_bits
+            .store(smoothed.to_bits(), Ordering::Relaxed);
+    }
 }
 
 // ==================== LOCK-FREE PARAMETERS, TRANSPORT & TELEMETRY C-ABI ====================
 
-/// Sets input parameter `address` (`0..=20` legacy or `24..=75` extended) in plain units via the
+/// Sets input parameter `address` (`0..=20` legacy or `24..=86` extended) in plain units via the
 /// wait-free atomic bridge. Safe to call from `AUParameterTree`, render events, SwiftUI, or MIDI.
 ///
 /// # Safety
@@ -928,7 +1221,7 @@ pub unsafe extern "C" fn aidadx_ios_graph_set_param(
     this.params.set_extended(address, plain_value)
 }
 
-/// Reads any parameter (`0..=23` legacy or `24..=75` extended) in plain units wait-free.
+/// Reads any parameter (`0..=23` legacy or `24..=86` extended) in plain units wait-free.
 ///
 /// # Safety
 /// `handle` must be null or a valid [`AidaIosGraph`] pointer.
@@ -970,6 +1263,28 @@ pub unsafe extern "C" fn aidadx_ios_graph_set_transport(
     this.transport.set_host(tempo_bpm, has_tempo, is_playing);
 }
 
+/// Updates AUv3 host transport tempo, playback state, and beat position (`pos_beats`) wait-free
+/// (safe inside `AUInternalRenderBlock`), enabling phase-locked DAW Drum Sync.
+///
+/// # Safety
+/// `handle` must be null or a valid [`AidaIosGraph`] pointer.
+#[no_mangle]
+pub unsafe extern "C" fn aidadx_ios_graph_set_transport_ex(
+    handle: *const AidaIosGraph,
+    tempo_bpm: f64,
+    has_tempo: bool,
+    is_playing: bool,
+    pos_beats: f64,
+    has_pos_beats: bool,
+) {
+    if handle.is_null() {
+        return;
+    }
+    let this = unsafe { &*handle };
+    this.transport
+        .set_host_ex(tempo_bpm, has_tempo, is_playing, pos_beats, has_pos_beats);
+}
+
 /// Sets the Standalone / fallback manual Tap-Tempo BPM wait-free (`20.0..=300.0`).
 ///
 /// # Safety
@@ -986,7 +1301,8 @@ pub unsafe extern "C" fn aidadx_ios_graph_set_manual_bpm(
     this.transport.set_manual_bpm(bpm)
 }
 
-/// Returns the current algorithmic latency in samples (e.g. Gate `1.5 ms` lookahead PDC) wait-free.
+/// Returns the current algorithmic latency in samples (e.g. Gate `1.5 ms` lookahead PDC +
+/// Oversampling delay) wait-free.
 ///
 /// # Safety
 /// `handle` must be null or a valid [`AidaIosGraph`] pointer.
@@ -1038,7 +1354,8 @@ pub unsafe extern "C" fn aidadx_ios_graph_poll_meters(
 }
 
 /// Polls full 60 fps UI telemetry (peak meters, Noise Gate GR/key/state, Chromatic Tuner MPM
-/// detection off-RT, Delay/Reverb tail levels, active BPM, and PDC latency) into `out_snapshot`.
+/// detection off-RT, Delay/Reverb tail levels, active BPM, PDC latency, CPU load, and Drum
+/// Machine telemetry) into `out_snapshot`.
 ///
 /// # Safety
 /// `handle` and `out_snapshot` must be valid non-null pointers.
@@ -1051,6 +1368,8 @@ pub unsafe extern "C" fn aidadx_ios_graph_poll_telemetry(
         return false;
     }
     let this = unsafe { &*handle };
+    this.drums.collect_garbage();
+
     let Some(meters) = poll_meters_inner(this) else {
         return false;
     };
@@ -1092,6 +1411,10 @@ pub unsafe extern "C" fn aidadx_ios_graph_poll_telemetry(
     };
 
     let transport = this.transport.current_context();
+    let drums = this.outputs.drums().take_snapshot();
+    let cpu_load_norm = f32::from_bits(this.cpu_load_bits.load(Ordering::Relaxed)).clamp(0.0, 1.0);
+    let block_size = this.last_block_size.load(Ordering::Relaxed);
+
     let snap = AidaIosTelemetrySnapshot {
         meters,
         gate_gr_db: gate.gain_reduction_db,
@@ -1108,6 +1431,16 @@ pub unsafe extern "C" fn aidadx_ios_graph_poll_telemetry(
         host_playing: transport.is_playing,
         latency_samples: this.params.latency_samples.load(Ordering::Acquire),
         sample_rate,
+        cpu_load_norm,
+        block_size,
+        drum_playing: drums.playing,
+        drum_host_tempo_active: this.transport.has_host_tempo_or_beats(),
+        drum_current_step: drums.current_step,
+        drum_current_bar: drums.current_bar,
+        drum_beat_pulse_counter: drums.beat_pulse_counter,
+        drum_count_in_remaining: drums.count_in_remaining,
+        drum_active_voices: drums.active_voices,
+        drum_pad_hit_mask: drums.pad_hit_mask,
     };
 
     unsafe {
@@ -1142,7 +1475,7 @@ fn poll_meters_inner(this: &AidaIosGraph) -> Option<AidaIosMeterSnapshot> {
     Some(snap)
 }
 
-// ==================== BACKGROUND FILE LOADING & STATE C-ABI ====================
+// ==================== BACKGROUND FILE LOADING, SPLIT ERRORS & STATE C-ABI ====================
 
 /// Queues a non-blocking `.json` / `.aidax` neural model load on the background [`FileLoader`].
 /// Pass `"default"` or `""` to load the bundled default model.
@@ -1263,8 +1596,607 @@ pub unsafe extern "C" fn aidadx_ios_graph_last_load_error(
     unsafe { copy_str_to_caller(&err, out_buf, buf_cap) }
 }
 
-/// Serializes the complete plugin state (`"json"`, `"cabinet"`, and all parameter symbols `0..=20`
-/// and `24..=75`) as UTF-8 JSON into `out_buf` for `AUAudioUnit.fullState` persistence.
+/// Copies the most recent neural model load error string (if any) into `out_buf`, returning
+/// `0` when no error occurred or the required byte count including NUL when an error is present.
+///
+/// # Safety
+/// `handle` must be valid; if `out_buf` is non-null it must span `buf_cap` writable bytes.
+#[no_mangle]
+pub unsafe extern "C" fn aidadx_ios_graph_last_model_error(
+    handle: *const AidaIosGraph,
+    out_buf: *mut c_char,
+    buf_cap: usize,
+) -> usize {
+    if handle.is_null() {
+        return 0;
+    }
+    let this = unsafe { &*handle };
+    let Some(err) = this.loader.last_model_error() else {
+        return 0;
+    };
+    unsafe { copy_str_to_caller(&err, out_buf, buf_cap) }
+}
+
+/// Copies the most recent cabinet IR load error string (if any) into `out_buf`, returning
+/// `0` when no error occurred or the required byte count including NUL when an error is present.
+///
+/// # Safety
+/// `handle` must be valid; if `out_buf` is non-null it must span `buf_cap` writable bytes.
+#[no_mangle]
+pub unsafe extern "C" fn aidadx_ios_graph_last_cabinet_error(
+    handle: *const AidaIosGraph,
+    out_buf: *mut c_char,
+    buf_cap: usize,
+) -> usize {
+    if handle.is_null() {
+        return 0;
+    }
+    let this = unsafe { &*handle };
+    let Some(err) = this.loader.last_cabinet_error() else {
+        return 0;
+    };
+    unsafe { copy_str_to_caller(&err, out_buf, buf_cap) }
+}
+
+// ==================== ROCK & METAL DRUM MACHINE C-ABI ====================
+
+#[derive(Serialize)]
+struct GrooveEventDto {
+    pad: u8,
+    beat_pos: f64,
+    velocity: u8,
+}
+
+#[derive(Serialize)]
+struct GrooveJsonDto {
+    name: String,
+    time_sig: String,
+    bars: usize,
+    loop_beats: f64,
+    initial_bpm: Option<f64>,
+    events: Vec<GrooveEventDto>,
+}
+
+#[derive(Serialize)]
+struct DrumStatusDto {
+    kit_name: String,
+    kit_ram_bytes: usize,
+    ram_warning: bool,
+    midi_filename: Option<String>,
+    last_error: Option<String>,
+}
+
+/// Queues a wait-free one-shot Drum pad audition trigger (`pad`: `0..12`, `velocity`: `1..=127`).
+///
+/// # Safety
+/// `handle` must be null or a valid [`AidaIosGraph`] pointer.
+#[no_mangle]
+pub unsafe extern "C" fn aidadx_ios_graph_drum_audition_pad(
+    handle: *const AidaIosGraph,
+    pad: u8,
+    velocity: u8,
+) -> bool {
+    if handle.is_null() || usize::from(pad) >= NUM_DRUM_PADS || velocity == 0 {
+        return false;
+    }
+    let this = unsafe { &*handle };
+    this.drums
+        .audition_queue
+        .push(usize::from(pad), velocity.min(127));
+    true
+}
+
+/// Selects a built-in Drum Sequencer preset (`0..=9`, or `10` for `Custom`), optionally
+/// applying the preset's recommended BPM when `bpm_locked` is `false`.
+///
+/// # Safety
+/// `handle` must be null or a valid [`AidaIosGraph`] pointer.
+#[no_mangle]
+pub unsafe extern "C" fn aidadx_ios_graph_drum_select_preset(
+    handle: *const AidaIosGraph,
+    preset_idx: u8,
+    apply_preset_bpm: bool,
+) -> bool {
+    if handle.is_null() || preset_idx > DRUM_CUSTOM_PATTERN_IDX {
+        return false;
+    }
+    let this = unsafe { &*handle };
+    let _ = this
+        .params
+        .set_extended(DRUM_PATTERN_IDX_ID, f32::from(preset_idx));
+
+    if usize::from(preset_idx) < FACTORY_PRESET_COUNT {
+        let preset = factory_preset(usize::from(preset_idx));
+        let bpm_locked = this
+            .drums
+            .state
+            .lock()
+            .map(|mut g| {
+                g.active_pattern = preset;
+                g.synced_pattern_idx = preset_idx;
+                g.active_config.bpm_locked
+            })
+            .unwrap_or(false);
+        if apply_preset_bpm && !bpm_locked {
+            let _ = this
+                .params
+                .set_extended(DRUM_BPM_ID, factory_preset_bpm(usize::from(preset_idx)));
+        }
+    } else if let Ok(mut guard) = this.drums.state.lock() {
+        guard.synced_pattern_idx = DRUM_CUSTOM_PATTERN_IDX;
+    }
+    true
+}
+
+/// Serializes the active Drum Step Sequencer pattern as compact UTF-8 JSON into `out_buf`.
+///
+/// # Safety
+/// `handle` must be valid; if `out_buf` is non-null it must span `buf_cap` writable bytes.
+#[no_mangle]
+pub unsafe extern "C" fn aidadx_ios_graph_drum_get_pattern_json(
+    handle: *const AidaIosGraph,
+    out_buf: *mut c_char,
+    buf_cap: usize,
+) -> usize {
+    if handle.is_null() {
+        return 0;
+    }
+    let this = unsafe { &*handle };
+    let cur_idx = this
+        .params
+        .get_extended(DRUM_PATTERN_IDX_ID)
+        .map_or(4, |v| (v.round() as i32).clamp(0, DRUM_CUSTOM_PATTERN_IDX as i32) as u8);
+
+    let pattern = {
+        let Ok(guard) = this.drums.state.lock() else {
+            return 0;
+        };
+        if usize::from(cur_idx) < FACTORY_PRESET_COUNT && cur_idx != guard.synced_pattern_idx {
+            factory_preset(usize::from(cur_idx))
+        } else {
+            guard.active_pattern.clone()
+        }
+    };
+    let Ok(json) = pattern.to_compact_json() else {
+        return 0;
+    };
+    unsafe { copy_str_to_caller(&json, out_buf, buf_cap) }
+}
+
+/// Parses a compact Step Sequencer pattern JSON string off-RT and publishes it to the RT engine.
+///
+/// # Safety
+/// `handle` must be valid and `json_utf8` must be a valid NUL-terminated UTF-8 C string.
+#[no_mangle]
+pub unsafe extern "C" fn aidadx_ios_graph_drum_set_pattern_json(
+    handle: *const AidaIosGraph,
+    json_utf8: *const c_char,
+) -> bool {
+    if handle.is_null() || json_utf8.is_null() {
+        return false;
+    }
+    let Ok(raw) = unsafe { CStr::from_ptr(json_utf8) }.to_str() else {
+        return false;
+    };
+    let Ok(pattern) = StepPattern::from_compact_json(raw) else {
+        return false;
+    };
+    let this = unsafe { &*handle };
+    if let Ok(mut guard) = this.drums.state.lock() {
+        guard.active_pattern = pattern.clone();
+        guard.synced_pattern_idx = DRUM_CUSTOM_PATTERN_IDX;
+    }
+    let _ = this
+        .params
+        .set_extended(DRUM_PATTERN_IDX_ID, f32::from(DRUM_CUSTOM_PATTERN_IDX));
+    this.drums.pattern_slot.publish(Box::new(pattern));
+    this.drums.collect_garbage();
+    true
+}
+
+/// Serializes the active [`DrumRuntimeConfig`] as UTF-8 JSON into `out_buf`.
+///
+/// # Safety
+/// `handle` must be valid; if `out_buf` is non-null it must span `buf_cap` writable bytes.
+#[no_mangle]
+pub unsafe extern "C" fn aidadx_ios_graph_drum_get_config_json(
+    handle: *const AidaIosGraph,
+    out_buf: *mut c_char,
+    buf_cap: usize,
+) -> usize {
+    if handle.is_null() {
+        return 0;
+    }
+    let this = unsafe { &*handle };
+    let Ok(guard) = this.drums.state.lock() else {
+        return 0;
+    };
+    let Ok(json) = guard.active_config.to_json() else {
+        return 0;
+    };
+    drop(guard);
+    unsafe { copy_str_to_caller(&json, out_buf, buf_cap) }
+}
+
+/// Parses a [`DrumRuntimeConfig`] JSON string off-RT and publishes it to the RT engine.
+///
+/// # Safety
+/// `handle` must be valid and `json_utf8` must be a valid NUL-terminated UTF-8 C string.
+#[no_mangle]
+pub unsafe extern "C" fn aidadx_ios_graph_drum_set_config_json(
+    handle: *const AidaIosGraph,
+    json_utf8: *const c_char,
+) -> bool {
+    if handle.is_null() || json_utf8.is_null() {
+        return false;
+    }
+    let Ok(raw) = unsafe { CStr::from_ptr(json_utf8) }.to_str() else {
+        return false;
+    };
+    let Ok(cfg) = DrumRuntimeConfig::from_json(raw) else {
+        return false;
+    };
+    let this = unsafe { &*handle };
+    if let Ok(mut guard) = this.drums.state.lock() {
+        guard.active_config = cfg.clone();
+    }
+    this.drums.config_slot.publish(Box::new(cfg));
+    this.drums.collect_garbage();
+    true
+}
+
+/// Loads a `.mid` Standard MIDI File off-RT (or clears the active MIDI groove when `utf8_path`
+/// is `""`) and publishes the compiled groove to the RT engine.
+///
+/// # Safety
+/// `handle` must be valid and `utf8_path` must be a valid NUL-terminated UTF-8 C string.
+#[no_mangle]
+pub unsafe extern "C" fn aidadx_ios_graph_drum_load_midi(
+    handle: *const AidaIosGraph,
+    utf8_path: *const c_char,
+) -> bool {
+    if handle.is_null() || utf8_path.is_null() {
+        return false;
+    }
+    let Ok(path_str) = unsafe { CStr::from_ptr(utf8_path) }.to_str() else {
+        return false;
+    };
+    let this = unsafe { &*handle };
+    let trimmed = path_str.trim();
+    if trimmed.is_empty() {
+        if let Ok(mut guard) = this.drums.state.lock() {
+            guard.active_midi_path = None;
+            guard.active_midi_groove = None;
+            guard.last_error = None;
+        }
+        this.drums
+            .groove_slot
+            .publish(Box::new(empty_compiled_groove()));
+        this.drums.collect_garbage();
+        return true;
+    }
+
+    let midi_map = this
+        .drums
+        .state
+        .lock()
+        .map(|g| g.active_config.midi_map)
+        .unwrap_or_default();
+
+    match parse_smf_file(Path::new(trimmed), midi_map) {
+        Ok(groove) => {
+            if let Ok(mut guard) = this.drums.state.lock() {
+                guard.active_midi_path = Some(trimmed.to_owned());
+                guard.active_midi_groove = Some(groove.clone());
+                guard.last_error = None;
+            }
+            this.drums.groove_slot.publish(Box::new(groove));
+            this.drums.collect_garbage();
+            true
+        }
+        Err(err) => {
+            if let Ok(mut guard) = this.drums.state.lock() {
+                guard.last_error = Some(format!("MIDI load failed: {err}"));
+            }
+            false
+        }
+    }
+}
+
+/// Quantizes the currently loaded `.mid` groove into the `Custom` (`10`) Step Sequencer pattern
+/// and switches playback source to `Grid`. Returns `false` if no MIDI groove is loaded.
+///
+/// # Safety
+/// `handle` must be null or a valid [`AidaIosGraph`] pointer.
+#[no_mangle]
+pub unsafe extern "C" fn aidadx_ios_graph_drum_quantize_midi_to_grid(
+    handle: *const AidaIosGraph,
+) -> bool {
+    if handle.is_null() {
+        return false;
+    }
+    let this = unsafe { &*handle };
+    let (pattern, cfg) = {
+        let Ok(mut guard) = this.drums.state.lock() else {
+            return false;
+        };
+        let Some(groove) = guard.active_midi_groove.as_ref() else {
+            return false;
+        };
+        let orig_bars = groove.bars().clamp(1, 4) as u8;
+        let pat = quantize_to_grid(groove, groove.time_sig, orig_bars);
+        guard.active_pattern = pat.clone();
+        guard.synced_pattern_idx = DRUM_CUSTOM_PATTERN_IDX;
+        guard.active_config.playback_source = DrumPlaybackSource::Grid;
+        (pat, guard.active_config.clone())
+    };
+    let _ = this
+        .params
+        .set_extended(DRUM_PATTERN_IDX_ID, f32::from(DRUM_CUSTOM_PATTERN_IDX));
+    this.drums.pattern_slot.publish(Box::new(pattern));
+    this.drums.config_slot.publish(Box::new(cfg));
+    this.drums.collect_garbage();
+    true
+}
+
+/// Exports the active compiled `.mid` groove metadata & events as UTF-8 JSON for UI visualization.
+/// Returns `0` when no MIDI groove is currently loaded.
+///
+/// # Safety
+/// `handle` must be valid; if `out_buf` is non-null it must span `buf_cap` writable bytes.
+#[no_mangle]
+pub unsafe extern "C" fn aidadx_ios_graph_drum_get_groove_json(
+    handle: *const AidaIosGraph,
+    out_buf: *mut c_char,
+    buf_cap: usize,
+) -> usize {
+    if handle.is_null() {
+        return 0;
+    }
+    let this = unsafe { &*handle };
+    let Ok(guard) = this.drums.state.lock() else {
+        return 0;
+    };
+    let Some(groove) = guard.active_midi_groove.as_ref() else {
+        return 0;
+    };
+    let dto = GrooveJsonDto {
+        name: groove.name.clone(),
+        time_sig: groove.time_sig.label().to_owned(),
+        bars: groove.bars(),
+        loop_beats: groove.loop_beats,
+        initial_bpm: groove.initial_bpm,
+        events: groove
+            .events
+            .iter()
+            .map(|e| GrooveEventDto {
+                pad: e.pad,
+                beat_pos: e.beat_pos,
+                velocity: e.velocity,
+            })
+            .collect(),
+    };
+    drop(guard);
+    let Ok(json) = serde_json::to_string(&dto) else {
+        return 0;
+    };
+    unsafe { copy_str_to_caller(&json, out_buf, buf_cap) }
+}
+
+/// Loads a custom `.wav` / `.flac` sample off-RT into `pad` (`0..12`), or reverts that pad back
+/// to the bundled Starter sample when `utf8_path` is `""` or `"default"`. Enforces `MOBILE_RAM_CAP_BYTES`
+/// (`128 MB`).
+///
+/// # Safety
+/// `handle` must be valid and `utf8_path` must be a valid NUL-terminated UTF-8 C string.
+#[no_mangle]
+pub unsafe extern "C" fn aidadx_ios_graph_drum_load_sample(
+    handle: *const AidaIosGraph,
+    pad: u8,
+    utf8_path: *const c_char,
+) -> bool {
+    if handle.is_null() || utf8_path.is_null() {
+        return false;
+    }
+    let Some(drum_pad) = DrumPad::from_index(usize::from(pad)) else {
+        return false;
+    };
+    let Ok(path_str) = unsafe { CStr::from_ptr(utf8_path) }.to_str() else {
+        return false;
+    };
+    let this = unsafe { &*handle };
+    let sr = f64::from_bits(this.params.sample_rate_bits.load(Ordering::Acquire)).max(8_000.0);
+    let trimmed = path_str.trim();
+
+    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("default") {
+        let default_kit = DrumKit::default_rock_metal_kit(sr);
+        let (next_kit, next_cfg) = {
+            let Ok(mut guard) = this.drums.state.lock() else {
+                return false;
+            };
+            let pads = std::array::from_fn(|i| {
+                if i == usize::from(pad) {
+                    default_kit.pad(i).cloned().unwrap_or_default()
+                } else {
+                    guard.active_kit.pad(i).cloned().unwrap_or_default()
+                }
+            });
+            let kit = DrumKit::new(
+                guard.active_kit.name().to_owned(),
+                guard.active_kit.sample_rate(),
+                pads,
+            );
+            guard.active_kit = kit.clone();
+            guard.active_config.pads[usize::from(pad)].custom_sample_path = None;
+            guard.last_error = None;
+            (kit, guard.active_config.clone())
+        };
+        this.drums.kit_slot.publish(Box::new(next_kit));
+        this.drums.config_slot.publish(Box::new(next_cfg));
+        this.drums.collect_garbage();
+        return true;
+    }
+
+    let trim_silence = this
+        .drums
+        .state
+        .lock()
+        .map(|g| {
+            g.active_config.pads[usize::from(pad)].trim_silence && g.active_config.trim_silence
+        })
+        .unwrap_or(true);
+
+    match load_drum_sample_file(Path::new(trimmed), sr, trim_silence) {
+        Ok(sample) => {
+            let (next_kit, next_cfg) = {
+                let Ok(mut guard) = this.drums.state.lock() else {
+                    return false;
+                };
+                let candidate = guard.active_kit.with_replaced_pad(drum_pad, sample);
+                if candidate.exceeds_mobile_ram_budget() {
+                    guard.last_error = Some(format!(
+                        "Sample exceeds {} MB mobile drum kit RAM cap",
+                        MOBILE_RAM_CAP_BYTES / (1024 * 1024)
+                    ));
+                    return false;
+                }
+                guard.active_kit = candidate.clone();
+                guard.active_config.pads[usize::from(pad)].custom_sample_path =
+                    Some(trimmed.to_owned());
+                guard.last_error = None;
+                (candidate, guard.active_config.clone())
+            };
+            this.drums.kit_slot.publish(Box::new(next_kit));
+            this.drums.config_slot.publish(Box::new(next_cfg));
+            this.drums.collect_garbage();
+            true
+        }
+        Err(err) => {
+            if let Ok(mut guard) = this.drums.state.lock() {
+                guard.last_error = Some(format!("Sample load failed ({}): {err}", drum_pad.short_name()));
+            }
+            false
+        }
+    }
+}
+
+/// Loads a `.aidax-kit.json` manifest (or `"default"` / `""` for the bundled Rock & Metal
+/// starter kit) off-RT, enforcing `MOBILE_RAM_CAP_BYTES` (`128 MB`), and publishes the updated
+/// kit and cleared per-pad overrides to the RT engine.
+///
+/// # Safety
+/// `handle` must be valid and `utf8_path` must be a valid NUL-terminated UTF-8 C string.
+#[no_mangle]
+pub unsafe extern "C" fn aidadx_ios_graph_drum_load_kit(
+    handle: *const AidaIosGraph,
+    utf8_path: *const c_char,
+) -> bool {
+    if handle.is_null() || utf8_path.is_null() {
+        return false;
+    }
+    let Ok(path_str) = unsafe { CStr::from_ptr(utf8_path) }.to_str() else {
+        return false;
+    };
+    let this = unsafe { &*handle };
+    let sr = f64::from_bits(this.params.sample_rate_bits.load(Ordering::Acquire)).max(8_000.0);
+    let trimmed = path_str.trim();
+    let is_default = trimmed.is_empty() || trimmed.eq_ignore_ascii_case("default");
+    let trim_silence = this
+        .drums
+        .state
+        .lock()
+        .map(|g| g.active_config.trim_silence)
+        .unwrap_or(true);
+
+    let kit_res = if is_default {
+        Ok(DrumKit::default_rock_metal_kit(sr))
+    } else {
+        load_drum_kit_manifest(Path::new(trimmed), sr, trim_silence).map_err(|e| e.to_string())
+    };
+
+    match kit_res {
+        Ok(kit) => {
+            if kit.exceeds_mobile_ram_budget() {
+                if let Ok(mut guard) = this.drums.state.lock() {
+                    guard.last_error = Some(format!(
+                        "Drum kit exceeds {} MB mobile RAM cap ({:.1} MB)",
+                        MOBILE_RAM_CAP_BYTES / (1024 * 1024),
+                        kit.memory_bytes() as f64 / (1024.0 * 1024.0)
+                    ));
+                }
+                return false;
+            }
+            let next_cfg = {
+                let Ok(mut guard) = this.drums.state.lock() else {
+                    return false;
+                };
+                guard.active_kit = kit.clone();
+                guard.kit_path = if is_default {
+                    STATE_DEFAULT_FILE.to_owned()
+                } else {
+                    trimmed.to_owned()
+                };
+                for pad_cfg in &mut guard.active_config.pads {
+                    pad_cfg.custom_sample_path = None;
+                }
+                guard.last_error = None;
+                guard.active_config.clone()
+            };
+            this.drums.kit_slot.publish(Box::new(kit));
+            this.drums.config_slot.publish(Box::new(next_cfg));
+            this.drums.collect_garbage();
+            true
+        }
+        Err(err) => {
+            if let Ok(mut guard) = this.drums.state.lock() {
+                guard.last_error = Some(format!("Drum kit load failed: {err}"));
+            }
+            false
+        }
+    }
+}
+
+/// Exports `{ kit_name, kit_ram_bytes, ram_warning, midi_filename, last_error }` as UTF-8 JSON.
+///
+/// # Safety
+/// `handle` must be valid; if `out_buf` is non-null it must span `buf_cap` writable bytes.
+#[no_mangle]
+pub unsafe extern "C" fn aidadx_ios_graph_drum_get_status_json(
+    handle: *const AidaIosGraph,
+    out_buf: *mut c_char,
+    buf_cap: usize,
+) -> usize {
+    if handle.is_null() {
+        return 0;
+    }
+    let this = unsafe { &*handle };
+    let Ok(guard) = this.drums.state.lock() else {
+        return 0;
+    };
+    let midi_filename = guard.active_midi_path.as_deref().map(|p| {
+        Path::new(p)
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or(p)
+            .to_owned()
+    });
+    let dto = DrumStatusDto {
+        kit_name: guard.active_kit.name().to_owned(),
+        kit_ram_bytes: guard.active_kit.memory_bytes(),
+        ram_warning: guard.active_kit.exceeds_mobile_ram_budget(),
+        midi_filename,
+        last_error: guard.last_error.clone(),
+    };
+    drop(guard);
+    let Ok(json) = serde_json::to_string(&dto) else {
+        return 0;
+    };
+    unsafe { copy_str_to_caller(&json, out_buf, buf_cap) }
+}
+
+/// Serializes the complete plugin state (`"json"`, `"cabinet"`, all parameter symbols `0..=20`
+/// and `24..=86`, plus Drum kit/MIDI/pattern/config) as UTF-8 JSON into `out_buf` for
+/// `AUAudioUnit.fullState` and standalone session persistence.
 ///
 /// Pass `out_buf = NULL` / `buf_cap = 0` to query the exact required buffer size (including NUL).
 ///
@@ -1298,11 +2230,29 @@ pub unsafe extern "C" fn aidadx_ios_graph_save_state_json(
         }
     }
 
+    let (drum_kit_path, drum_midi_path, drum_pattern_json, drum_config_json) = this
+        .drums
+        .state
+        .lock()
+        .map(|g| {
+            (
+                g.kit_path.clone(),
+                g.active_midi_path.clone(),
+                g.active_pattern.to_compact_json().ok(),
+                g.active_config.to_json().ok(),
+            )
+        })
+        .unwrap_or_else(|_| (STATE_DEFAULT_FILE.to_owned(), None, None, None));
+
     let state = SerializedIosState {
         version: default_state_version(),
         model_file,
         cabinet_file,
         params: params_map,
+        drum_kit_path,
+        drum_midi_path,
+        drum_pattern_json,
+        drum_config_json,
     };
     let Ok(json) = serde_json::to_string(&state) else {
         return 0;
@@ -1310,8 +2260,9 @@ pub unsafe extern "C" fn aidadx_ios_graph_save_state_json(
     unsafe { copy_str_to_caller(&json, out_buf, buf_cap) }
 }
 
-/// Restores `"json"`, `"cabinet"`, and all controllable parameters (`0..=20` and optional
-/// extended `24..=75`, keeping safe bypassed defaults for legacy v1.x JSON states) from UTF-8 JSON.
+/// Restores `"json"`, `"cabinet"`, all controllable parameters (`0..=20` and optional
+/// extended `24..=86`, keeping safe bypassed/stopped defaults for legacy v1/v2 JSON states),
+/// and Drum Machine kit/MIDI/pattern/config + per-pad custom samples from UTF-8 JSON.
 ///
 /// # Safety
 /// `handle` must be valid and `json_utf8` must be a valid NUL-terminated UTF-8 C string.
@@ -1358,7 +2309,7 @@ pub unsafe extern "C" fn aidadx_ios_graph_load_state_json(
             {
                 let _ = this.params.set_extended(desc.id, val as f32);
             } else {
-                // Restore canonical safe default for missing extended keys (legacy v1.x parity).
+                // Restore canonical safe default for missing extended keys (legacy v1/v2 parity).
                 let _ = this.params.set_extended(desc.id, desc.default);
             }
         }
@@ -1403,6 +2354,143 @@ pub unsafe extern "C" fn aidadx_ios_graph_load_state_json(
         .request_model(FileSource::from_state(model_norm), p1, p2, true);
     this.loader
         .request_cabinet(FileSource::from_state(cab_norm), sr, true);
+
+    // Restore Drum Machine state (v3 keys, gracefully defaulting for v1/v2 states).
+    let drum_kit_raw = obj
+        .get(STATE_KEY_DRUM_KIT)
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or(STATE_DEFAULT_FILE);
+    let drum_kit_norm = if drum_kit_raw.trim().is_empty() || drum_kit_raw.eq_ignore_ascii_case("default") {
+        STATE_DEFAULT_FILE
+    } else {
+        drum_kit_raw.trim()
+    };
+
+    let drum_midi_path = obj
+        .get(STATE_KEY_DRUM_MIDI)
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+
+    let drum_config = obj
+        .get(STATE_KEY_DRUM_CONFIG)
+        .and_then(serde_json::Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .and_then(|s| DrumRuntimeConfig::from_json(s).ok())
+        .unwrap_or_default();
+
+    let cur_pattern_idx = this
+        .params
+        .get_extended(DRUM_PATTERN_IDX_ID)
+        .map_or(4, |v| (v.round() as i32).clamp(0, DRUM_CUSTOM_PATTERN_IDX as i32) as u8);
+
+    let restored_pattern = obj
+        .get(STATE_KEY_DRUM_PATTERN)
+        .and_then(serde_json::Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .and_then(|s| StepPattern::from_compact_json(s).ok());
+
+    let pattern_to_install = restored_pattern.clone().unwrap_or_else(|| {
+        if usize::from(cur_pattern_idx) < FACTORY_PRESET_COUNT {
+            factory_preset(usize::from(cur_pattern_idx))
+        } else {
+            StepPattern::empty("Custom", 1, TimeSignature::FourFour, 135.0)
+        }
+    });
+
+    let mut restore_errors: Vec<String> = Vec::new();
+    let mut kit = if drum_kit_norm == STATE_DEFAULT_FILE {
+        DrumKit::default_rock_metal_kit(sr)
+    } else {
+        match load_drum_kit_manifest(Path::new(drum_kit_norm), sr, drum_config.trim_silence) {
+            Ok(loaded) if !loaded.exceeds_mobile_ram_budget() => loaded,
+            Ok(_) => {
+                restore_errors.push(format!(
+                    "Drum kit exceeds {} MB mobile RAM cap",
+                    MOBILE_RAM_CAP_BYTES / (1024 * 1024)
+                ));
+                DrumKit::default_rock_metal_kit(sr)
+            }
+            Err(err) => {
+                restore_errors.push(format!("Drum kit restore failed: {err}"));
+                DrumKit::default_rock_metal_kit(sr)
+            }
+        }
+    };
+
+    for (pad_idx, pad_cfg) in drum_config.pads.iter().enumerate() {
+        if let (Some(pad), Some(sample_path)) = (
+            DrumPad::from_index(pad_idx),
+            pad_cfg.custom_sample_path.as_deref(),
+        ) {
+            let trimmed = sample_path.trim();
+            if !trimmed.is_empty() {
+                match load_drum_sample_file(
+                    Path::new(trimmed),
+                    sr,
+                    pad_cfg.trim_silence && drum_config.trim_silence,
+                ) {
+                    Ok(sample) => {
+                        let candidate = kit.with_replaced_pad(pad, sample);
+                        if candidate.exceeds_mobile_ram_budget() {
+                            restore_errors.push(format!(
+                                "Sample restore exceeds {} MB mobile RAM cap ({})",
+                                MOBILE_RAM_CAP_BYTES / (1024 * 1024),
+                                pad.short_name()
+                            ));
+                        } else {
+                            kit = candidate;
+                        }
+                    }
+                    Err(err) => {
+                        restore_errors.push(format!(
+                            "Sample restore failed ({}): {err}",
+                            pad.short_name()
+                        ));
+                    }
+                }
+            }
+        }
+    }
+
+    let (midi_path_final, midi_groove_final) = if let Some(ref mpath) = drum_midi_path {
+        match parse_smf_file(Path::new(mpath), drum_config.midi_map) {
+            Ok(groove) => (Some(mpath.clone()), Some(groove)),
+            Err(err) => {
+                restore_errors.push(format!("MIDI restore failed: {err}"));
+                (None, None)
+            }
+        }
+    } else {
+        (None, None)
+    };
+
+    if let Ok(mut guard) = this.drums.state.lock() {
+        guard.active_kit = kit.clone();
+        guard.kit_path = drum_kit_norm.to_owned();
+        guard.sample_rate = sr;
+        guard.active_pattern = pattern_to_install.clone();
+        guard.synced_pattern_idx = cur_pattern_idx;
+        guard.active_config = drum_config.clone();
+        guard.active_midi_path = midi_path_final;
+        guard.active_midi_groove = midi_groove_final.clone();
+        guard.last_error = if restore_errors.is_empty() {
+            None
+        } else {
+            Some(restore_errors.join("; "))
+        };
+    }
+
+    this.drums.kit_slot.publish(Box::new(kit));
+    this.drums
+        .pattern_slot
+        .publish(Box::new(pattern_to_install));
+    this.drums.config_slot.publish(Box::new(drum_config));
+    this.drums
+        .groove_slot
+        .publish(Box::new(midi_groove_final.unwrap_or_else(empty_compiled_groove)));
+    this.drums.collect_garbage();
 
     true
 }

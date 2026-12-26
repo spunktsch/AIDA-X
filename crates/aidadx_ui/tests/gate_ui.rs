@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use aidadx_core::pipeline::{
     EngineOutputs, GateMode, GateParamId, GatePosition, GateState, ParameterIndex,
-    DELAY_PARAMETERS, GATE_ATTACK_ID, GATE_BYPASS_ID, GATE_HOLD_ID, GATE_HYST_ID,
+    DELAY_PARAMETERS, DRUM_PARAMETERS, GATE_ATTACK_ID, GATE_BYPASS_ID, GATE_HOLD_ID, GATE_HYST_ID,
     GATE_LOOKAHEAD_ID, GATE_MODE_ID, GATE_PARAMETERS, GATE_POS_ID, GATE_RANGE_ID, GATE_RELEASE_ID,
     GATE_SC_HPF_ID, GATE_THRESH_ID, REVERB_PARAMETERS, TUNER_PARAMETERS,
 };
@@ -249,6 +249,7 @@ fn reset_all_parameters_resets_all_11_gate_params_and_gate_reset_preserves_bypas
             + TUNER_PARAMETERS.len()
             + DELAY_PARAMETERS.len()
             + REVERB_PARAMETERS.len()
+            + DRUM_PARAMETERS.len()
     );
 }
 

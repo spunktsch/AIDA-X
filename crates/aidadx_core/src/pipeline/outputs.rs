@@ -6,6 +6,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use crate::ir::IrMicType;
 
+use super::drums::AtomicDrumTelemetry;
 use super::gate::AtomicGateTelemetry;
 use super::params::{ModelInputSize, ParameterIndex};
 use super::spatial::{IR1_AXES_ID, IR2_AXES_ID, IR_MIC1_TYPE_ID, IR_MIC2_TYPE_ID};
@@ -80,14 +81,16 @@ pub struct EngineOutputs {
     delay_tail_level: AtomicF32,
     /// Linear reverb tail energy level for UI pill glow (`TICKET-030`).
     reverb_tail_level: AtomicF32,
-    /// `kParameterIRMic1Type` (`93`): `0 = None`, `1 = SM57`, `2 = R121`, `3 = AKG414`, `4 = Other`.
+    /// `kParameterIRMic1Type` (`94`): `0 = None`, `1 = SM57`, `2 = R121`, `3 = AKG414`, `4 = Other`.
     pub ir_mic1_type: AtomicU32,
-    /// `kParameterIRMic2Type` (`94`): `0 = None`, `1 = SM57`, `2 = R121`, `3 = AKG414`, `4 = Other`.
+    /// `kParameterIRMic2Type` (`95`): `0 = None`, `1 = SM57`, `2 = R121`, `3 = AKG414`, `4 = Other`.
     pub ir_mic2_type: AtomicU32,
-    /// `kParameterIR1Axes` (`95`): varying-axis bitmask `0..=7` (bit 0=DIST, bit 1=POS, bit 2=ANG).
+    /// `kParameterIR1Axes` (`96`): varying-axis bitmask `0..=7` (bit 0=DIST, bit 1=POS, bit 2=ANG).
     pub ir1_axes: AtomicU32,
-    /// `kParameterIR2Axes` (`96`): varying-axis bitmask `0..=7` (bit 0=DIST, bit 1=POS, bit 2=ANG).
+    /// `kParameterIR2Axes` (`97`): varying-axis bitmask `0..=7` (bit 0=DIST, bit 1=POS, bit 2=ANG).
     pub ir2_axes: AtomicU32,
+    /// Lock-free Rock & Metal Drum Machine telemetry (`TICKET-031`).
+    drums: AtomicDrumTelemetry,
 }
 
 impl EngineOutputs {
@@ -108,6 +111,7 @@ impl EngineOutputs {
             ir_mic2_type: AtomicU32::new(0),
             ir1_axes: AtomicU32::new(0),
             ir2_axes: AtomicU32::new(0),
+            drums: AtomicDrumTelemetry::new(),
         }
     }
 
@@ -186,6 +190,12 @@ impl EngineOutputs {
     #[inline]
     pub fn tuner(&self) -> &AtomicTunerTelemetry {
         &self.tuner
+    }
+
+    /// Returns a reference to the lock-free Rock & Metal Drum Machine telemetry bridge.
+    #[inline]
+    pub fn drums(&self) -> &AtomicDrumTelemetry {
+        &self.drums
     }
 
     /// Returns the latest linear delay tail energy level (`>= 0.0`).
@@ -416,8 +426,8 @@ mod tests {
         assert_eq!(out.extended_value(IR_MIC2_TYPE_ID), Some(0.0));
         assert_eq!(out.extended_value(IR1_AXES_ID), Some(0.0));
         assert_eq!(out.extended_value(IR2_AXES_ID), Some(0.0));
-        assert_eq!(out.extended_value(86), None);
-        assert_eq!(out.extended_value(97), None);
+        assert_eq!(out.extended_value(93), None);
+        assert_eq!(out.extended_value(98), None);
 
         out.set_spatial_ir_state(IrMicType::Sm57, IrMicType::R121, 0b1111_0111, 0b1010_0010);
         assert_eq!(out.ir_mic1_type(), IrMicType::Sm57);

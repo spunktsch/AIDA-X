@@ -11,7 +11,7 @@ struct AidaXStandaloneApp: App {
             AidaAmpHeadView(viewModel: viewModel, standaloneAudio: audioManager)
                 .onReceive(audioManager.$audioUnit) { unit in
                     if let unit {
-                        viewModel.attach(audioUnit: unit)
+                        viewModel.attach(audioUnit: unit, standaloneAudio: audioManager)
                     }
                 }
         }

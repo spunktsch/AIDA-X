@@ -34,7 +34,7 @@ use clap_sys::stream::{clap_istream, clap_ostream};
 use clap_sys::version::CLAP_VERSION;
 
 use aidadx_plugin::parameters::{
-    DELAY_PARAMETERS, GATE_PARAMETERS, PARAMETER_SYMBOLS, REVERB_PARAMETERS,
+    DELAY_PARAMETERS, DRUM_PARAMETERS, GATE_PARAMETERS, PARAMETER_SYMBOLS, REVERB_PARAMETERS,
     TOTAL_NIH_PLUG_PARAMETERS, TUNER_PARAMETERS,
 };
 use aidadx_plugin::plugin_info::CLAP_ID;
@@ -564,13 +564,29 @@ fn param_ids_are_dpf_indices() {
                 - TUNER_PARAMETERS.len()
                 - DELAY_PARAMETERS.len()]
             .id
+        } else if (index as usize)
+            < PARAMETER_SYMBOLS.len()
+                + GATE_PARAMETERS.len()
+                + TUNER_PARAMETERS.len()
+                + DELAY_PARAMETERS.len()
+                + REVERB_PARAMETERS.len()
+                + DRUM_PARAMETERS.len()
+        {
+            DRUM_PARAMETERS[index as usize
+                - PARAMETER_SYMBOLS.len()
+                - GATE_PARAMETERS.len()
+                - TUNER_PARAMETERS.len()
+                - DELAY_PARAMETERS.len()
+                - REVERB_PARAMETERS.len()]
+            .id
         } else {
             aidadx_plugin::parameters::SPATIAL_IR_INPUT_PARAMETERS[index as usize
                 - PARAMETER_SYMBOLS.len()
                 - GATE_PARAMETERS.len()
                 - TUNER_PARAMETERS.len()
                 - DELAY_PARAMETERS.len()
-                - REVERB_PARAMETERS.len()]
+                - REVERB_PARAMETERS.len()
+                - DRUM_PARAMETERS.len()]
             .id
         };
         assert_eq!(info.id, expected_id, "CLAP id of parameter {index}");
@@ -1161,6 +1177,7 @@ fn extended_parameters_round_trip_through_clap_events_and_state() {
         .chain(TUNER_PARAMETERS.iter())
         .chain(DELAY_PARAMETERS.iter())
         .chain(REVERB_PARAMETERS.iter())
+        .chain(DRUM_PARAMETERS.iter())
     {
         let v = if desc.is_bool {
             if desc.default > 0.5 {
@@ -1372,6 +1389,7 @@ fn legacy_preset_load_resets_dirty_tuner_and_reverb_on_live_instance() {
             .chain(TUNER_PARAMETERS.iter())
             .chain(DELAY_PARAMETERS.iter())
             .chain(REVERB_PARAMETERS.iter())
+            .chain(DRUM_PARAMETERS.iter())
         {
             let got = plugin.value(desc.id);
             let tol = if desc.is_bool || desc.is_enum { 1e-6 } else { 1e-2 };

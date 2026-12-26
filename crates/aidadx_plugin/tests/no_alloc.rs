@@ -184,3 +184,80 @@ fn process_and_swaps_do_not_allocate() {
 fn publish_without_gc<T>(slot: &aidadx_plugin::handoff::Handoff<T>, value: Box<T>) {
     slot.publish_without_gc(value);
 }
+
+#[test]
+fn process_with_active_drums_and_handoff_does_not_allocate() {
+    use aidadx_core::pipeline::drums::{
+        DrumKit, DrumPad, DrumParams, DrumRuntimeConfig, StepCell, StepPattern, TimeSignature,
+    };
+    use aidadx_core::pipeline::TransportContext;
+
+    const SR: f64 = 48_000.0;
+    const BLOCK: usize = 128;
+
+    let mut params = ParamSnapshot::new();
+    params.drums = DrumParams {
+        play: true,
+        host_sync: false,
+        bpm: 180.0,
+        level_db: -3.0,
+        smash_pct: 55.0,
+        room_pct: 30.0,
+        swing_pct: 12.0,
+        humanize_pct: 40.0,
+        pattern_idx: 4, // Double-Kick Metal
+        ..DrumParams::default()
+    };
+
+    let mut engine = AidaEngine::new();
+    engine.prepare(SR, BLOCK, &params);
+    engine.set_transport(TransportContext {
+        tempo_bpm: Some(180.0),
+        is_playing: true,
+        pos_beats: Some(0.0),
+    });
+
+    let outputs = PluginOutputs::default();
+    let bridge = aidadx_plugin::PluginDrumBridge::from_engine(&engine);
+
+    // Prepare custom kit, pattern, and config off-RT (with counting disabled).
+    let custom_kit = DrumKit::default_rock_metal_kit(SR);
+    let mut custom_pat = StepPattern::empty("Custom", 2, TimeSignature::FourFour, 180.0);
+    custom_pat.set_cell(DrumPad::Kick, 0, 0, StepCell::with_ratchet(127, 2));
+    custom_pat.set_cell(DrumPad::Snare, 0, 4, StepCell::hit(120));
+    custom_pat.set_cell(DrumPad::CrashL, 0, 0, StepCell::hit(110));
+    let mut cfg = DrumRuntimeConfig::default();
+    cfg.pads[DrumPad::Kick.index()].vol_db = 2.0;
+
+    bridge.set_pattern(custom_pat);
+    bridge.set_config(cfg);
+    engine.load_drum_kit(custom_kit);
+
+    let mut left = signal(BLOCK, 11);
+    let mut right = signal(BLOCK, 22);
+
+    // Queue wait-free auditions + run 80 stereo blocks with active drums & live handoffs.
+    let (a, f, _) = count(|| {
+        for block in 0..80 {
+            if block % 8 == 0 {
+                bridge.audition_pad(DrumPad::Kick.index(), 120);
+                bridge.audition_pad(DrumPad::HiHatOpen.index(), 100);
+            }
+            if block % 8 == 4 {
+                bridge.audition_pad(DrumPad::HiHatClosed.index(), 110);
+            }
+            engine.process_stereo(&mut left, &mut right, &outputs);
+        }
+    });
+    assert_eq!(
+        (a, f),
+        (0, 0),
+        "active drums process_stereo allocated {a} / freed {f}"
+    );
+    assert!(left.iter().all(|s| s.is_finite()));
+    assert!(right.iter().all(|s| s.is_finite()));
+    assert!(outputs.drums().snapshot().playing);
+
+    // Off-RT garbage collection reclaims retired handoff boxes cleanly.
+    bridge.collect_garbage();
+}

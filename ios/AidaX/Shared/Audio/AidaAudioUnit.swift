@@ -16,13 +16,7 @@ public final class AidaAudioUnit: AUAudioUnit {
     public static let appGroupIdentifier = "group.cc.aidadsp.rt-neural-loader"
 
     private let graphPtr: OpaquePointer
-    private var renderScratch = AidaRenderScratch(
-        input_left: nil,
-        input_right: nil,
-        fallback_out_left: nil,
-        fallback_out_right: nil,
-        max_frames: 0
-    )
+    private let renderScratch: UnsafeMutablePointer<AidaRenderScratch>
 
     private var inputBus: AUAudioUnitBus
     private var outputBus: AUAudioUnitBus
@@ -31,6 +25,10 @@ public final class AidaAudioUnit: AUAudioUnit {
     private var _parameterTree: AUParameterTree?
     private var lastReportedLatencySamples: UInt32 = 0
     public private(set) var parameterSpecs: [AidaBridgedParamSpec] = []
+    public private(set) var cpuLoadNorm: Float = 0.0
+    public private(set) var blockSize: UInt32 = 128
+    /// Invoked asynchronously on the main queue after `fullState` is restored by an AUv3 host.
+    public var onExternalStateRestored: (() -> Void)?
 
     public override init(
         componentDescription: AudioComponentDescription,
@@ -42,7 +40,7 @@ public final class AidaAudioUnit: AUAudioUnit {
                 code: Int(kAudioUnitErr_FormatNotSupported)
             )
         }
-        guard let created = aidadx_ios_graph_create(48_000.0, 1024) else {
+        guard let created = aidadx_ios_graph_create(48_000.0, 4096) else {
             throw NSError(
                 domain: NSOSStatusErrorDomain,
                 code: Int(kAudioUnitErr_FailedInitialization)
@@ -51,11 +49,17 @@ public final class AidaAudioUnit: AUAudioUnit {
 
         self.graphPtr = created
         self.inputBus = try AUAudioUnitBus(format: defaultFormat)
+        self.inputBus.supportedChannelCounts = [1, 2]
         self.outputBus = try AUAudioUnitBus(format: defaultFormat)
+        self.outputBus.supportedChannelCounts = [1, 2]
+
+        let scratchPtr = UnsafeMutablePointer<AidaRenderScratch>.allocate(capacity: 1)
+        scratchPtr.initialize(to: AidaRenderScratch())
+        self.renderScratch = scratchPtr
 
         try super.init(componentDescription: componentDescription, options: options)
 
-        self.maximumFramesToRender = 1024
+        self.maximumFramesToRender = 4096
         self._inputBusses = AUAudioUnitBusArray(
             audioUnit: self,
             busType: .input,
@@ -78,7 +82,9 @@ public final class AidaAudioUnit: AUAudioUnit {
     }
 
     deinit {
-        AidaRenderScratchFree(&renderScratch)
+        AidaRenderScratchFree(renderScratch)
+        renderScratch.deinitialize(count: 1)
+        renderScratch.deallocate()
         aidadx_ios_graph_destroy(graphPtr)
     }
 
@@ -90,7 +96,7 @@ public final class AidaAudioUnit: AUAudioUnit {
         set { _parameterTree = newValue }
     }
 
-    public override var canProcessInPlace: Bool { true }
+    public override var canProcessInPlace: Bool { false }
 
     public override var latency: TimeInterval {
         let samples = aidadx_ios_graph_latency_samples(graphPtr)
@@ -102,20 +108,22 @@ public final class AidaAudioUnit: AUAudioUnit {
 
         let outRate = outputBus.format.sampleRate > 0 ? outputBus.format.sampleRate : 48_000.0
         let maxFrames = UInt32(max(maximumFramesToRender, 64))
+        let inputChannels = UInt32(inputBus.format.channelCount)
 
-        guard AidaRenderScratchInit(&renderScratch, maxFrames) else {
+        guard AidaRenderScratchInit(renderScratch, maxFrames, inputChannels) else {
             throw NSError(
                 domain: NSOSStatusErrorDomain,
                 code: Int(kAudioUnitErr_FailedInitialization)
             )
         }
+        self.blockSize = maxFrames
         aidadx_ios_graph_prepare(graphPtr, outRate, maxFrames)
         refreshLatencyIfNeeded()
     }
 
     public override func deallocateRenderResources() {
         aidadx_ios_graph_reset(graphPtr)
-        AidaRenderScratchFree(&renderScratch)
+        AidaRenderScratchFree(renderScratch)
         refreshLatencyIfNeeded()
         super.deallocateRenderResources()
     }
@@ -123,7 +131,7 @@ public final class AidaAudioUnit: AUAudioUnit {
     public override var internalRenderBlock: AUInternalRenderBlock {
         AidaCreateInternalRenderBlock(
             graphPtr,
-            &renderScratch,
+            renderScratch,
             self.musicalContextBlock,
             self.transportStateBlock
         )
@@ -156,6 +164,9 @@ public final class AidaAudioUnit: AUAudioUnit {
             }
             syncParameterTreeFromEngine()
             refreshLatencyIfNeeded()
+            DispatchQueue.main.async { [weak self] in
+                self?.onExternalStateRestored?()
+            }
         }
     }
 
@@ -175,6 +186,10 @@ public final class AidaAudioUnit: AUAudioUnit {
     public func pollTelemetry() -> AidaIosTelemetrySnapshot {
         var snapshot = AidaIosTelemetrySnapshot()
         _ = aidadx_ios_graph_poll_telemetry(graphPtr, &snapshot)
+        cpuLoadNorm = snapshot.cpu_load_norm
+        if snapshot.block_size > 0 {
+            blockSize = snapshot.block_size
+        }
         if snapshot.latency_samples != lastReportedLatencySamples {
             notifyLatencyChanged(snapshot.latency_samples)
         }
@@ -210,28 +225,215 @@ public final class AidaAudioUnit: AUAudioUnit {
     }
 
     public func lastLoaderError() -> String? {
-        let required = aidadx_ios_graph_last_load_error(graphPtr, nil, 0)
-        guard required > 0 else { return nil }
-        var buf = [CChar](repeating: 0, count: required)
-        _ = aidadx_ios_graph_last_load_error(graphPtr, &buf, buf.count)
-        let msg = String(cString: buf)
-        return msg.isEmpty ? nil : msg
+        readOptionalCString { buf, cap in
+            aidadx_ios_graph_last_load_error(graphPtr, buf, cap)
+        }
     }
 
+    /// Returns the most recent neural model load error (cleared when a model load succeeds).
+    public func lastModelError() -> String? {
+        readOptionalCString { buf, cap in
+            aidadx_ios_graph_last_model_error(graphPtr, buf, cap)
+        }
+    }
+
+    /// Returns the most recent cabinet IR load error (cleared when a cabinet load succeeds).
+    public func lastCabinetError() -> String? {
+        readOptionalCString { buf, cap in
+            aidadx_ios_graph_last_cabinet_error(graphPtr, buf, cap)
+        }
+    }
+
+    // MARK: - Rock & Metal Drum Machine Bridge
+
+    /// Triggers a wait-free one-shot pad audition hit (`pad: 0..<12`, `velocity: 1...127`).
+    @discardableResult
+    public func drumAuditionPad(_ pad: UInt8, velocity: UInt8 = 120) -> Bool {
+        aidadx_ios_graph_drum_audition_pad(graphPtr, pad, velocity)
+    }
+
+    /// Selects a built-in Drum Sequencer preset (`0...9`, or `10` for Custom), optionally applying
+    /// the preset's recommended BPM, and synchronizes `AUParameterTree`.
+    @discardableResult
+    public func drumSelectPreset(_ presetIndex: UInt8, applyPresetBpm: Bool = true) -> Bool {
+        let ok = aidadx_ios_graph_drum_select_preset(graphPtr, presetIndex, applyPresetBpm)
+        if ok {
+            syncParameterTreeFromEngine()
+        }
+        return ok
+    }
+
+    /// Serializes the active Step Sequencer pattern as compact UTF-8 JSON.
+    public func drumGetPatternJson() -> String? {
+        readOptionalCString { buf, cap in
+            aidadx_ios_graph_drum_get_pattern_json(graphPtr, buf, cap)
+        }
+    }
+
+    /// Publishes an updated compact Step Sequencer pattern JSON string to the real-time drum engine.
+    @discardableResult
+    public func drumSetPatternJson(_ json: String) -> Bool {
+        let ok = json.withCString { cStr in
+            aidadx_ios_graph_drum_set_pattern_json(graphPtr, cStr)
+        }
+        if ok {
+            syncParameterTreeFromEngine()
+        }
+        return ok
+    }
+
+    /// Serializes the active `DrumRuntimeConfig` (count-in, MIDI map, per-pad mixer) as UTF-8 JSON.
+    public func drumGetConfigJson() -> String? {
+        readOptionalCString { buf, cap in
+            aidadx_ios_graph_drum_get_config_json(graphPtr, buf, cap)
+        }
+    }
+
+    /// Publishes an updated `DrumRuntimeConfig` JSON string to the real-time drum engine.
+    @discardableResult
+    public func drumSetConfigJson(_ json: String) -> Bool {
+        json.withCString { cStr in
+            aidadx_ios_graph_drum_set_config_json(graphPtr, cStr)
+        }
+    }
+
+    /// Loads an external Standard MIDI File (`.mid`) off-RT (pass `""` to clear the loaded groove).
+    @discardableResult
+    public func drumLoadMidi(path: String) -> Bool {
+        path.withCString { cStr in
+            aidadx_ios_graph_drum_load_midi(graphPtr, cStr)
+        }
+    }
+
+    /// Quantizes the currently loaded `.mid` groove to the `Custom` (`10`) Step Sequencer grid.
+    @discardableResult
+    public func drumQuantizeMidiToGrid() -> Bool {
+        let ok = aidadx_ios_graph_drum_quantize_midi_to_grid(graphPtr)
+        if ok {
+            syncParameterTreeFromEngine()
+        }
+        return ok
+    }
+
+    /// Exports the active compiled `.mid` groove metadata & note events as UTF-8 JSON.
+    public func drumGetGrooveJson() -> String? {
+        readOptionalCString { buf, cap in
+            aidadx_ios_graph_drum_get_groove_json(graphPtr, buf, cap)
+        }
+    }
+
+    /// Loads a custom `.wav`/`.flac` sample off-RT into `pad` (`0..<12`), or reverts to Starter on `""`/`"default"`.
+    @discardableResult
+    public func drumLoadSample(pad: UInt8, pathOrDefault: String) -> Bool {
+        pathOrDefault.withCString { cStr in
+            aidadx_ios_graph_drum_load_sample(graphPtr, pad, cStr)
+        }
+    }
+
+    /// Loads a `.aidax-kit.json` manifest off-RT (or `"default"` / `""` for the bundled Starter kit).
+    @discardableResult
+    public func drumLoadKit(pathOrDefault: String) -> Bool {
+        pathOrDefault.withCString { cStr in
+            aidadx_ios_graph_drum_load_kit(graphPtr, cStr)
+        }
+    }
+
+    /// Exports `{ kit_name, kit_ram_bytes, ram_warning, midi_filename, last_error }` as UTF-8 JSON.
+    public func drumGetStatusJson() -> String? {
+        readOptionalCString { buf, cap in
+            aidadx_ios_graph_drum_get_status_json(graphPtr, buf, cap)
+        }
+    }
+
+    // MARK: - Full State JSON Import / Export
+
+    /// Exports the complete v3 state JSON (`0..=86` params, model/cab paths, and drum state).
     public func exportStateJsonString() -> String? {
-        let required = aidadx_ios_graph_save_state_json(graphPtr, nil, 0)
-        guard required > 0 else { return nil }
-        var buf = [CChar](repeating: 0, count: required)
-        _ = aidadx_ios_graph_save_state_json(graphPtr, &buf, buf.count)
-        return String(cString: buf)
+        readOptionalCString { buf, cap in
+            aidadx_ios_graph_save_state_json(graphPtr, buf, cap)
+        }
     }
 
-    public func restoreStateJsonString(_ json: String) {
-        _ = json.withCString { cStr in
+    /// Imports a v1/v2/v3 state JSON string and synchronizes `AUParameterTree` + PDC latency.
+    @discardableResult
+    public func importStateJsonString(_ json: String) -> Bool {
+        let ok = json.withCString { cStr in
             aidadx_ios_graph_load_state_json(graphPtr, cStr)
         }
         syncParameterTreeFromEngine()
         refreshLatencyIfNeeded()
+        return ok
+    }
+
+    public func restoreStateJsonString(_ json: String) {
+        _ = importStateJsonString(json)
+    }
+
+    private func readOptionalCString(
+        _ fetch: (UnsafeMutablePointer<CChar>?, Int) -> Int
+    ) -> String? {
+        let required = fetch(nil, 0)
+        guard required > 0 else { return nil }
+        var buf = [CChar](repeating: 0, count: required)
+        let written = buf.withUnsafeMutableBufferPointer { ptr in
+            fetch(ptr.baseAddress, ptr.count)
+        }
+        guard written > 0 else { return nil }
+        let msg = String(cString: buf)
+        return msg.isEmpty ? nil : msg
+    }
+
+    /// Configures supported multi-channel input counts (up to `kAidaMaxInputChannels = 16`)
+    /// for Standalone hardware routing while keeping AUv3 defaults at `[1, 2]`.
+    public func configureStandaloneInputChannels(_ channelCount: Int, sampleRate: Double? = nil) {
+        let clamped = max(1, min(Int(kAidaMaxInputChannels), channelCount))
+        if clamped > 2 {
+            inputBus.supportedChannelCounts = [1, 2, NSNumber(value: clamped)]
+        } else {
+            inputBus.supportedChannelCounts = [1, 2]
+        }
+        let rate = (sampleRate ?? activeSampleRateHz())
+        let safeRate = rate > 0 ? rate : 48_000.0
+        let targetChannels = max(clamped, 2)
+        let format: AVAudioFormat?
+        if targetChannels <= 2 {
+            format = AVAudioFormat(
+                standardFormatWithSampleRate: safeRate,
+                channels: AVAudioChannelCount(targetChannels)
+            )
+        } else if let layout = AVAudioChannelLayout(
+            layoutTag: kAudioChannelLayoutTag_DiscreteInOrder | AudioChannelLayoutTag(targetChannels)
+        ) {
+            format = AVAudioFormat(
+                commonFormat: .pcmFormatFloat32,
+                sampleRate: safeRate,
+                interleaved: false,
+                channelLayout: layout
+            )
+        } else {
+            format = nil
+        }
+        if let format {
+            try? inputBus.setFormat(format)
+        }
+    }
+
+    public func setInputChannelMode(_ mode: UInt32) {
+        renderScratch.pointee.input_channel_mode = mode
+    }
+
+    public func setTestToneEnabled(_ enabled: Bool) {
+        renderScratch.pointee.test_tone_enabled = enabled ? 1 : 0
+    }
+
+    public func renderDiagnostics() -> (calls: UInt32, pullStatus: Int32, inputChannels: UInt32, peakIn: Float, peakOut: Float) {
+        (
+            renderScratch.pointee.render_calls,
+            renderScratch.pointee.last_pull_status,
+            renderScratch.pointee.input_channels,
+            renderScratch.pointee.last_peak_in,
+            renderScratch.pointee.last_peak_out
+        )
     }
 
     public func activeSampleRateHz() -> Double {

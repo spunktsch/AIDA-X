@@ -365,6 +365,62 @@ impl AudioGraph {
         *self.engine.params()
     }
 
+    /// Publishes a new [`super::drums::DrumKit`] via lock-free handoff (off-RT).
+    pub fn load_drum_kit(&self, kit: super::drums::DrumKit) {
+        self.engine.load_drum_kit(kit);
+    }
+
+    /// Publishes a custom [`super::drums::StepPattern`] via lock-free handoff (off-RT).
+    pub fn set_drum_pattern(&self, pattern: super::drums::StepPattern) {
+        self.engine.set_drum_pattern(pattern);
+    }
+
+    /// Publishes a compiled `.mid` [`super::drums::CompiledGroove`] via lock-free handoff (off-RT).
+    pub fn set_drum_groove(&self, groove: super::drums::CompiledGroove) {
+        self.engine.set_drum_groove(groove);
+    }
+
+    /// Publishes a [`super::drums::DrumRuntimeConfig`] via lock-free handoff (off-RT).
+    pub fn set_drum_config(&self, config: super::drums::DrumRuntimeConfig) {
+        self.engine.set_drum_config(config);
+    }
+
+    /// Queues a one-shot pad audition trigger (`pad`: `0..12`, `velocity`: `1..=127`). Wait-free.
+    #[inline]
+    pub fn audition_drum_pad(&self, pad: usize, velocity: u8) {
+        self.engine.audition_drum_pad(pad, velocity);
+    }
+
+    /// Lock-free handoff slot for publishing new [`super::drums::DrumKit`]s off-RT.
+    pub fn drum_kit_slot(&self) -> Arc<super::drums::DrumKitSlot> {
+        self.engine.drum_kit_slot()
+    }
+
+    /// Lock-free handoff slot for publishing custom [`super::drums::StepPattern`]s off-RT.
+    pub fn drum_pattern_slot(&self) -> Arc<super::drums::DrumPatternSlot> {
+        self.engine.drum_pattern_slot()
+    }
+
+    /// Lock-free handoff slot for publishing compiled `.mid` [`super::drums::CompiledGroove`]s off-RT.
+    pub fn drum_groove_slot(&self) -> Arc<super::drums::DrumGrooveSlot> {
+        self.engine.drum_groove_slot()
+    }
+
+    /// Lock-free handoff slot for publishing [`super::drums::DrumRuntimeConfig`] updates off-RT.
+    pub fn drum_config_slot(&self) -> Arc<super::drums::DrumConfigSlot> {
+        self.engine.drum_config_slot()
+    }
+
+    /// Wait-free handle for queuing UI pad audition triggers.
+    pub fn drum_audition_queue(&self) -> Arc<super::drums::AuditionQueue> {
+        self.engine.drum_audition_queue()
+    }
+
+    /// Reclaims retired drum handoff objects off the audio thread.
+    pub fn collect_drum_garbage(&self) {
+        self.engine.collect_drum_garbage();
+    }
+
     /// Re-prepares scratch buffers and filter coefficients for `sample_rate` and
     /// `max_block_size` (not real-time safe). If a background [`FileLoader`] is active with
     /// a confirmed cabinet [`FileSource`], automatically queues a cabinet IR reload for the
@@ -377,6 +433,7 @@ impl AudioGraph {
         self.outputs.set_reverb_tail_level(0.0);
         self.outputs.gate().reset();
         self.outputs.tuner().clear();
+        self.outputs.drums().reset();
         if let Some(loader) = &self.loader {
             loader.reload_cabinet_for_sample_rate(sample_rate);
         }

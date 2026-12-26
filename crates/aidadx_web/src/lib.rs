@@ -66,6 +66,9 @@ impl ParamEditSink for WebEditSink {
         let name = match slot {
             FileSlotKind::NeuralModel => "model",
             FileSlotKind::CabinetIr => "cabinet",
+            FileSlotKind::DrumMidi => "drum_midi",
+            FileSlotKind::DrumSample(_) => "drum_sample",
+            FileSlotKind::DrumKit => "drum_kit",
         };
         self.events.push(UiHostEvent::RequestFileOpen {
             slot: name.to_owned(),

@@ -1,0 +1,2237 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>AIDA-X — Rock &amp; Metal Drum Sequencer (Comp 3 Interactive Mockup)</title>
+<style>
+  :root {
+    --stage-bg: #121210;
+    --panel-bg: #222220;
+    --panel-deep: #181816;
+    --cell-off-a: #1a1a18;
+    --cell-off-b: #161614;
+    --hairline: #33322e;
+    --hairline-hi: #4a4842;
+    --ivory: #dbd8ce;
+    --ivory-warm: #cfc7b2;
+    --muted: #a6a59c;
+    --dim: #8f8e85;
+    --lime: #9ef902;
+    --lime-hi: #cdff05;
+    --olive-bg: #2a3911;
+    --olive-ghost: #4d6001;
+    --amber: #f5a623;
+    --crimson: #e83b45;
+    --cyan: #7ce8ff;
+    --font-ui: "Public Sans", "Lexend", system-ui, sans-serif;
+    --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+  }
+
+  * { box-sizing: border-box; user-select: none; -webkit-user-select: none; }
+  button:focus-visible, input:focus-visible, .step-cell:focus-visible, .drum-knob:focus-visible {
+    outline: 2px solid var(--lime-hi);
+    outline-offset: 1px;
+  }
+  html, body {
+    margin: 0; padding: 0;
+    background: #0b0b0a;
+    color: var(--ivory);
+    font-family: var(--font-ui);
+    font-size: 13px;
+    min-height: 100vh;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+  }
+
+  /* Outer preview toolbar (outside plugin frame) */
+  .preview-bar {
+    width: 100%;
+    max-width: 1320px;
+    padding: 10px 16px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+    border-bottom: 1px solid #242320;
+    background: #10100e;
+  }
+  .preview-title {
+    display: flex; align-items: center; gap: 10px;
+    font-size: 12px; color: var(--ivory-warm); font-weight: 600;
+  }
+  .preview-badge {
+    font-family: var(--font-mono); font-size: 11px;
+    color: var(--lime); background: var(--olive-bg);
+    border: 1px solid #4d6001; border-radius: 4px; padding: 2px 7px;
+  }
+  .preview-controls {
+    display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+  }
+  .vp-btn {
+    background: #1b1b19; color: var(--muted);
+    border: 1px solid var(--hairline); border-radius: 4px;
+    padding: 4px 10px; font-size: 11px; font-family: var(--font-mono);
+    cursor: pointer; transition: 150ms ease;
+  }
+  .vp-btn:hover { color: var(--ivory); border-color: var(--hairline-hi); }
+  .vp-btn.active {
+    background: var(--olive-bg); color: var(--lime); border-color: var(--lime);
+  }
+  .hint-strip {
+    font-size: 11px; color: var(--muted);
+  }
+  .hint-strip kbd {
+    background: #222220; border: 1px solid #3a3934; border-radius: 4px;
+    padding: 1px 5px; font-family: var(--font-mono); font-size: 11px; color: var(--ivory);
+  }
+
+  /* Stage wrapper */
+  .stage-wrap {
+    flex: 1;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 16px;
+    width: 100%;
+    overflow: auto;
+  }
+
+  /* Plugin 16:9 Window Frame */
+  .plugin-frame {
+    position: relative;
+    width: 1280px;
+    height: 720px;
+    background: var(--stage-bg);
+    border: 1px solid #34332f;
+    border-radius: 8px;
+    box-shadow: 0 24px 64px rgba(0,0,0,0.75);
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    transition: width 180ms ease, height 180ms ease;
+  }
+  .plugin-frame.vp-1120 { width: 1120px; height: 630px; }
+  .plugin-frame.vp-960  { width: 960px;  height: 540px; }
+
+  /* ZONE 1: Top Utility Bar */
+  .zone1-topbar {
+    height: 46px;
+    min-height: 46px;
+    background: #1b1b19;
+    border-bottom: 1px solid var(--hairline);
+    padding: 0 12px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    position: relative;
+    z-index: 30;
+  }
+  .brand-mark {
+    display: flex; align-items: center; gap: 6px;
+    font-weight: 800; letter-spacing: 0.08em; font-size: 13px;
+    color: var(--ivory); white-space: nowrap;
+  }
+  .brand-mark span { color: var(--lime); }
+  .file-slot {
+    height: 30px;
+    background: var(--panel-deep);
+    border: 1px solid var(--hairline);
+    border-radius: 4px;
+    padding: 0 8px;
+    display: flex; align-items: center; gap: 6px;
+    min-width: 0;
+    flex: 0 1 215px;
+    cursor: pointer;
+  }
+  .vp-960 .file-slot { flex: 0 1 168px; }
+  .file-slot .tag {
+    font-size: 11px; font-weight: 700; color: var(--muted);
+    letter-spacing: 0.05em; white-space: nowrap;
+  }
+  .file-slot .fname {
+    font-family: var(--font-mono); font-size: 11px; color: var(--ivory);
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  .topbar-gap { width: 14px; flex-shrink: 0; }
+  .vp-960 .topbar-gap { width: 4px; }
+
+  .util-btn {
+    height: 30px;
+    padding: 0 10px;
+    background: var(--panel-bg);
+    border: 1px solid var(--hairline);
+    border-radius: 4px;
+    color: var(--ivory-warm);
+    font-size: 11px; font-weight: 700; letter-spacing: 0.06em;
+    display: inline-flex; align-items: center; gap: 6px;
+    cursor: pointer; white-space: nowrap;
+    transition: 150ms ease;
+  }
+  .util-btn:hover { border-color: var(--hairline-hi); color: var(--ivory); }
+
+  /* DRUMS Split-Button in Zone 1 */
+  .drums-split {
+    height: 30px;
+    display: inline-flex;
+    align-items: stretch;
+    border: 1px solid var(--hairline-hi);
+    border-radius: 4px;
+    overflow: hidden;
+    background: var(--panel-bg);
+    flex-shrink: 0;
+    transition: border-color 150ms ease;
+  }
+  .drums-split.bay-open { border-color: var(--lime); background: var(--olive-bg); }
+  .drums-split.playing  { border-color: var(--lime); }
+
+  .drums-play-part {
+    width: 34px;
+    border: none;
+    border-right: 1px solid var(--hairline);
+    background: transparent;
+    color: var(--ivory);
+    display: inline-flex; align-items: center; justify-content: center; gap: 4px;
+    cursor: pointer; padding: 0;
+    transition: 150ms ease;
+  }
+  .drums-play-part:hover { background: rgba(158, 249, 2, 0.12); color: var(--lime); }
+  .drums-split.playing .drums-play-part { color: var(--lime); background: rgba(158, 249, 2, 0.14); }
+
+  .beat-led {
+    width: 6px; height: 6px; border-radius: 50%;
+    background: #3d3c36;
+    transition: background 80ms ease, transform 80ms ease;
+  }
+  .beat-led.lit { background: var(--lime-hi); transform: scale(1.25); }
+  .beat-led.sub { background: #6ea804; }
+
+  .drums-bay-part {
+    border: none; background: transparent;
+    color: var(--ivory);
+    padding: 0 9px;
+    font-size: 11px; font-weight: 700; letter-spacing: 0.06em;
+    display: inline-flex; align-items: center; gap: 6px;
+    cursor: pointer; white-space: nowrap;
+  }
+  .drums-bay-part:hover { color: var(--lime); }
+  .drums-split.bay-open .drums-bay-part { color: var(--lime); }
+  .drums-bpm-mini {
+    font-family: var(--font-mono); font-size: 11px; font-variant-numeric: tabular-nums;
+    color: var(--muted); padding-left: 4px; border-left: 1px solid var(--hairline);
+  }
+  .vp-960 .drums-bpm-mini { display: none; }
+
+  .topbar-spacer { flex: 1; min-width: 8px; }
+  .host-status {
+    font-family: var(--font-mono); font-size: 11px; color: var(--muted);
+    white-space: nowrap; font-variant-numeric: tabular-nums;
+  }
+
+  /* ZONE 2: Serial 6-Pill Signal Chain Strip (STRICTLY 6 PILLS) */
+  .zone2-chain {
+    height: 44px;
+    min-height: 44px;
+    background: #171715;
+    border-bottom: 1px solid var(--hairline);
+    padding: 0 12px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    position: relative;
+    z-index: 30;
+  }
+  .meter-box {
+    display: flex; align-items: center; gap: 6px;
+    min-width: 108px;
+  }
+  .vp-960 .meter-box { min-width: 86px; }
+  .meter-lbl {
+    font-size: 11px; font-weight: 700; color: var(--muted); letter-spacing: 0.05em;
+  }
+  .meter-track {
+    flex: 1; height: 8px; background: #10100e;
+    border: 1px solid var(--hairline); border-radius: 3px; overflow: hidden;
+  }
+  .meter-fill {
+    height: 100%; width: 42%;
+    background: linear-gradient(90deg, #5d9b00 0%, var(--lime) 78%, var(--amber) 95%);
+    transition: width 80ms linear;
+  }
+
+  .chain-pills {
+    display: flex; align-items: center; gap: 6px;
+  }
+  .chain-arrow { color: var(--dim); font-size: 11px; }
+  .chain-pill {
+    height: 28px;
+    padding: 0 10px;
+    border-radius: 4px;
+    border: 1px solid var(--hairline);
+    background: var(--panel-bg);
+    color: var(--ivory-warm);
+    font-size: 11px; font-weight: 700; letter-spacing: 0.05em;
+    display: inline-flex; align-items: center; gap: 6px;
+    white-space: nowrap; cursor: pointer;
+  }
+  .vp-960 .chain-pill { padding: 0 7px; }
+  .chain-pill.on { border-color: #4d6001; background: var(--olive-bg); color: var(--ivory); }
+  .chain-pill .pill-dot {
+    width: 6px; height: 6px; border-radius: 50%; background: var(--dim);
+  }
+  .chain-pill.on .pill-dot { background: var(--lime); }
+
+  /* ZONE 3: Amp Head Stage (behind overlay) */
+  .zone3-amp {
+    flex: 1;
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    padding: 14px 24px 10px;
+    background: radial-gradient(ellipse at 50% 20%, #1d1d1a 0%, #121210 75%);
+    overflow: hidden;
+  }
+  .amp-baffle {
+    flex: 1;
+    border-radius: 6px;
+    border: 1px solid #35342f;
+    background-size: cover;
+    background-position: center;
+    position: relative;
+    display: flex; align-items: center; justify-content: center;
+    box-shadow: inset 0 0 40px rgba(0,0,0,0.65);
+    min-height: 110px;
+  }
+  .amp-logo {
+    background: rgba(18,18,16,0.88);
+    border: 1px solid #4a4842;
+    padding: 8px 20px; border-radius: 4px;
+    font-weight: 800; font-size: 20px; letter-spacing: 0.14em;
+    color: var(--ivory);
+  }
+  .amp-logo span { color: var(--lime); }
+  .amp-faceplate {
+    height: 122px;
+    margin-top: 10px;
+    background: #1b1b19;
+    border: 1px solid var(--hairline);
+    border-radius: 6px;
+    display: flex; align-items: center; justify-content: space-around;
+    padding: 0 28px;
+  }
+  .amp-knob-dummy {
+    display: flex; flex-direction: column; align-items: center; gap: 5px;
+    color: var(--muted); font-size: 11px; font-weight: 700; letter-spacing: 0.06em;
+  }
+  .amp-knob-dummy img { width: 52px; height: 52px; object-fit: contain; }
+  .amp-jewel img { width: 34px; height: 34px; object-fit: contain; }
+
+  /* ZONE 4: Bottom Bar (dimmed when Drum Bay open) */
+  .zone4-bottom {
+    height: 36px; min-height: 36px;
+    background: #161614;
+    border-top: 1px solid var(--hairline);
+    padding: 0 14px;
+    display: flex; align-items: center; justify-content: space-between;
+    font-size: 11px; color: var(--muted);
+    font-family: var(--font-mono);
+  }
+
+  /* OVERLAY BACKDROP (covers Zone 3 + Zone 4 only; Zone 1 + Zone 2 stay 100% live) */
+  .bay-backdrop {
+    position: absolute;
+    left: 0; right: 0; top: 90px; bottom: 0;
+    background: rgba(10, 10, 9, 0.72);
+    z-index: 20;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    transition: opacity 180ms ease;
+  }
+  .bay-backdrop.hidden {
+    opacity: 0;
+    pointer-events: none;
+  }
+
+  /* DRUM SEQUENCER OVERLAY BAY (869x420 @ 540p -> 1158x560 @ 720p) */
+  .drum-bay {
+    width: 1158px;
+    height: 560px;
+    background: var(--panel-bg);
+    border: 1px solid #4a4842;
+    border-radius: 6px;
+    box-shadow: 0 18px 44px rgba(0, 0, 0, 0.82);
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    position: relative;
+  }
+  .vp-1120 .drum-bay { width: 1014px; height: 492px; }
+  .vp-960  .drum-bay { width: 869px;  height: 420px; }
+
+  /* Drag-and-drop canvas highlight */
+  .drum-bay.drop-hover {
+    border-color: var(--lime);
+    box-shadow: 0 0 0 2px rgba(158,249,2,0.35), 0 18px 44px rgba(0,0,0,0.85);
+  }
+
+  /* 2-ROW HEADER */
+  .bay-header {
+    background: #1c1c1a;
+    border-bottom: 1px solid var(--hairline);
+    padding: 6px 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    flex-shrink: 0;
+  }
+  .vp-960 .bay-header { padding: 4px 8px; gap: 4px; }
+
+  .hdr-row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-height: 28px;
+    flex-wrap: nowrap;
+    overflow: hidden;
+  }
+  .vp-960 .hdr-row { min-height: 26px; gap: 5px; }
+
+  .btn {
+    height: 26px;
+    padding: 0 9px;
+    background: #272724;
+    border: 1px solid var(--hairline-hi);
+    border-radius: 4px;
+    color: var(--ivory);
+    font-family: var(--font-ui);
+    font-size: 11px; font-weight: 700; letter-spacing: 0.04em;
+    display: inline-flex; align-items: center; justify-content: center; gap: 5px;
+    cursor: pointer; white-space: nowrap; flex-shrink: 0;
+    transition: 140ms ease;
+  }
+  .vp-960 .btn { height: 24px; padding: 0 7px; }
+  .btn:hover { border-color: #6a685e; background: #2f2f2b; }
+  .btn.active-lime {
+    background: var(--olive-bg); color: var(--lime); border-color: var(--lime);
+  }
+  .btn.active-cyan {
+    background: rgba(124, 232, 255, 0.14); color: var(--cyan); border-color: var(--cyan);
+  }
+  .btn.dimmed {
+    opacity: 0.42; cursor: not-allowed;
+  }
+  .btn.primary-play {
+    min-width: 72px;
+    background: #272724; border-color: #5a5850;
+  }
+  .btn.primary-play.playing {
+    background: var(--olive-bg); border-color: var(--lime); color: var(--lime);
+  }
+  .btn-close {
+    margin-left: auto;
+    color: var(--muted);
+    border-color: var(--hairline);
+    background: #1a1a18;
+  }
+  .btn-close:hover { color: var(--ivory); border-color: var(--hairline-hi); }
+
+  .seg-group {
+    display: inline-flex;
+    border: 1px solid var(--hairline-hi);
+    border-radius: 4px;
+    overflow: hidden;
+    flex-shrink: 0;
+  }
+  .seg-btn {
+    height: 26px;
+    padding: 0 8px;
+    border: none;
+    border-right: 1px solid var(--hairline);
+    background: #242421;
+    color: var(--muted);
+    font-size: 11px; font-weight: 700; letter-spacing: 0.04em;
+    cursor: pointer; white-space: nowrap;
+    transition: 140ms ease;
+  }
+  .vp-960 .seg-btn { height: 24px; padding: 0 6px; }
+  .seg-btn:last-child { border-right: none; }
+  .seg-btn:hover { color: var(--ivory); }
+  .seg-btn.active { background: var(--olive-bg); color: var(--lime); }
+
+  .bpm-box {
+    height: 26px;
+    display: inline-flex; align-items: center; gap: 4px;
+    background: var(--panel-deep);
+    border: 1px solid var(--hairline-hi);
+    border-radius: 4px;
+    padding: 0 6px;
+    flex-shrink: 0;
+  }
+  .vp-960 .bpm-box { height: 24px; }
+  .bpm-val {
+    font-family: var(--font-mono); font-size: 12px; font-weight: 700;
+    font-variant-numeric: tabular-nums; color: var(--ivory);
+    min-width: 44px; text-align: right; cursor: ns-resize;
+  }
+  .bpm-unit { font-size: 11px; color: var(--muted); font-weight: 600; }
+  .lock-btn {
+    border: none; background: transparent; color: var(--dim);
+    font-size: 11px; cursor: pointer; padding: 0 2px; line-height: 1;
+  }
+  .lock-btn.locked { color: var(--amber); }
+
+  .sel {
+    height: 26px;
+    background: var(--panel-deep);
+    color: var(--ivory);
+    border: 1px solid var(--hairline-hi);
+    border-radius: 4px;
+    padding: 0 7px;
+    font-family: var(--font-ui);
+    font-size: 11px; font-weight: 600;
+    cursor: pointer;
+    flex-shrink: 0;
+  }
+  .vp-960 .sel { height: 24px; padding: 0 5px; }
+  .sel:focus { outline: none; border-color: var(--lime); }
+
+  .hdr-sep { width: 1px; height: 18px; background: var(--hairline); flex-shrink: 0; }
+  .hdr-spacer { flex: 1; min-width: 4px; }
+
+  .hidden-badge {
+    display: inline-block;
+    width: 6px; height: 6px; border-radius: 50%;
+    background: var(--amber);
+    margin-left: 3px;
+  }
+
+  /* Count-in banner */
+  .countin-pill {
+    font-family: var(--font-mono); font-size: 11px; font-weight: 700;
+    color: var(--amber); background: rgba(245, 166, 35, 0.14);
+    border: 1px solid var(--amber); border-radius: 4px;
+    padding: 2px 7px; white-space: nowrap;
+  }
+
+  /* CENTER CANVAS */
+  .bay-canvas {
+    flex: 1;
+    min-height: 0;
+    background: var(--panel-deep);
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    position: relative;
+  }
+
+  /* GRID VIEW */
+  .grid-wrap {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    padding: 6px 10px 6px;
+    overflow: hidden;
+  }
+  .vp-960 .grid-wrap { padding: 4px 8px 4px; }
+
+  .step-ruler {
+    display: flex;
+    align-items: center;
+    height: 18px;
+    min-height: 18px;
+    margin-bottom: 4px;
+  }
+  .gutter-head {
+    width: 168px; min-width: 168px;
+    font-size: 11px; font-weight: 700; color: var(--dim);
+    letter-spacing: 0.06em; padding-left: 4px;
+    display: flex; justify-content: space-between; padding-right: 8px;
+  }
+  .vp-960 .gutter-head { width: 150px; min-width: 150px; }
+  .ruler-cells {
+    flex: 1;
+    display: grid;
+    gap: 3px;
+  }
+  .ruler-cell {
+    text-align: center;
+    font-family: var(--font-mono); font-size: 11px;
+    font-variant-numeric: tabular-nums;
+    color: var(--dim);
+    border-radius: 2px;
+    line-height: 18px;
+  }
+  .ruler-cell.downbeat { color: var(--ivory-warm); font-weight: 700; }
+  .ruler-cell.playhead { background: var(--olive-bg); color: var(--lime-hi); font-weight: 800; }
+
+  .grid-rows {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    overflow-y: auto;
+    padding-right: 2px;
+  }
+  .grid-rows::-webkit-scrollbar { width: 6px; }
+  .grid-rows::-webkit-scrollbar-track { background: #141412; }
+  .grid-rows::-webkit-scrollbar-thumb { background: #3a3934; border-radius: 3px; }
+
+  .pad-row {
+    display: flex;
+    align-items: stretch;
+    flex: 1 0 26px;
+    min-height: 26px;
+    border-radius: 3px;
+    transition: background 120ms ease;
+  }
+  .pad-row.muted-row { opacity: 0.45; }
+  .pad-row.drop-target {
+    outline: 1px solid var(--lime);
+    background: rgba(158, 249, 2, 0.08);
+  }
+
+  .pad-gutter {
+    width: 168px; min-width: 168px;
+    padding-right: 6px;
+    display: flex;
+    align-items: center;
+    gap: 4px;
+  }
+  .vp-960 .pad-gutter { width: 150px; min-width: 150px; }
+
+  .pad-name {
+    flex: 1;
+    height: 100%;
+    min-height: 24px;
+    background: #20201d;
+    border: 1px solid var(--hairline);
+    border-radius: 3px;
+    color: var(--ivory);
+    font-size: 11px; font-weight: 700;
+    padding: 0 7px;
+    display: flex; align-items: center; justify-content: space-between;
+    cursor: pointer; white-space: nowrap; overflow: hidden;
+    transition: 100ms ease;
+  }
+  .pad-name:hover { border-color: var(--hairline-hi); color: var(--lime); }
+  .pad-name.flash { border-color: var(--lime); background: var(--olive-bg); color: var(--lime-hi); }
+  .pad-note { font-family: var(--font-mono); font-size: 11px; color: var(--dim); }
+
+  .mini-ms {
+    width: 22px; height: 22px;
+    border-radius: 3px;
+    border: 1px solid var(--hairline);
+    background: #1d1d1b;
+    color: var(--muted);
+    font-size: 11px; font-weight: 700;
+    cursor: pointer; padding: 0;
+    display: inline-flex; align-items: center; justify-content: center;
+  }
+  .mini-ms:hover { color: var(--ivory); border-color: var(--hairline-hi); }
+  .mini-ms.m-on { background: rgba(232, 59, 69, 0.22); border-color: var(--crimson); color: var(--crimson); }
+  .mini-ms.s-on { background: rgba(245, 166, 35, 0.22); border-color: var(--amber); color: var(--amber); }
+
+  .step-cells {
+    flex: 1;
+    display: grid;
+    gap: 3px;
+  }
+  .step-cell {
+    position: relative;
+    border-radius: 3px;
+    border: 1px solid #2b2a26;
+    background: var(--cell-off-a);
+    cursor: pointer;
+    overflow: hidden;
+    display: flex;
+    align-items: flex-end;
+    transition: border-color 80ms ease;
+  }
+  .step-cell.grp-b { background: var(--cell-off-b); }
+  .step-cell.beat-start { border-left: 2px solid #3f3d37; }
+  .step-cell:hover { border-color: #66645b; }
+  .step-cell.playhead-col {
+    border-color: var(--lime);
+    box-shadow: inset 0 0 0 1px rgba(158, 249, 2, 0.45);
+  }
+
+  .step-fill {
+    width: 100%;
+    pointer-events: none;
+    transition: height 60ms ease;
+  }
+  .step-cell.vel-normal .step-fill { background: var(--amber); }
+  .step-cell.vel-accent .step-fill { background: var(--lime); }
+  .step-cell.vel-ghost  .step-fill { background: var(--olive-ghost); }
+  .step-cell.vel-normal { border-color: #8a5e14; }
+  .step-cell.vel-accent { border-color: #77ba00; }
+  .step-cell.vel-ghost  { border-color: #4d6001; }
+
+  .ratchet-split {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    display: none;
+  }
+  .step-cell.ratchet .ratchet-split {
+    display: flex; align-items: center; justify-content: center;
+  }
+  .ratchet-split::before {
+    content: "";
+    position: absolute; top: 0; bottom: 0; left: 50%;
+    width: 2px; background: #121210;
+    transform: translateX(-50%);
+  }
+  .ratchet-tag {
+    position: relative; z-index: 2;
+    font-family: var(--font-mono); font-size: 11px; font-weight: 800;
+    color: #121210; background: var(--ivory);
+    border-radius: 2px; padding: 0 2px; line-height: 12px;
+  }
+
+  /* MIDI VIEW */
+  .midi-wrap {
+    flex: 1; min-height: 0;
+    display: flex; flex-direction: column;
+    padding: 8px 10px; gap: 6px;
+  }
+  .midi-meta {
+    display: flex; align-items: center; justify-content: space-between;
+    background: #1f1f1c; border: 1px solid var(--hairline); border-radius: 4px;
+    padding: 5px 10px; font-size: 11px; color: var(--ivory-warm);
+  }
+  .midi-meta code { font-family: var(--font-mono); color: var(--lime); }
+  .piano-roll {
+    flex: 1; min-height: 0;
+    background: #131311; border: 1px solid var(--hairline); border-radius: 4px;
+    position: relative; overflow: hidden;
+    display: flex; flex-direction: column;
+  }
+  .pr-row {
+    flex: 1;
+    display: flex; align-items: center;
+    border-bottom: 1px solid #1f1f1c;
+    position: relative;
+  }
+  .pr-row:last-child { border-bottom: none; }
+  .pr-lbl {
+    width: 96px; min-width: 96px;
+    padding: 0 8px; font-size: 11px; font-weight: 600; color: var(--muted);
+    border-right: 1px solid var(--hairline); background: #191917;
+    height: 100%; display: flex; align-items: center;
+  }
+  .pr-lane { flex: 1; height: 100%; position: relative; }
+  .pr-hit {
+    position: absolute; top: 3px; bottom: 3px; width: 6px; border-radius: 2px;
+    background: var(--amber);
+  }
+  .pr-hit.accent { background: var(--lime); }
+  .pr-hit.ghost  { background: var(--olive-ghost); }
+  .pr-lanes-overlay {
+    position: absolute; top: 0; bottom: 0; left: 96px; right: 0;
+    pointer-events: none; z-index: 5;
+  }
+  .pr-playhead {
+    position: absolute; top: 0; bottom: 0; width: 2px;
+    background: var(--lime-hi); pointer-events: none;
+  }
+
+  /* MIXER VIEW */
+  .mixer-wrap {
+    flex: 1; min-height: 0;
+    padding: 8px 10px;
+    display: grid;
+    grid-template-columns: repeat(12, minmax(0, 1fr));
+    gap: 5px;
+    overflow: hidden;
+  }
+  .mix-ch {
+    background: #1d1d1a;
+    border: 1px solid var(--hairline);
+    border-radius: 4px;
+    padding: 6px 4px;
+    display: flex; flex-direction: column; align-items: center; gap: 5px;
+    min-height: 0;
+  }
+  .mix-ch.muted-row { opacity: 0.48; }
+  .mix-title {
+    font-size: 11px; font-weight: 700; color: var(--ivory);
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%;
+    cursor: pointer;
+  }
+  .mix-title:hover { color: var(--lime); }
+  .mix-fader-wrap {
+    flex: 1; min-height: 60px;
+    display: flex; align-items: center; justify-content: center;
+  }
+  .mix-fader {
+    writing-mode: vertical-lr;
+    direction: rtl;
+    height: 100%;
+    max-height: 120px;
+    accent-color: var(--lime);
+    cursor: pointer;
+  }
+  .mix-val {
+    font-family: var(--font-mono); font-size: 11px; color: var(--muted);
+    font-variant-numeric: tabular-nums;
+  }
+  .mix-pan {
+    width: 90%; accent-color: var(--amber); cursor: pointer;
+  }
+  .mix-ms-row { display: flex; gap: 3px; }
+  .mix-meta {
+    font-family: var(--font-mono); font-size: 11px; color: var(--dim);
+    white-space: nowrap;
+  }
+
+  /* PINNED BOTTOM DRUM BUS & KIT BAR */
+  .bay-footer {
+    height: 68px;
+    min-height: 68px;
+    background: #1c1c1a;
+    border-top: 1px solid var(--hairline);
+    padding: 4px 12px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-shrink: 0;
+  }
+  .vp-960 .bay-footer { height: 60px; min-height: 60px; padding: 3px 8px; }
+
+  .kit-zone {
+    display: flex; align-items: center; gap: 6px;
+    flex-shrink: 0;
+  }
+  .bus-knobs {
+    display: flex; align-items: center; gap: 16px;
+  }
+  .vp-960 .bus-knobs { gap: 10px; }
+
+  .bus-knob {
+    display: flex; align-items: center; gap: 7px;
+    cursor: ns-resize;
+  }
+  .knob-shell {
+    position: relative;
+    width: 42px; height: 42px;
+    display: flex; align-items: center; justify-content: center;
+  }
+  .vp-960 .knob-shell { width: 36px; height: 36px; }
+  .knob-ticks {
+    position: absolute; inset: 0; pointer-events: none;
+  }
+  .knob-plate {
+    width: 32px; height: 32px; object-fit: contain;
+    filter: drop-shadow(0 3px 4px rgba(0,0,0,0.65));
+    pointer-events: none;
+  }
+  .vp-960 .knob-plate { width: 28px; height: 28px; }
+  .knob-info {
+    display: flex; flex-direction: column; min-width: 50px;
+  }
+  .knob-lbl {
+    font-size: 11px; font-weight: 700; color: var(--ivory-warm); letter-spacing: 0.05em;
+  }
+  .knob-readout {
+    font-family: var(--font-mono); font-size: 11px; color: var(--lime);
+    font-variant-numeric: tabular-nums;
+  }
+
+  /* Inline status toast inside bay */
+  .bay-toast {
+    position: absolute;
+    left: 50%; bottom: 76px;
+    transform: translateX(-50%);
+    background: #171715;
+    border: 1px solid var(--lime);
+    color: var(--ivory);
+    font-size: 11px; font-family: var(--font-mono);
+    padding: 5px 12px; border-radius: 4px;
+    box-shadow: 0 8px 20px rgba(0,0,0,0.65);
+    z-index: 50;
+    opacity: 0; pointer-events: none;
+    transition: opacity 160ms ease;
+    white-space: nowrap;
+  }
+  .bay-toast.show { opacity: 1; }
+  .bay-toast.warn { border-color: var(--amber); color: var(--amber); }
+
+  .hidden { display: none !important; }
+</style>
+</head>
+<body>
+
+<div class="preview-bar">
+  <div class="preview-title">
+    <span>AIDA-X Drum Sequencer — Comp 3 Interactive Preview</span>
+    <span class="preview-badge">TICKET-031 · Params 77..=86</span>
+  </div>
+  <div class="preview-controls">
+    <button class="vp-btn active" data-vp="1280">1280×720</button>
+    <button class="vp-btn" data-vp="1120">1120×630</button>
+    <button class="vp-btn" data-vp="960">960×540 (Min)</button>
+    <button class="vp-btn" id="toggleBayExtBtn">Bay: Offen</button>
+    <button class="vp-btn" id="simDropWavBtn" title="Simuliert .wav Sample-Drop auf Snare">Drop .WAV Test</button>
+    <button class="vp-btn" id="simDropMidBtn" title="Simuliert .mid Groove-Drop">Drop .MID Test</button>
+  </div>
+  <div class="hint-strip">
+    <kbd>Click</kbd> Toggle · <kbd>Drag</kbd> Paint · <kbd>Right-Click</kbd> Velocity · <kbd>Alt+Click</kbd> 2× Ratchet · <kbd>Space</kbd> Play · <kbd>Esc</kbd> Close
+  </div>
+</div>
+
+<div class="stage-wrap">
+  <div class="plugin-frame" id="pluginFrame">
+
+    <!-- ZONE 1: TOP UTILITY BAR -->
+    <div class="zone1-topbar">
+      <div class="brand-mark">AIDA<span>-X</span></div>
+
+      <div class="file-slot" title="Neural Amp Model (.json / .aidax)">
+        <span class="tag">AMP</span>
+        <span class="fname">5150_Red_HighGain_48k.aidax</span>
+      </div>
+      <div class="topbar-gap"></div>
+      <div class="file-slot" title="Cabinet Impulse Response (.wav / .flac)">
+        <span class="tag">CAB</span>
+        <span class="fname">V30-P2-audix-i5-4x12.wav</span>
+      </div>
+
+      <button class="util-btn" id="tunerBtn" title="Chromatic Tuner (35..=39)">TUNER</button>
+
+      <!-- DRUMS SPLIT-BUTTON -->
+      <div class="drums-split bay-open" id="drumsSplit" title="Double-Kick Metal · 160 BPM">
+        <button class="drums-play-part" id="z1PlayBtn" aria-label="Drums Play/Stop">
+          <span class="beat-led" id="z1BeatLed"></span>
+          <span id="z1PlayIcon">▶</span>
+        </button>
+        <button class="drums-bay-part" id="z1BayBtn">
+          <span>DRUMS</span>
+          <span class="drums-bpm-mini" id="z1BpmMini">160 BPM</span>
+        </button>
+      </div>
+
+      <div class="topbar-spacer"></div>
+      <div class="host-status">48.0k / 128 spl</div>
+    </div>
+
+    <!-- ZONE 2: SERIAL 6-PILL SIGNAL CHAIN STRIP (STRICTLY 6 PILLS) -->
+    <div class="zone2-chain">
+      <div class="meter-box">
+        <span class="meter-lbl">IN</span>
+        <div class="meter-track"><div class="meter-fill" id="meterIn" style="width:46%"></div></div>
+      </div>
+
+      <div class="chain-pills">
+        <div class="chain-pill on"><span class="pill-dot"></span>GATE</div>
+        <span class="chain-arrow">›</span>
+        <div class="chain-pill on"><span class="pill-dot"></span>NEURAL AMP</div>
+        <span class="chain-arrow">›</span>
+        <div class="chain-pill on"><span class="pill-dot"></span>TONE EQ</div>
+        <span class="chain-arrow">›</span>
+        <div class="chain-pill on"><span class="pill-dot"></span>CAB IR</div>
+        <span class="chain-arrow">›</span>
+        <div class="chain-pill"><span class="pill-dot"></span>DELAY</div>
+        <span class="chain-arrow">›</span>
+        <div class="chain-pill on"><span class="pill-dot"></span>REVERB</div>
+      </div>
+
+      <div class="meter-box">
+        <span class="meter-lbl">OUT</span>
+        <div class="meter-track"><div class="meter-fill" id="meterOut" style="width:58%"></div></div>
+      </div>
+    </div>
+
+    <!-- ZONE 3: COMP 3 AMP HEAD STAGE (visible behind overlay & when bay closed) -->
+    <div class="zone3-amp">
+      <div class="amp-baffle" id="ampBaffle">
+        <div class="amp-logo">AIDA<span>-X</span> · HIGH-GAIN HEAD</div>
+      </div>
+      <div class="amp-faceplate">
+        <div class="amp-knob-dummy"><img class="plate-knob-img" alt="INPUT" /><span>INPUT</span></div>
+        <div class="amp-knob-dummy"><img class="plate-knob-img" alt="GAIN" /><span>GAIN</span></div>
+        <div class="amp-knob-dummy"><img class="plate-knob-img" alt="BASS" /><span>BASS</span></div>
+        <div class="amp-knob-dummy"><img class="plate-knob-img" alt="MID" /><span>MID</span></div>
+        <div class="amp-knob-dummy"><img class="plate-knob-img" alt="TREBLE" /><span>TREBLE</span></div>
+        <div class="amp-knob-dummy"><img class="plate-knob-img" alt="MASTER" /><span>MASTER</span></div>
+        <div class="amp-jewel"><img id="ampJewelImg" alt="Pilot" /></div>
+      </div>
+    </div>
+
+    <!-- ZONE 4: BOTTOM STATUS BAR -->
+    <div class="zone4-bottom">
+      <span>Streaming EVO8 CH 1/8 · 48.0 kHz / 128 spl</span>
+      <span>Parallel Post-FX Drum Bus · 0 spl Guitar Latency · CPU 1.4%</span>
+    </div>
+
+    <!-- DRUM SEQUENCER OVERLAY BAY -->
+    <div class="bay-backdrop" id="bayBackdrop">
+      <div class="drum-bay" id="drumBay">
+
+        <!-- 2-ROW MODE-SCOPED HEADER -->
+        <div class="bay-header">
+          <!-- Row 1: Transport & View Mode -->
+          <div class="hdr-row">
+            <button class="btn primary-play" id="bayPlayBtn">▶ PLAY</button>
+            <button class="btn" id="countInBtn" title="1-Bar Count-In vor Takt 1 (deaktiviert bei HOST SYNC)">1B</button>
+            <span class="countin-pill hidden" id="countInStatus">COUNT 1/4</span>
+
+            <div class="bpm-box" title="Drag vertikal zum Ändern (40–260 BPM)">
+              <span class="bpm-val" id="bpmVal">160.0</span>
+              <span class="bpm-unit">BPM</span>
+              <button class="lock-btn" id="bpmLockBtn" title="BPM-Lock bei Preset-Wechsel">🔓</button>
+            </div>
+
+            <button class="btn" id="tapBtn">TAP</button>
+            <button class="btn" id="hostSyncBtn" title="DAW Host-Tempo & Transport koppeln (Cyan)">HOST SYNC</button>
+
+            <div class="seg-group" id="multGroup" title="Half-Time / Normal / Double-Time">
+              <button class="seg-btn" data-mult="0.5">0.5x</button>
+              <button class="seg-btn active" data-mult="1">1x</button>
+              <button class="seg-btn" data-mult="2">2x</button>
+            </div>
+
+            <div class="hdr-sep"></div>
+
+            <div class="seg-group" id="viewModeGroup">
+              <button class="seg-btn active" data-mode="grid">GRID</button>
+              <button class="seg-btn" data-mode="midi">MIDI</button>
+              <button class="seg-btn" data-mode="mixer">MIXER</button>
+            </div>
+
+            <button class="btn btn-close" id="closeBayBtn" title="Bay schließen (Esc) — Drums laufen weiter">CLOSE</button>
+          </div>
+
+          <!-- Row 2: Groove & Mode-Scoped Context -->
+          <div class="hdr-row">
+            <select class="sel" id="presetSelect" title="10 Rock/Metal Presets + Custom (Slot 10)"></select>
+            <button class="btn" id="loadMidBtn">Load .MID</button>
+
+            <!-- GRID-only controls -->
+            <div class="hdr-row" id="gridScopedCtrls" style="min-height:auto">
+              <div class="hdr-sep"></div>
+              <select class="sel" id="meterSelect" title="Taktart (12–20 Steps pro Takt)">
+                <option value="4/4" selected>4/4</option>
+                <option value="3/4">3/4</option>
+                <option value="5/4">5/4</option>
+                <option value="6/8">6/8</option>
+                <option value="7/8">7/8</option>
+              </select>
+
+              <div class="seg-group" id="barGroup" title="Takt-Seite (BAR 1–4)">
+                <button class="seg-btn active" data-bar="0">BAR 1</button>
+                <button class="seg-btn" data-bar="1">2</button>
+                <button class="seg-btn" data-bar="2">3</button>
+                <button class="seg-btn" data-bar="3">4</button>
+              </div>
+
+              <button class="btn active-lime" id="followBtn" title="Takt automatisch mit Playhead mitführen">Follow</button>
+              <button class="btn" id="copyBarBtn" title="Aktuellen Takt in den nächsten Takt kopieren">Copy →</button>
+
+              <div class="seg-group" id="padScopeGroup" title="Core 8 (kompakt) oder All 12 Pads">
+                <button class="seg-btn active" data-scope="core8">Core 8</button>
+                <button class="seg-btn" data-scope="all12" id="all12Btn">All 12</button>
+              </div>
+            </div>
+
+            <!-- MIDI-only controls -->
+            <div class="hdr-row hidden" id="midiScopedCtrls" style="min-height:auto">
+              <div class="hdr-sep"></div>
+              <select class="sel" id="midiMapSelect" title="MIDI Note Remapper">
+                <option value="GM">Map: GM</option>
+                <option value="GGD">Map: GGD / Kontakt</option>
+                <option value="EZD">Map: Superior / EZD</option>
+              </select>
+              <button class="btn" id="useMidiBpmBtn">Use MIDI BPM (168)</button>
+              <button class="btn active-lime" id="toGridBtn">→ To Grid</button>
+            </div>
+
+            <div class="hdr-spacer"></div>
+            <button class="btn" id="resetPresetBtn" title="Preset auf Werkszustand zurücksetzen">Reset</button>
+          </div>
+        </div>
+
+        <!-- CENTER CANVAS -->
+        <div class="bay-canvas">
+          <!-- GRID VIEW -->
+          <div class="grid-wrap" id="gridView">
+            <div class="step-ruler">
+              <div class="gutter-head"><span>PAD (AUDITION)</span><span>M / S</span></div>
+              <div class="ruler-cells" id="rulerCells"></div>
+            </div>
+            <div class="grid-rows" id="gridRows"></div>
+          </div>
+
+          <!-- MIDI VIEW -->
+          <div class="midi-wrap hidden" id="midiView">
+            <div class="midi-meta">
+              <span>MIDI Groove: <code id="midiFileName">Thrash_Breakdown_168bpm.mid</code> · Unquantized Original Feel · Loop: <strong>Bar 1–2</strong></span>
+              <span style="color:var(--muted)">Drop <code>.mid</code> anywhere or click <strong>→ To Grid</strong> to edit steps</span>
+            </div>
+            <div class="piano-roll" id="pianoRoll"></div>
+          </div>
+
+          <!-- MIXER VIEW -->
+          <div class="mixer-wrap hidden" id="mixerView"></div>
+        </div>
+
+        <!-- PINNED BOTTOM DRUM BUS & KIT BAR -->
+        <div class="bay-footer">
+          <div class="kit-zone">
+            <select class="sel" id="kitSelect" title="Starter Kit / User Kits">
+              <option value="starter">Kit: Metal Starter (FLAC)</option>
+              <option value="punk">Kit: Raw Punk Studio</option>
+              <option value="doom">Kit: Big Room Doom</option>
+            </select>
+            <button class="btn" id="loadKitBtn">Load Kit</button>
+          </div>
+
+          <div class="bus-knobs" id="busKnobs"></div>
+        </div>
+
+        <div class="bay-toast" id="bayToast"></div>
+      </div>
+    </div>
+
+  </div>
+</div>
+
+<script>
+const PLATES = {"knob": "data:image/webp;base64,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", "jewelOn": "data:image/webp;base64,UklGRjwJAABXRUJQVlA4IDAJAABwIACdASpgAGAAPlEki0QjoiEXHf9kOAUEoAyxvR8kX271iAL0U7dTnu/RX5yXUmbzB/dqBHyt/D87vK/1cahHb3+08vu9X4/6hDtvk56AXen/heF3qU+CtZvoAeJhny+m/YR/XVPPCUjpYTFS0LzPGq1XWehIpGN92osZ/nE1O++RgMW3j28i35oLXRTj7UQ6Lv6mJBod7wckGCHLHg+62Xkwz4VMS7J/S/Og970+O6pApqE0vcQfV8NWW+EsAGu4jMgwv6oJHdlVdjfObAw0u9ICL29Y3xJncvpHfXeihF9Fw1esR3dwUs2jxsDXgc3Wz7iftEZeCjl5WMxVnp2xsrW3SWsJu1iAcUAAAP79ecDa3NTuS2HOh/6pa3M/jO3n/0g0x/An8Wt/JdNa9rRdo9hDCcoSNguTL++gi/5pt1fWe/QPpNUXbn/nCjvFG1TzqfGrrNz/sqvOzTnOUqMi/jeFh7eF/k2bl4icvwhIBK0NGUdWuhWoFxG1KKjH+XzXwUar3dVYRxQwBFUZlbPvydkDxjRkwVeC5kFbVpQZ94/6uGksSrvlobG/fj/mn7+P/BruZFFf6O0z+8eoi2exHE1O6Z59y4lSLFEy57dTtV1X7UOQCfHbabA90kl0u1vo3KWL1bd4k0CMgQdKbWK2h7LWbu4fX4tK1RPlSOjWf3E6s27D9Pw521DzN2Rh+WjfLnqBVE0w5C+lOXghq1sq/1+qfArNsOon2aFVL0mo9SS2PoOPhcDOXxNI7mXN9R2j8D4voXvmOzJ3hE6Uyv8BYaq95XaCmoiVs0DLT6hFfIxdeKSi121PkOdy+qUy6KE+YUOL2QrGYiWCr1g4XI1fK20iWx1VMMjmpFTUTQjFYSNeXxLO1uCYao4bha4uy/XKpF2eF2cgXtYj81poUFVwvCPzBazkvzVNWLjhBcnog4F/pYq31TGUwTOLal5dJ46ziDQ4VGzAK0WNyIvYE46Bi8yIjux28I4i6Viwy5DV2MjjsukQbi37dKUC1l1do3As9JPr6kM1otmLjq+LANPfFWnfKDiM0ollXlHbPpccFqiTOEyYA0Pf6K9AO4rr/1gLpl+F+pC0fyqq46laNNsqMtQ8iI2KvlHxGzZm4kzPbNyLje2yQszNRlPSqk7LyCdPVP1OrRAqVKNkmnSngd1twQr8D8if9cdTXV9XyswIfl0SAAFAY3zRGChuSKTBG6ZqVkpUaOZLadp4Xvh5nBTgz2wCb+wFo/TvTM07BllrQuAspl8mLcljs59qsmVGRR7BNZ8gTbSt9YhOdbjxuF3gFd4QD6w3hvxp/F98LFPndbX63h7/iXozCbOQcY4fR0SLR/fdcG6b8JWnBg7OMkjAlxy2NP31ygH2C25leH+/xKC8sPddpFOijvZTEeeJsqC/GYGI1hTA4sf7HGsO1TQfI6QwNifyIrejS6S2AHMrzLPYX0Sv9hzlLqvBecXThVX9ArqTgj3SnwliHSNPmScy/TqWSansoK7+x7Ln3aDt1nbLkCXTNk2dKt5saiX34B+l3iVSGWNljAyRTevk5Vg/bLt7/1AVHA0mgFmr/MuTYt1twS3513m+R7NAy5XUr9kiAaRYtfwXf+Lqn0nyOzC23ZMRnZO9p7hX3dRHrG4D+johtMkiu/EbpEp2fGog7SqfinCS8J/BiCppmVlSsREC9mal9X4oB0MeTZxbTsLf/07DK349OLEC//q5Ku7Tpra3FpHku/0Df/tw4YQyMiKRfbiMw/zdcg3Alr+bvo0sT1jIkwD77OF5vVAVxCs4osjY6NxUMa3fQEgEFACIfw7bQEQGKmlbOrrXbGqQLMWyq6/ejH6msPFu0YsYag8+Vzu+No3WJzYw0/c9a2LqBu9iWeixlXEsyAqsP+laizaWt66LBH8YgI7HDIUFhMY8Ak0ON1jNfW139/TlfPUrmifvYIEb2SGH09kS7B+j8ROr8hb/5GeA/8HLf66o72/Rvsr8998ZV12hzcDClqddjurQtC4ExbU1v1nn5fI6oSkD7CWvazZCmkc+i/qxsR1GOztSbT5JYzhTHB4dpNPc//mbLvxXdZNwsLhEt8Ai4omPuAwdqIPyzz5Niy7odQ0Mt9TV/bUW2Hv4e/s47N6ECs5ibl8aIJiFvuOmelp42dJcviiNURxfE3i5obfq+CBOnSQMeUqioAc8NqKRYAMuxVHMdZQL0PSCwMj7Bz8wkrz/Db/jPfbeCh3EJcje4sQfv6ZbOVR0XKB2o8AYZ6P01KJxb5+KD1etba8FuHh+rx6+W+4yQzxcNhC/LmML51fPmi7DcQNqrhLc5KIKlfsPg12Jo/YPLrFiywJbOr7Zi0NO073WCEbl9XM5x24nPiU++nRaOBT4Rh5Uo+AFX2fP/148Ezmuh+UWoc7RVVLOOdjjb8HdZOpdQiyxrB3Atlr/nLs/C/Yqoi8UxXaWghZILowdqs6QPdZScEeA85N2WMRgFCisMo598L1u1zUEKqQpRrp+iSmSh9057QKscM7K3k/mgF/gxKQIgOmMyCEFbjP8BerULTvu3K2QdhlHKe6YWV4r1WxpegbfzQlojIRRk1URhD9aDdpGyMgSmgPJuCX8EDLFVM+rn2T1Kk2R1YHS2+c2+/k7Pl/+qI33mgLdBZ/o0MY3UOJFdWnECCwW0fbKGoCTiSN5QtgJA/y7ZcxwyFl2O7jx1KCQBn+UJacYGenpttE4cmOBQEul23nCpYM6Qm++YZ4/bmaszFTRegYXR9Qhcab606xLBoFAeTzB8U2uyaggZ88c6WqrrIkdlcad85VF3l/yK7h/k7frW4uTGYnOObZAfbqjmzv6Itf+ZEzxJBN9J4EnlP4oxWh0585w6qu4T/fhffely2EVCwH8n3Tf0mOBniu+cq632o+QFGBKvjhrr9OlOtPlgt1D8jEprFsHx7pfV8xkXPjjqD17Ey8yVoCzMfawzedWnxrrheq8c0Lj1SivxVrAQepiPCo+JQ64l/6Etu/mITZuA7j3kGoygGM8y3qkqnLzb5xcD8s4toEv7kDK3jVpAeGm3rofc8Smt8RA8u8oXFJ+klbya/XFzecBnF92kDvP0d8mHQtaFMfdU5Zi1Au6rUlaaM7FN3xmE9idizReATxAGQ1QAAA=", "jewelOff": "data:image/webp;base64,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", "baffle": "data:image/webp;base64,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"};
+
+// Apply real Comp 3 standalone plates
+document.getElementById("ampBaffle").style.backgroundImage = `url(${PLATES.baffle})`;
+document.getElementById("ampJewelImg").src = PLATES.jewelOn;
+document.querySelectorAll(".plate-knob-img").forEach(img => { img.src = PLATES.knob; });
+
+// 12 GM Drum Pads in Guitar-Tab vertical order (Cymbals top -> Shells -> Kick bottom)
+const PADS = [
+  { id: "china",     name: "China",     note: 52, core8: false, choke: 3, vol: -2, pan:  0.45, pitch: 0, layers: "2×RR" },
+  { id: "ride",      name: "Ride",      note: 51, core8: true,  choke: 0, vol: -3, pan:  0.35, pitch: 0, layers: "3×RR" },
+  { id: "crash_r",   name: "Crash R",   note: 57, core8: false, choke: 2, vol: -2, pan:  0.55, pitch: 0, layers: "2×RR" },
+  { id: "crash_l",   name: "Crash L",   note: 49, core8: true,  choke: 2, vol: -2, pan: -0.55, pitch: 0, layers: "2×RR" },
+  { id: "hh_open",   name: "HH Open",   note: 46, core8: true,  choke: 1, vol: -4, pan: -0.30, pitch: 0, layers: "3×RR" },
+  { id: "hh_closed", name: "HH Closed", note: 42, core8: true,  choke: 1, vol: -4, pan: -0.30, pitch: 0, layers: "4×RR" },
+  { id: "tom1",      name: "Tom 1",     note: 48, core8: true,  choke: 0, vol: -1, pan: -0.25, pitch: 0, layers: "3×RR" },
+  { id: "tom2",      name: "Tom 2",     note: 45, core8: false, choke: 0, vol: -1, pan:  0.15, pitch: 0, layers: "3×RR" },
+  { id: "floor",     name: "Floor Tom", note: 41, core8: true,  choke: 0, vol:  0, pan:  0.40, pitch: 0, layers: "3×RR" },
+  { id: "sidestick", name: "Sidestick", note: 37, core8: false, choke: 0, vol: -3, pan: -0.05, pitch: 0, layers: "2×RR" },
+  { id: "snare",     name: "Snare",     note: 38, core8: true,  choke: 0, vol:  0, pan:  0.00, pitch: 0, layers: "4×RR" },
+  { id: "kick",      name: "Kick",      note: 36, core8: true,  choke: 0, vol:  1, pan:  0.00, pitch: 0, layers: "4×RR" },
+];
+
+const METERS = {
+  "4/4": { steps: 16, groups: [0,4,8,12], countBeats: 4 },
+  "3/4": { steps: 12, groups: [0,4,8],    countBeats: 3 },
+  "5/4": { steps: 20, groups: [0,4,8,12,16], countBeats: 5 },
+  "6/8": { steps: 12, groups: [0,6],      countBeats: 6 },
+  "7/8": { steps: 14, groups: [0,4,8],    countBeats: 7 },
+};
+
+// Helper to build a 4-bar pattern cleanly
+function emptyGrid(steps = 16) {
+  const g = {};
+  PADS.forEach(p => {
+    g[p.id] = Array.from({ length: 4 }, () =>
+      Array.from({ length: 20 }, () => ({ vel: 0, ratchet: false }))
+    );
+  });
+  return g;
+}
+
+function makePreset(name, bpm, meter, bars, builder) {
+  const grid = emptyGrid();
+  builder(grid);
+  return { name, bpm, meter, bars, grid };
+}
+
+const FACTORY_PRESETS = [
+  makePreset("Classic Rock 8ths", 118, "4/4", 2, g => {
+    for (let b = 0; b < 2; b++) {
+      [0,2,4,6,8,10,12,14].forEach(s => g.hh_closed[b][s].vel = s % 4 === 0 ? 127 : 105);
+      [0,6,8,10].forEach(s => g.kick[b][s].vel = 120);
+      [4,12].forEach(s => g.snare[b][s].vel = 127);
+      if (b === 0) g.crash_l[0][0].vel = 127;
+      if (b === 1) { g.tom1[1][14].vel = 115; g.floor[1][15].vel = 120; }
+    }
+  }),
+  makePreset("Hard Rock Driving", 132, "4/4", 2, g => {
+    for (let b = 0; b < 2; b++) {
+      [0,2,4,6,8,10,12,14].forEach(s => g.hh_open[b][s].vel = s % 4 === 0 ? 127 : 108);
+      [0,3,8,10,14].forEach(s => g.kick[b][s].vel = 122);
+      [4,12].forEach(s => g.snare[b][s].vel = 127);
+      g.snare[b][7].vel = 60; g.snare[b][15].vel = 60;
+    }
+    g.crash_l[0][0].vel = 127;
+  }),
+  makePreset("Punk Fast 2-Step", 184, "4/4", 2, g => {
+    for (let b = 0; b < 2; b++) {
+      [0,2,4,6,8,10,12,14].forEach(s => g.hh_open[b][s].vel = 118);
+      [0,4,8,10,12].forEach(s => g.kick[b][s].vel = 122);
+      [2,6,10,14].forEach(s => g.snare[b][s].vel = 127);
+    }
+    g.crash_l[0][0].vel = 127;
+  }),
+  makePreset("Thrash Skank Beat", 192, "4/4", 2, g => {
+    for (let b = 0; b < 2; b++) {
+      [0,2,4,6,8,10,12,14].forEach(s => g.hh_closed[b][s].vel = 120);
+      [0,4,8,12].forEach(s => g.kick[b][s].vel = 127);
+      [2,6,10,14].forEach(s => g.snare[b][s].vel = 127);
+      g.china[b][0].vel = 127;
+    }
+  }),
+  makePreset("Double-Kick Metal", 160, "4/4", 2, g => {
+    for (let b = 0; b < 2; b++) {
+      for (let s = 0; s < 16; s++) {
+        g.kick[b][s].vel = s % 2 === 0 ? 124 : 112;
+      }
+      g.kick[1][14].ratchet = true;
+      [0,4,8,12].forEach(s => g.china[b][s].vel = 122);
+      [0,2,4,6,8,10,12,14].forEach(s => g.ride[b][s].vel = s % 4 === 0 ? 127 : 108);
+      [4,12].forEach(s => g.snare[b][s].vel = 127);
+      g.snare[b][9].vel = 60;
+    }
+    g.crash_l[0][0].vel = 127;
+  }),
+  makePreset("Modern Metalcore Breakdown", 142, "4/4", 2, g => {
+    for (let b = 0; b < 2; b++) {
+      [0,4,8,12].forEach(s => g.china[b][s].vel = 127);
+      [0,1,3,6,8,9,11,14].forEach(s => g.kick[b][s].vel = 126);
+      g.snare[b][8].vel = 127;
+      g.snare[b][15].vel = 60;
+    }
+    g.crash_l[0][0].vel = 127;
+    g.crash_r[1][0].vel = 127;
+  }),
+  makePreset("Djent Syncopated", 136, "4/4", 2, g => {
+    for (let b = 0; b < 2; b++) {
+      [0,2,4,6,8,10,12,14].forEach(s => g.hh_closed[b][s].vel = s % 4 === 0 ? 120 : 98);
+      [0,3,6,9,12,14].forEach(s => g.kick[b][s].vel = 124);
+      [4,12].forEach(s => g.snare[b][s].vel = 127);
+      [7,11].forEach(s => g.snare[b][s].vel = 60);
+    }
+    g.china[0][0].vel = 127;
+  }),
+  makePreset("Blast Beat", 200, "4/4", 1, g => {
+    for (let s = 0; s < 16; s += 2) {
+      g.kick[0][s].vel = 127;
+      g.ride[0][s].vel = 120;
+      g.snare[0][s + 1].vel = 127;
+    }
+    g.crash_l[0][0].vel = 127;
+  }),
+  makePreset("Doom / Stoner Half-Time", 76, "4/4", 2, g => {
+    for (let b = 0; b < 2; b++) {
+      [0,4,8,12].forEach(s => g.ride[b][s].vel = 120);
+      [0,3,6,10].forEach(s => g.kick[b][s].vel = 127);
+      g.snare[b][8].vel = 127;
+      g.floor[b][14].vel = 115;
+    }
+    g.crash_l[0][0].vel = 127;
+  }),
+  makePreset("Prog 7/8 Groove", 148, "7/8", 2, g => {
+    for (let b = 0; b < 2; b++) {
+      [0,2,4,6,8,10,12].forEach(s => g.hh_closed[b][s].vel = s % 4 === 0 ? 127 : 106);
+      [0,3,4,8,11].forEach(s => g.kick[b][s].vel = 124);
+      [4,10].forEach(s => g.snare[b][s].vel = 127);
+      g.snare[b][7].vel = 60;
+    }
+    g.crash_l[0][0].vel = 127;
+  }),
+];
+
+// Bus knobs (Comp 3 tactile controls)
+const BUS_PARAMS = [
+  { id: "level",    label: "LEVEL",    min: -60, max: 6,   val: -6, def: -6, unit: " dB" },
+  { id: "smash",    label: "SMASH",    min: 0,   max: 100, val: 35, def: 35, unit: "%" },
+  { id: "room",     label: "ROOM",     min: 0,   max: 100, val: 20, def: 20, unit: "%" },
+  { id: "swing",    label: "SWING",    min: 0,   max: 50,  val: 0,  def: 0,  unit: "%" },
+  { id: "humanize", label: "HUMANIZE", min: 0,   max: 100, val: 25, def: 25, unit: "%" },
+];
+
+// App State
+const state = {
+  bayOpen: true,
+  playing: false,
+  countIn: false,
+  countInRemaining: 0,
+  bpm: 160,
+  bpmLocked: false,
+  hostSync: false,
+  mult: 1,
+  viewMode: "grid", // grid | midi | mixer
+  presetIdx: 4, // Double-Kick Metal
+  isCustom: false,
+  meter: "4/4",
+  activeBars: 2,
+  viewBar: 0,
+  follow: true,
+  padScope: "core8", // core8 | all12
+  grid: null,
+  padMute: {},
+  padSolo: {},
+  padVol: {},
+  padPan: {},
+  padSample: {},
+  playBar: 0,
+  playStep: -1,
+  midiFile: "Thrash_Breakdown_168bpm.mid",
+  midiBpm: 168,
+  midiHits: [],
+  tapTimes: [],
+};
+
+PADS.forEach(p => {
+  state.padMute[p.id] = false;
+  state.padSolo[p.id] = false;
+  state.padVol[p.id] = p.vol;
+  state.padPan[p.id] = p.pan;
+  state.padSample[p.id] = `${p.id}_starter.flac`;
+});
+
+// Sample MIDI hits (unquantized positions 0..1 across 2 bars)
+function initDefaultMidiHits() {
+  state.midiHits = [];
+  for (let b = 0; b < 2; b++) {
+    const base = b * 0.5;
+    for (let s = 0; s < 16; s++) {
+      const jitter = ((s * 7 + b * 3) % 5 - 2) * 0.0018;
+      const pos = Math.max(0, Math.min(0.995, base + (s / 16) * 0.5 + jitter));
+      if (s % 2 === 0) state.midiHits.push({ pad: "kick", pos, vel: 124 });
+      if (s === 4 || s === 12) state.midiHits.push({ pad: "snare", pos, vel: 127 });
+      if (s === 9) state.midiHits.push({ pad: "snare", pos, vel: 60 });
+      if (s % 4 === 0) state.midiHits.push({ pad: "china", pos, vel: 120 });
+      if (s % 2 === 0) state.midiHits.push({ pad: "hh_open", pos, vel: 108 });
+    }
+    state.midiHits.push({ pad: "crash_l", pos: base, vel: 127 });
+  }
+}
+initDefaultMidiHits();
+
+function cloneGrid(src) {
+  const out = {};
+  PADS.forEach(p => {
+    out[p.id] = src[p.id].map(bar => bar.map(c => ({ vel: c.vel, ratchet: c.ratchet })));
+  });
+  return out;
+}
+
+function loadPreset(idx, forceBpm = false) {
+  const p = FACTORY_PRESETS[idx];
+  if (!p) return;
+  state.presetIdx = idx;
+  state.isCustom = false;
+  state.grid = cloneGrid(p.grid);
+  state.meter = p.meter;
+  state.activeBars = p.bars;
+  state.viewBar = 0;
+  if ((!state.hostSync && !state.bpmLocked) || forceBpm) {
+    state.bpm = p.bpm;
+  }
+  document.getElementById("meterSelect").value = state.meter;
+  renderAll();
+}
+
+function markCustom() {
+  if (!state.isCustom) {
+    state.isCustom = true;
+    renderPresetSelect();
+  }
+}
+
+// =========================================================================
+// WEB AUDIO ROCK & METAL DRUM SYNTH (Zero external samples needed!)
+// =========================================================================
+let audioCtx = null;
+let noiseBuf = null;
+
+function ensureAudio() {
+  if (!audioCtx) {
+    audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+    const len = audioCtx.sampleRate * 1.5;
+    noiseBuf = audioCtx.createBuffer(1, len, audioCtx.sampleRate);
+    const data = noiseBuf.getChannelData(0);
+    for (let i = 0; i < len; i++) data[i] = Math.random() * 2 - 1;
+  }
+  if (audioCtx.state === "suspended") audioCtx.resume();
+}
+
+function isPadAudible(padId) {
+  const anySolo = Object.values(state.padSolo).some(Boolean);
+  if (anySolo) return !!state.padSolo[padId];
+  return !state.padMute[padId];
+}
+
+function triggerPadSound(padId, vel = 115, timeOffset = 0) {
+  ensureAudio();
+  const levelDb = BUS_PARAMS[0].val + (state.padVol[padId] || 0);
+  const smash = BUS_PARAMS[1].val / 100;
+  const masterGain = Math.pow(10, levelDb / 20) * (vel / 127) * (1 + smash * 0.45);
+  if (masterGain <= 0.0005) return;
+
+  const t = audioCtx.currentTime + timeOffset;
+  const out = audioCtx.createGain();
+  out.gain.setValueAtTime(Math.min(1.4, masterGain), t);
+  out.connect(audioCtx.destination);
+
+  if (padId === "kick") {
+    const osc = audioCtx.createOscillator();
+    const g = audioCtx.createGain();
+    osc.type = "sine";
+    osc.frequency.setValueAtTime(165, t);
+    osc.frequency.exponentialRampToValueAtTime(44, t + 0.065);
+    g.gain.setValueAtTime(1.1, t);
+    g.gain.exponentialRampToValueAtTime(0.001, t + 0.19);
+    osc.connect(g); g.connect(out);
+    osc.start(t); osc.stop(t + 0.2);
+    // Metal beater click
+    const click = audioCtx.createBufferSource();
+    click.buffer = noiseBuf;
+    const bp = audioCtx.createBiquadFilter();
+    bp.type = "bandpass"; bp.frequency.value = 3400; bp.Q.value = 2.0;
+    const cg = audioCtx.createGain();
+    cg.gain.setValueAtTime(0.55, t);
+    cg.gain.exponentialRampToValueAtTime(0.001, t + 0.018);
+    click.connect(bp); bp.connect(cg); cg.connect(out);
+    click.start(t); click.stop(t + 0.02);
+  } else if (padId === "snare") {
+    // Crack noise
+    const n = audioCtx.createBufferSource();
+    n.buffer = noiseBuf;
+    const hp = audioCtx.createBiquadFilter();
+    hp.type = "highpass"; hp.frequency.value = 1200;
+    const ng = audioCtx.createGain();
+    ng.gain.setValueAtTime(0.85, t);
+    ng.gain.exponentialRampToValueAtTime(0.001, t + 0.17);
+    n.connect(hp); hp.connect(ng); ng.connect(out);
+    n.start(t); n.stop(t + 0.18);
+    // Body
+    const osc = audioCtx.createOscillator();
+    osc.type = "triangle";
+    osc.frequency.setValueAtTime(220, t);
+    osc.frequency.exponentialRampToValueAtTime(135, t + 0.07);
+    const og = audioCtx.createGain();
+    og.gain.setValueAtTime(0.75, t);
+    og.gain.exponentialRampToValueAtTime(0.001, t + 0.11);
+    osc.connect(og); og.connect(out);
+    osc.start(t); osc.stop(t + 0.12);
+  } else if (padId === "sidestick") {
+    const osc = audioCtx.createOscillator();
+    osc.type = "triangle"; osc.frequency.setValueAtTime(840, t);
+    const g = audioCtx.createGain();
+    g.gain.setValueAtTime(0.6, t); g.gain.exponentialRampToValueAtTime(0.001, t + 0.035);
+    osc.connect(g); g.connect(out); osc.start(t); osc.stop(t + 0.04);
+  } else if (padId.startsWith("tom") || padId === "floor") {
+    const f0 = padId === "tom1" ? 175 : padId === "tom2" ? 135 : 95;
+    const osc = audioCtx.createOscillator();
+    osc.type = "sine";
+    osc.frequency.setValueAtTime(f0 * 1.35, t);
+    osc.frequency.exponentialRampToValueAtTime(f0 * 0.72, t + 0.14);
+    const g = audioCtx.createGain();
+    g.gain.setValueAtTime(0.9, t); g.gain.exponentialRampToValueAtTime(0.001, t + 0.24);
+    osc.connect(g); g.connect(out); osc.start(t); osc.stop(t + 0.25);
+  } else {
+    // Cymbals / Hi-hats / China
+    const n = audioCtx.createBufferSource();
+    n.buffer = noiseBuf;
+    const f = audioCtx.createBiquadFilter();
+    f.type = padId === "china" ? "bandpass" : "highpass";
+    f.frequency.value = padId === "hh_closed" ? 7200 : padId === "china" ? 3800 : 5400;
+    if (padId === "china") f.Q.value = 1.4;
+    const dur = padId === "hh_closed" ? 0.055 : padId === "hh_open" ? 0.26 : padId === "ride" ? 0.32 : 0.48;
+    const g = audioCtx.createGain();
+    g.gain.setValueAtTime(padId === "hh_closed" ? 0.42 : 0.52, t);
+    g.gain.exponentialRampToValueAtTime(0.001, t + dur);
+    n.connect(f); f.connect(g); g.connect(out);
+    n.start(t); n.stop(t + dur + 0.02);
+  }
+}
+
+// =========================================================================
+// SEQUENCER CLOCK
+// =========================================================================
+let timerId = null;
+
+function stepDurationMs() {
+  const effBpm = Math.max(40, Math.min(260, state.bpm)) * state.mult;
+  return (60000 / effBpm) / 4; // 16th note
+}
+
+function tickStep() {
+  const m = METERS[state.meter];
+  if (state.countInRemaining > 0) {
+    const beatIdx = m.countBeats - state.countInRemaining + 1;
+    const ciEl = document.getElementById("countInStatus");
+    ciEl.textContent = `COUNT ${beatIdx}/${m.countBeats}`;
+    ciEl.classList.remove("hidden");
+    triggerPadSound("sidestick", beatIdx === 1 ? 127 : 95);
+    flashLed(beatIdx === 1);
+    state.countInRemaining--;
+    timerId = setTimeout(tickStep, stepDurationMs() * (state.meter.endsWith("/8") ? 2 : 4));
+    return;
+  }
+  document.getElementById("countInStatus").classList.add("hidden");
+
+  state.playStep++;
+  if (state.playStep >= m.steps) {
+    state.playStep = 0;
+    state.playBar = (state.playBar + 1) % state.activeBars;
+    if (state.follow && state.viewBar !== state.playBar) {
+      state.viewBar = state.playBar;
+      renderBarButtons();
+      renderGrid();
+    }
+  }
+
+  // Trigger hits
+  const stepMs = stepDurationMs();
+  const human = BUS_PARAMS[4].val / 100;
+  PADS.forEach(p => {
+    const cell = state.grid[p.id][state.playBar][state.playStep];
+    if (cell.vel > 0 && isPadAudible(p.id)) {
+      const jit = (Math.random() - 0.5) * 0.006 * human;
+      const vJit = Math.max(1, Math.min(127, cell.vel + (Math.random() - 0.5) * 14 * human));
+      triggerPadSound(p.id, vJit, Math.max(0, jit));
+      if (cell.ratchet) {
+        triggerPadSound(p.id, Math.max(1, vJit * 0.85), (stepMs / 2000));
+      }
+      flashPadRow(p.id);
+    }
+  });
+
+  // Beat LED + meter pulse
+  const isBeat = m.groups.includes(state.playStep);
+  flashLed(state.playStep === 0, isBeat);
+  updatePlayheadUi();
+
+  // Swing on odd 16th steps
+  const swingAmt = (BUS_PARAMS[3].val / 100) * 0.35;
+  const nextDelay = state.playStep % 2 === 0 ? stepMs * (1 + swingAmt) : stepMs * (1 - swingAmt);
+  timerId = setTimeout(tickStep, Math.max(20, nextDelay));
+}
+
+function flashLed(isDownbeat, isBeat = false) {
+  const led = document.getElementById("z1BeatLed");
+  led.classList.remove("lit", "sub");
+  if (isDownbeat) led.classList.add("lit");
+  else if (isBeat) led.classList.add("sub");
+  setTimeout(() => led.classList.remove("lit", "sub"), 110);
+
+  const outM = document.getElementById("meterOut");
+  outM.style.width = isDownbeat ? "84%" : isBeat ? "72%" : "60%";
+  setTimeout(() => { outM.style.width = "52%"; }, 100);
+}
+
+function flashPadRow(padId) {
+  const el = document.querySelector(`.pad-name[data-pad="${padId}"]`);
+  if (!el) return;
+  el.classList.add("flash");
+  setTimeout(() => el.classList.remove("flash"), 95);
+}
+
+function togglePlay() {
+  if (state.playing) {
+    stopPlay();
+  } else {
+    ensureAudio();
+    state.playing = true;
+    state.playBar = 0;
+    state.playStep = -1;
+    if (state.follow) state.viewBar = 0;
+    state.countInRemaining = (state.countIn && !state.hostSync) ? METERS[state.meter].countBeats : 0;
+    renderTransportUi();
+    renderBarButtons();
+    renderGrid();
+    tickStep();
+  }
+}
+
+function stopPlay() {
+  state.playing = false;
+  state.playStep = -1;
+  state.countInRemaining = 0;
+  clearTimeout(timerId);
+  timerId = null;
+  document.getElementById("countInStatus").classList.add("hidden");
+  renderTransportUi();
+  updatePlayheadUi();
+}
+
+// =========================================================================
+// RENDERING
+// =========================================================================
+let toastTimer = null;
+function showToast(msg, isWarn = false) {
+  const el = document.getElementById("bayToast");
+  el.textContent = msg;
+  el.className = "bay-toast show" + (isWarn ? " warn" : "");
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => el.classList.remove("show"), 2200);
+}
+
+function hasHiddenPadHits() {
+  return PADS.some(p => !p.core8 && state.grid[p.id].slice(0, state.activeBars).some(bar => bar.some(c => c.vel > 0)));
+}
+
+function renderTransportUi() {
+  const split = document.getElementById("drumsSplit");
+  split.classList.toggle("playing", state.playing);
+  split.classList.toggle("bay-open", state.bayOpen);
+  const presetName = state.isCustom ? "Custom *" : FACTORY_PRESETS[state.presetIdx].name;
+  split.title = `${presetName} · ${Math.round(state.bpm)} BPM${state.mult !== 1 ? ` (${state.mult}x)` : ""}`;
+
+  document.getElementById("z1PlayIcon").textContent = state.playing ? "■" : "▶";
+  document.getElementById("z1BpmMini").textContent = `${Math.round(state.bpm)} BPM`;
+
+  const bayPlay = document.getElementById("bayPlayBtn");
+  bayPlay.textContent = state.playing ? "■ STOP" : "▶ PLAY";
+  bayPlay.classList.toggle("playing", state.playing);
+
+  document.getElementById("bpmVal").textContent = state.bpm.toFixed(1);
+  const lockBtn = document.getElementById("bpmLockBtn");
+  lockBtn.textContent = state.bpmLocked ? "🔒" : "🔓";
+  lockBtn.classList.toggle("locked", state.bpmLocked);
+
+  const hsBtn = document.getElementById("hostSyncBtn");
+  hsBtn.classList.toggle("active-cyan", state.hostSync);
+
+  const ciBtn = document.getElementById("countInBtn");
+  ciBtn.classList.toggle("active-lime", state.countIn && !state.hostSync);
+  ciBtn.classList.toggle("dimmed", state.hostSync);
+  ciBtn.title = state.hostSync ? "DAW Pre-Roll aktiv (1B automatisch umgangen)" : "1-Bar Count-In vor Takt 1";
+
+  document.getElementById("followBtn").classList.toggle("active-lime", state.follow);
+
+  document.querySelectorAll("#multGroup .seg-btn").forEach(b => {
+    b.classList.toggle("active", parseFloat(b.dataset.mult) === state.mult);
+  });
+  document.querySelectorAll("#viewModeGroup .seg-btn").forEach(b => {
+    b.classList.toggle("active", b.dataset.mode === state.viewMode);
+  });
+  document.querySelectorAll("#padScopeGroup .seg-btn").forEach(b => {
+    b.classList.toggle("active", b.dataset.scope === state.padScope);
+  });
+
+  // Active-hit badge on All 12 when Core 8 hides active pads
+  const all12Btn = document.getElementById("all12Btn");
+  all12Btn.innerHTML = (state.padScope === "core8" && hasHiddenPadHits())
+    ? `All 12<span class="hidden-badge" title="Aktive Hits auf ausgeblendeten Pads (z. B. China)"></span>`
+    : "All 12";
+
+  // Mode-scoped header visibility & view swap
+  document.getElementById("gridScopedCtrls").classList.toggle("hidden", state.viewMode !== "grid");
+  document.getElementById("midiScopedCtrls").classList.toggle("hidden", state.viewMode !== "midi");
+  document.getElementById("gridView").classList.toggle("hidden", state.viewMode !== "grid");
+  document.getElementById("midiView").classList.toggle("hidden", state.viewMode !== "midi");
+  document.getElementById("mixerView").classList.toggle("hidden", state.viewMode !== "mixer");
+
+  document.getElementById("bayBackdrop").classList.toggle("hidden", !state.bayOpen);
+  document.getElementById("toggleBayExtBtn").textContent = state.bayOpen ? "Bay: Offen" : "Bay: Zu";
+}
+
+function renderPresetSelect() {
+  const sel = document.getElementById("presetSelect");
+  sel.innerHTML = "";
+  FACTORY_PRESETS.forEach((p, i) => {
+    const opt = document.createElement("option");
+    opt.value = String(i);
+    opt.textContent = `${i + 1}. ${p.name} (${p.bpm})`;
+    sel.appendChild(opt);
+  });
+  const cust = document.createElement("option");
+  cust.value = "10";
+  cust.textContent = `Custom * (${FACTORY_PRESETS[state.presetIdx].name})`;
+  sel.appendChild(cust);
+  sel.value = state.isCustom ? "10" : String(state.presetIdx);
+}
+
+function renderBarButtons() {
+  document.querySelectorAll("#barGroup .seg-btn").forEach(b => {
+    const idx = parseInt(b.dataset.bar, 10);
+    b.classList.toggle("active", idx === state.viewBar);
+    b.style.opacity = idx < state.activeBars ? "1" : "0.48";
+  });
+}
+
+// Drag-to-paint state
+let paintState = null; // { mode: 'paint'|'erase', padId }
+let velDrag = null;    // { padId, step, startY, startVel }
+
+function renderGrid() {
+  const m = METERS[state.meter];
+  const ruler = document.getElementById("rulerCells");
+  ruler.style.gridTemplateColumns = `repeat(${m.steps}, minmax(0, 1fr))`;
+  ruler.innerHTML = "";
+  for (let s = 0; s < m.steps; s++) {
+    const rc = document.createElement("div");
+    const isBeat = m.groups.includes(s);
+    rc.className = "ruler-cell" + (isBeat ? " downbeat" : "");
+    rc.dataset.step = String(s);
+    rc.textContent = isBeat ? String(m.groups.indexOf(s) + 1) : "·";
+    ruler.appendChild(rc);
+  }
+
+  const rowsWrap = document.getElementById("gridRows");
+  rowsWrap.innerHTML = "";
+  const visiblePads = state.padScope === "core8" ? PADS.filter(p => p.core8) : PADS;
+
+  visiblePads.forEach(pad => {
+    const row = document.createElement("div");
+    row.className = "pad-row" + (!isPadAudible(pad.id) ? " muted-row" : "");
+    row.dataset.pad = pad.id;
+
+    // Row dragover for .wav/.flac drop
+    row.addEventListener("dragover", e => { e.preventDefault(); row.classList.add("drop-target"); });
+    row.addEventListener("dragleave", () => row.classList.remove("drop-target"));
+    row.addEventListener("drop", e => {
+      e.preventDefault();
+      row.classList.remove("drop-target");
+      const file = e.dataTransfer?.files?.[0]?.name || "Custom_OneShot.wav";
+      state.padSample[pad.id] = file;
+      showToast(`Sample geladen → ${pad.name}: ${file}`);
+      triggerPadSound(pad.id, 120);
+    });
+
+    const gutter = document.createElement("div");
+    gutter.className = "pad-gutter";
+
+    const nameBtn = document.createElement("button");
+    nameBtn.className = "pad-name";
+    nameBtn.dataset.pad = pad.id;
+    nameBtn.title = `Klick = Audition · ${state.padSample[pad.id]}`;
+    nameBtn.innerHTML = `<span>${pad.name}</span><span class="pad-note">${pad.note}</span>`;
+    nameBtn.addEventListener("click", () => {
+      triggerPadSound(pad.id, 120);
+      flashPadRow(pad.id);
+    });
+
+    const mBtn = document.createElement("button");
+    mBtn.className = "mini-ms" + (state.padMute[pad.id] ? " m-on" : "");
+    mBtn.textContent = "M";
+    mBtn.addEventListener("click", () => {
+      state.padMute[pad.id] = !state.padMute[pad.id];
+      renderGrid(); renderMixer();
+    });
+
+    const sBtn = document.createElement("button");
+    sBtn.className = "mini-ms" + (state.padSolo[pad.id] ? " s-on" : "");
+    sBtn.textContent = "S";
+    sBtn.addEventListener("click", () => {
+      state.padSolo[pad.id] = !state.padSolo[pad.id];
+      renderGrid(); renderMixer();
+    });
+
+    gutter.append(nameBtn, mBtn, sBtn);
+
+    const cellsWrap = document.createElement("div");
+    cellsWrap.className = "step-cells";
+    cellsWrap.style.gridTemplateColumns = `repeat(${m.steps}, minmax(0, 1fr))`;
+
+    for (let s = 0; s < m.steps; s++) {
+      const cellData = state.grid[pad.id][state.viewBar][s];
+      const cell = document.createElement("div");
+      const grpIdx = m.groups.filter(g => g <= s).length - 1;
+      cell.className = "step-cell"
+        + (grpIdx % 2 === 1 ? " grp-b" : "")
+        + (m.groups.includes(s) ? " beat-start" : "");
+      cell.dataset.pad = pad.id;
+      cell.dataset.step = String(s);
+
+      const fill = document.createElement("div");
+      fill.className = "step-fill";
+      const ratch = document.createElement("div");
+      ratch.className = "ratchet-split";
+      ratch.innerHTML = `<span class="ratchet-tag">2×</span>`;
+      cell.append(fill, ratch);
+      applyCellVisual(cell, cellData);
+
+      // Left-click / drag-to-paint / Alt-click ratchet / Shift+drag fine vel
+      cell.addEventListener("mousedown", e => {
+        if (e.button === 0) {
+          e.preventDefault();
+          if (e.altKey) {
+            if (cellData.vel === 0) cellData.vel = 115;
+            cellData.ratchet = !cellData.ratchet;
+            markCustom();
+            applyCellVisual(cell, cellData);
+            triggerPadSound(pad.id, cellData.vel);
+            return;
+          }
+          if (e.shiftKey) {
+            if (cellData.vel === 0) cellData.vel = 100;
+            velDrag = { padId: pad.id, step: s, startY: e.clientY, startVel: cellData.vel, cellEl: cell };
+            return;
+          }
+          const turningOn = cellData.vel === 0;
+          cellData.vel = turningOn ? 115 : 0;
+          if (!turningOn) cellData.ratchet = false;
+          markCustom();
+          applyCellVisual(cell, cellData);
+          if (turningOn) triggerPadSound(pad.id, 115);
+          paintState = { mode: turningOn ? "paint" : "erase", padId: pad.id };
+        } else if (e.button === 2) {
+          e.preventDefault();
+          velDrag = { padId: pad.id, step: s, startY: e.clientY, startVel: cellData.vel || 115, cellEl: cell, moved: false };
+        }
+      });
+
+      cell.addEventListener("mouseenter", () => {
+        if (!paintState || paintState.padId !== pad.id) return;
+        const nextVel = paintState.mode === "paint" ? 115 : 0;
+        if (cellData.vel !== nextVel) {
+          cellData.vel = nextVel;
+          if (nextVel === 0) cellData.ratchet = false;
+          markCustom();
+          applyCellVisual(cell, cellData);
+        }
+      });
+
+      cell.addEventListener("contextmenu", e => e.preventDefault());
+      cellsWrap.appendChild(cell);
+    }
+
+    row.append(gutter, cellsWrap);
+    rowsWrap.appendChild(row);
+  });
+
+  updatePlayheadUi();
+}
+
+function applyCellVisual(cellEl, data) {
+  cellEl.classList.remove("vel-normal", "vel-accent", "vel-ghost", "ratchet");
+  const fill = cellEl.querySelector(".step-fill");
+  if (data.vel <= 0) {
+    fill.style.height = "0%";
+    return;
+  }
+  const pct = Math.max(26, Math.round((data.vel / 127) * 100));
+  fill.style.height = `${pct}%`;
+  if (data.vel >= 120) cellEl.classList.add("vel-accent");
+  else if (data.vel < 70) cellEl.classList.add("vel-ghost");
+  else cellEl.classList.add("vel-normal");
+  if (data.ratchet) cellEl.classList.add("ratchet");
+}
+
+function updatePlayheadUi() {
+  const activeHere = state.playing && state.playStep >= 0 && state.playBar === state.viewBar;
+  document.querySelectorAll(".ruler-cell").forEach(rc => {
+    rc.classList.toggle("playhead", activeHere && parseInt(rc.dataset.step, 10) === state.playStep);
+  });
+  document.querySelectorAll(".step-cell.playhead-col").forEach(c => c.classList.remove("playhead-col"));
+  if (activeHere) {
+    document.querySelectorAll(`.step-cell[data-step="${state.playStep}"]`).forEach(c => c.classList.add("playhead-col"));
+  }
+  const ph = document.getElementById("prPlayhead");
+  if (ph) {
+    const m = METERS[state.meter];
+    const norm = state.playing && state.playStep >= 0
+      ? ((state.playBar * m.steps + state.playStep) / (state.activeBars * m.steps))
+      : 0;
+    ph.style.left = `${(norm * 100).toFixed(2)}%`;
+    ph.style.display = state.playing ? "block" : "none";
+  }
+}
+
+function renderMidiView() {
+  document.getElementById("midiFileName").textContent = state.midiFile;
+  document.getElementById("useMidiBpmBtn").textContent = `Use MIDI BPM (${state.midiBpm})`;
+  const pr = document.getElementById("pianoRoll");
+  pr.innerHTML = "";
+  const overlay = document.createElement("div");
+  overlay.className = "pr-lanes-overlay";
+  const ph = document.createElement("div");
+  ph.className = "pr-playhead";
+  ph.id = "prPlayhead";
+  overlay.appendChild(ph);
+  pr.appendChild(overlay);
+
+  PADS.forEach(p => {
+    const row = document.createElement("div");
+    row.className = "pr-row";
+    const lbl = document.createElement("div");
+    lbl.className = "pr-lbl";
+    lbl.textContent = p.name;
+    const lane = document.createElement("div");
+    lane.className = "pr-lane";
+    state.midiHits.filter(h => h.pad === p.id).forEach(h => {
+      const dot = document.createElement("div");
+      dot.className = "pr-hit" + (h.vel >= 120 ? " accent" : h.vel < 70 ? " ghost" : "");
+      dot.style.left = `${(h.pos * 100).toFixed(2)}%`;
+      lane.appendChild(dot);
+    });
+    row.append(lbl, lane);
+    pr.appendChild(row);
+  });
+}
+
+function renderMixer() {
+  const wrap = document.getElementById("mixerView");
+  wrap.innerHTML = "";
+  PADS.forEach(p => {
+    const ch = document.createElement("div");
+    ch.className = "mix-ch" + (!isPadAudible(p.id) ? " muted-row" : "");
+
+    const title = document.createElement("div");
+    title.className = "mix-title";
+    title.textContent = p.name;
+    title.title = "Klick = Audition";
+    title.addEventListener("click", () => triggerPadSound(p.id, 120));
+
+    const fWrap = document.createElement("div");
+    fWrap.className = "mix-fader-wrap";
+    const fader = document.createElement("input");
+    fader.type = "range"; fader.min = -36; fader.max = 6; fader.step = 1;
+    fader.value = state.padVol[p.id];
+    fader.className = "mix-fader";
+    fader.setAttribute("aria-label", `${p.name} Volume`);
+    const valLbl = document.createElement("div");
+    valLbl.className = "mix-val";
+    valLbl.textContent = `${state.padVol[p.id] > 0 ? "+" : ""}${state.padVol[p.id]} dB`;
+    fader.addEventListener("input", () => {
+      state.padVol[p.id] = parseInt(fader.value, 10);
+      valLbl.textContent = `${state.padVol[p.id] > 0 ? "+" : ""}${state.padVol[p.id]} dB`;
+    });
+    fWrap.appendChild(fader);
+
+    const pan = document.createElement("input");
+    pan.type = "range"; pan.min = -100; pan.max = 100;
+    pan.value = Math.round(state.padPan[p.id] * 100);
+    pan.className = "mix-pan";
+    pan.title = "Pan";
+    pan.setAttribute("aria-label", `${p.name} Pan`);
+    pan.addEventListener("input", () => { state.padPan[p.id] = parseInt(pan.value, 10) / 100; });
+
+    const ms = document.createElement("div");
+    ms.className = "mix-ms-row";
+    const mb = document.createElement("button");
+    mb.className = "mini-ms" + (state.padMute[p.id] ? " m-on" : "");
+    mb.textContent = "M";
+    mb.addEventListener("click", () => { state.padMute[p.id] = !state.padMute[p.id]; renderMixer(); renderGrid(); });
+    const sb = document.createElement("button");
+    sb.className = "mini-ms" + (state.padSolo[p.id] ? " s-on" : "");
+    sb.textContent = "S";
+    sb.addEventListener("click", () => { state.padSolo[p.id] = !state.padSolo[p.id]; renderMixer(); renderGrid(); });
+    ms.append(mb, sb);
+
+    const meta = document.createElement("div");
+    meta.className = "mix-meta";
+    meta.textContent = p.layers;
+
+    ch.append(title, fWrap, valLbl, pan, ms, meta);
+    wrap.appendChild(ch);
+  });
+}
+
+function renderBusKnobs() {
+  const wrap = document.getElementById("busKnobs");
+  wrap.innerHTML = "";
+  BUS_PARAMS.forEach(p => {
+    const el = document.createElement("div");
+    el.className = "bus-knob";
+    el.title = `${p.label} — Drag vertikal (Shift = Fein, Doppelklick = Reset)`;
+
+    const norm = (p.val - p.min) / (p.max - p.min);
+    const deg = -135 + norm * 270;
+
+    // 11-tick silkscreen SVG
+    let ticks = "";
+    for (let i = 0; i < 11; i++) {
+      const a = (-135 + i * 27 - 90) * Math.PI / 180;
+      const lit = (i / 10) <= norm + 0.02;
+      const x1 = 21 + Math.cos(a) * 17.5, y1 = 21 + Math.sin(a) * 17.5;
+      const x2 = 21 + Math.cos(a) * 20.5, y2 = 21 + Math.sin(a) * 20.5;
+      ticks += `<line x1="${x1.toFixed(1)}" y1="${y1.toFixed(1)}" x2="${x2.toFixed(1)}" y2="${y2.toFixed(1)}" stroke="${lit ? "#9ef902" : "#4a4842"}" stroke-width="1.4" stroke-linecap="round"/>`;
+    }
+
+    el.innerHTML = `
+      <div class="knob-shell">
+        <svg class="knob-ticks" viewBox="0 0 42 42">${ticks}</svg>
+        <img class="knob-plate" src="${PLATES.knob}" style="transform:rotate(${deg.toFixed(1)}deg)" alt="${p.label}" />
+      </div>
+      <div class="knob-info">
+        <span class="knob-lbl">${p.label}</span>
+        <span class="knob-readout">${p.val > 0 && p.unit === " dB" ? "+" : ""}${Math.round(p.val)}${p.unit}</span>
+      </div>
+    `;
+
+    el.addEventListener("mousedown", e => {
+      e.preventDefault();
+      const startY = e.clientY;
+      const startVal = p.val;
+      const onMove = mv => {
+        const sens = mv.shiftKey ? 0.2 : 1.0;
+        const delta = (startY - mv.clientY) * sens * ((p.max - p.min) / 140);
+        p.val = Math.max(p.min, Math.min(p.max, startVal + delta));
+        renderBusKnobs();
+      };
+      const onUp = () => {
+        window.removeEventListener("mousemove", onMove);
+        window.removeEventListener("mouseup", onUp);
+      };
+      window.addEventListener("mousemove", onMove);
+      window.addEventListener("mouseup", onUp);
+    });
+
+    el.addEventListener("dblclick", () => {
+      p.val = p.def;
+      renderBusKnobs();
+      showToast(`${p.label} zurückgesetzt (${p.def}${p.unit})`);
+    });
+
+    wrap.appendChild(el);
+  });
+}
+
+function renderAll() {
+  renderPresetSelect();
+  renderBarButtons();
+  renderTransportUi();
+  renderGrid();
+  renderMidiView();
+  renderMixer();
+  renderBusKnobs();
+}
+
+// Global mouseup / mousemove for paint & velocity drag
+window.addEventListener("mousemove", e => {
+  if (!velDrag) return;
+  const dy = velDrag.startY - e.clientY;
+  if (Math.abs(dy) > 3) velDrag.moved = true;
+  if (!velDrag.moved) return;
+  const cellData = state.grid[velDrag.padId][state.viewBar][velDrag.step];
+  cellData.vel = Math.max(1, Math.min(127, Math.round(velDrag.startVel + dy * 0.9)));
+  markCustom();
+  applyCellVisual(velDrag.cellEl, cellData);
+});
+
+window.addEventListener("mouseup", () => {
+  if (velDrag && !velDrag.moved) {
+    // Pure right-click -> cycle Normal(115) -> Accent(127) -> Ghost(60) -> Normal(115)
+    const cellData = state.grid[velDrag.padId][state.viewBar][velDrag.step];
+    cellData.vel = cellData.vel >= 120 ? 60 : cellData.vel < 70 && cellData.vel > 0 ? 115 : 127;
+    markCustom();
+    applyCellVisual(velDrag.cellEl, cellData);
+    triggerPadSound(velDrag.padId, cellData.vel);
+  }
+  paintState = null;
+  velDrag = null;
+});
+
+// =========================================================================
+// WIRE CONTROLS
+// =========================================================================
+document.getElementById("z1PlayBtn").addEventListener("click", togglePlay);
+document.getElementById("bayPlayBtn").addEventListener("click", togglePlay);
+document.getElementById("z1BayBtn").addEventListener("click", () => { state.bayOpen = !state.bayOpen; renderTransportUi(); });
+document.getElementById("closeBayBtn").addEventListener("click", () => { state.bayOpen = false; renderTransportUi(); });
+document.getElementById("toggleBayExtBtn").addEventListener("click", () => { state.bayOpen = !state.bayOpen; renderTransportUi(); });
+
+document.getElementById("countInBtn").addEventListener("click", () => {
+  if (state.hostSync) return;
+  state.countIn = !state.countIn;
+  renderTransportUi();
+});
+
+document.getElementById("bpmLockBtn").addEventListener("click", () => {
+  state.bpmLocked = !state.bpmLocked;
+  renderTransportUi();
+});
+
+// Vertical drag on BPM readout
+document.getElementById("bpmVal").addEventListener("mousedown", e => {
+  if (state.hostSync) return;
+  e.preventDefault();
+  const startY = e.clientY, startBpm = state.bpm;
+  const onMove = mv => {
+    state.bpm = Math.max(40, Math.min(260, Math.round((startBpm + (startY - mv.clientY) * 0.5) * 2) / 2));
+    renderTransportUi();
+  };
+  const onUp = () => { window.removeEventListener("mousemove", onMove); window.removeEventListener("mouseup", onUp); };
+  window.addEventListener("mousemove", onMove);
+  window.addEventListener("mouseup", onUp);
+});
+
+document.getElementById("tapBtn").addEventListener("click", () => {
+  const now = performance.now();
+  state.tapTimes = state.tapTimes.filter(t => now - t < 2000);
+  state.tapTimes.push(now);
+  if (state.tapTimes.length >= 2) {
+    let sum = 0;
+    for (let i = 1; i < state.tapTimes.length; i++) sum += state.tapTimes[i] - state.tapTimes[i - 1];
+    const avgMs = sum / (state.tapTimes.length - 1);
+    const rawBpm = 60000 / avgMs;
+    state.bpm = Math.max(40, Math.min(260, Math.round(rawBpm * 2) / 2));
+    state.hostSync = false;
+    renderTransportUi();
+    if (rawBpm > 260) showToast("Tap-Tempo auf DRUM_BPM Max 260.0 BPM begrenzt", true);
+  }
+});
+
+document.getElementById("hostSyncBtn").addEventListener("click", () => {
+  state.hostSync = !state.hostSync;
+  renderTransportUi();
+  showToast(state.hostSync ? "HOST SYNC aktiv (DAW Clock · 1B umgangen)" : "Interne Standalone-Clock aktiv");
+});
+
+document.querySelectorAll("#multGroup .seg-btn").forEach(b => {
+  b.addEventListener("click", () => {
+    state.mult = parseFloat(b.dataset.mult);
+    renderTransportUi();
+    showToast(`Multiplikator: ${b.textContent} (${Math.round(state.bpm * state.mult)} eff. BPM)`);
+  });
+});
+
+document.querySelectorAll("#viewModeGroup .seg-btn").forEach(b => {
+  b.addEventListener("click", () => {
+    state.viewMode = b.dataset.mode;
+    renderTransportUi();
+  });
+});
+
+document.getElementById("presetSelect").addEventListener("change", e => {
+  const idx = parseInt(e.target.value, 10);
+  if (idx < FACTORY_PRESETS.length) loadPreset(idx);
+});
+
+document.getElementById("meterSelect").addEventListener("change", e => {
+  state.meter = e.target.value;
+  state.playStep = -1;
+  markCustom();
+  renderGrid();
+});
+
+document.querySelectorAll("#barGroup .seg-btn").forEach(b => {
+  b.addEventListener("click", () => {
+    const idx = parseInt(b.dataset.bar, 10);
+    state.viewBar = idx;
+    if (idx + 1 > state.activeBars) state.activeBars = idx + 1;
+    renderBarButtons();
+    renderGrid();
+  });
+});
+
+document.getElementById("followBtn").addEventListener("click", () => {
+  state.follow = !state.follow;
+  renderTransportUi();
+});
+
+document.getElementById("copyBarBtn").addEventListener("click", () => {
+  const srcBar = state.viewBar;
+  const nextBar = (srcBar + 1) % 4;
+  PADS.forEach(p => {
+    state.grid[p.id][nextBar] = state.grid[p.id][srcBar].map(c => ({ vel: c.vel, ratchet: c.ratchet }));
+  });
+  if (nextBar + 1 > state.activeBars) state.activeBars = nextBar + 1;
+  state.viewBar = nextBar;
+  markCustom();
+  renderBarButtons();
+  renderGrid();
+  showToast(`Takt ${srcBar + 1} → Takt ${nextBar + 1} kopiert`);
+});
+
+document.querySelectorAll("#padScopeGroup .seg-btn").forEach(b => {
+  b.addEventListener("click", () => {
+    state.padScope = b.dataset.scope;
+    renderTransportUi();
+    renderGrid();
+  });
+});
+
+document.getElementById("loadMidBtn").addEventListener("click", () => {
+  state.viewMode = "midi";
+  renderTransportUi();
+  renderMidiView();
+  showToast(`MIDI geladen: ${state.midiFile}`);
+});
+
+document.getElementById("useMidiBpmBtn").addEventListener("click", () => {
+  state.bpm = state.midiBpm;
+  state.hostSync = false;
+  renderTransportUi();
+  showToast(`MIDI-Tempo übernommen: ${state.midiBpm} BPM`);
+});
+
+document.getElementById("toGridBtn").addEventListener("click", () => {
+  const fresh = emptyGrid();
+  state.midiHits.forEach(h => {
+    const bar = h.pos < 0.5 ? 0 : 1;
+    const local = h.pos < 0.5 ? h.pos * 2 : (h.pos - 0.5) * 2;
+    const step = Math.min(15, Math.round(local * 16) % 16);
+    fresh[h.pad][bar][step].vel = h.vel;
+  });
+  state.grid = fresh;
+  state.meter = "4/4";
+  state.activeBars = 2;
+  state.viewBar = 0;
+  state.viewMode = "grid";
+  markCustom();
+  renderAll();
+  showToast("MIDI in 2-Takt-Grid quantisiert (Custom *)");
+});
+
+document.getElementById("resetPresetBtn").addEventListener("click", () => {
+  loadPreset(state.presetIdx, false);
+  showToast(`Preset zurückgesetzt: ${FACTORY_PRESETS[state.presetIdx].name}`);
+});
+
+document.getElementById("loadKitBtn").addEventListener("click", () => {
+  showToast("Kit-Loader (.aidax-kit.json / Ordner) bereit");
+});
+
+// Preview viewport buttons + simulated drop tests
+document.querySelectorAll(".vp-btn[data-vp]").forEach(b => {
+  b.addEventListener("click", () => {
+    document.querySelectorAll(".vp-btn[data-vp]").forEach(x => x.classList.remove("active"));
+    b.classList.add("active");
+    const frame = document.getElementById("pluginFrame");
+    frame.classList.remove("vp-1120", "vp-960");
+    if (b.dataset.vp === "1120") frame.classList.add("vp-1120");
+    if (b.dataset.vp === "960")  frame.classList.add("vp-960");
+  });
+});
+
+document.getElementById("simDropWavBtn").addEventListener("click", () => {
+  state.padSample.snare = "Ludwig_BlackBeauty_Crack_48k.wav";
+  showToast("Sample gedroppt → Snare: Ludwig_BlackBeauty_Crack_48k.wav");
+  triggerPadSound("snare", 127);
+  flashPadRow("snare");
+});
+
+document.getElementById("simDropMidBtn").addEventListener("click", () => {
+  state.midiFile = "GGD_ModernMetal_Groove04_152bpm.mid";
+  state.midiBpm = 152;
+  state.viewMode = "midi";
+  renderTransportUi();
+  renderMidiView();
+  showToast("MIDI gedroppt → GGD_ModernMetal_Groove04_152bpm.mid");
+});
+
+// Keyboard shortcuts (DAW-safe Space + Esc)
+window.addEventListener("keydown", e => {
+  if (e.target.tagName === "INPUT" || e.target.tagName === "SELECT") return;
+  if (e.code === "Escape" && state.bayOpen) {
+    e.preventDefault();
+    state.bayOpen = false;
+    renderTransportUi();
+  } else if (e.code === "Space") {
+    if (state.hostSync) {
+      showToast("Space an DAW durchgereicht (HOST SYNC aktiv)");
+      return;
+    }
+    e.preventDefault();
+    togglePlay();
+  }
+});
+
+// Initial load: Double-Kick Metal
+loadPreset(4, true);
+</script>
+</body>
+</html>

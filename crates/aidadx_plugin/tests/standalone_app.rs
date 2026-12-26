@@ -31,6 +31,7 @@ impl FileDialogBackend for CannedFileDialog {
         match slot {
             FileSlotKind::NeuralModel => self.next_model.take(),
             FileSlotKind::CabinetIr => self.next_cabinet.take(),
+            FileSlotKind::DrumMidi | FileSlotKind::DrumSample(_) | FileSlotKind::DrumKit => None,
         }
     }
 }
@@ -891,7 +892,8 @@ fn multi_action_frame_probe2_in_dev_succeeds_buf_size_fails_rolls_back_only_buf_
 }
 
 #[test]
-fn atomic_param_bridge_round_trips_all_59_extended_params_and_rejects_gaps() {
+fn atomic_param_bridge_round_trips_all_69_extended_params_and_rejects_gaps() {
+    use aidadx_core::pipeline::drums::DRUM_PARAMETERS;
     use aidadx_core::pipeline::{
         ParamSnapshot, DELAY_PARAMETERS, GATE_PARAMETERS, REVERB_PARAMETERS,
         SPATIAL_IR_INPUT_PARAMETERS, TUNER_PARAMETERS,
@@ -901,19 +903,19 @@ fn atomic_param_bridge_round_trips_all_59_extended_params_and_rejects_gaps() {
     };
 
     assert_eq!(EXTENDED_PARAM_IDS.len(), EXTENDED_PARAM_COUNT);
-    assert_eq!(EXTENDED_PARAM_COUNT, 59);
-    for gap_id in [0u32, 20, 23, 76, 77, 85, 93, 96, 999] {
+    assert_eq!(EXTENDED_PARAM_COUNT, 69);
+    for gap_id in [0u32, 20, 23, 76, 94, 97, 999] {
         assert_eq!(extended_id_to_slot(gap_id), None);
     }
 
     let bridge = AtomicParamBridge::default();
     assert!(!bridge.store_extended_parameter(23, 1.0));
     assert!(!bridge.store_extended_parameter(76, 1.0));
-    assert!(!bridge.store_extended_parameter(77, 1.0));
-    assert!(!bridge.store_extended_parameter(93, 1.0));
+    assert!(!bridge.store_extended_parameter(94, 1.0));
     assert!(!bridge.store_extended_parameter(25, f32::NAN));
     assert!(!bridge.store_extended_parameter(43, f32::NAN));
     assert!(!bridge.store_extended_parameter(56, f32::NAN));
+    assert!(!bridge.store_extended_parameter(79, f32::NAN));
     assert!(!bridge.store_extended_parameter(56, f32::INFINITY));
     assert!(!bridge.store_extended_parameter(86, f32::NAN));
 
@@ -923,6 +925,7 @@ fn atomic_param_bridge_round_trips_all_59_extended_params_and_rejects_gaps() {
         .chain(TUNER_PARAMETERS.iter())
         .chain(DELAY_PARAMETERS.iter())
         .chain(REVERB_PARAMETERS.iter())
+        .chain(DRUM_PARAMETERS.iter())
         .chain(SPATIAL_IR_INPUT_PARAMETERS.iter())
     {
         let v = if desc.is_bool {
@@ -1083,3 +1086,217 @@ fn standalone_internal_bpm_clamps_and_drives_delay_echo_timing() {
     );
 }
 
+#[test]
+fn standalone_drum_machine_honors_drum_bpm_240_with_default_host_sync() {
+    use aidadx_core::pipeline::drums::{DRUM_BPM_ID, DRUM_PLAY_ID};
+
+    let audio_backend = Box::new(MockAudioBackend::new(
+        vec!["USB Guitar"],
+        vec!["Monitors"],
+        48_000,
+    ));
+    let perm_backend = Box::new(MockMicrophonePermission::new(
+        MicrophonePermissionState::Granted,
+        MicrophonePermissionState::Granted,
+    ));
+    let dialog_backend = Box::new(CannedFileDialog {
+        next_model: None,
+        next_cabinet: None,
+    });
+
+    let mut controller = StandaloneController::with_backends(
+        StandaloneInitOptions::default(),
+        audio_backend,
+        perm_backend,
+        dialog_backend,
+    );
+
+    // Default DRUM_HOST_SYNC is true while Standalone internal_bpm defaults to 120.0.
+    // Set DRUM_BPM = 240.0 and DRUM_PLAY = 1.0 via the UI edit sink.
+    assert!(controller.ui_model.params.drums.host_sync);
+    controller.with_ui_frame(|model, sink| {
+        model.params.drums.bpm = 240.0;
+        sink.set_extended_parameter(DRUM_BPM_ID, 240.0);
+        model.params.drums.play = true;
+        sink.set_extended_parameter(DRUM_PLAY_ID, 1.0);
+    });
+
+    // Reclaim the AudioGraph into `offline_graph` so processing 256-sample blocks does not
+    // restart/reset the stream between blocks, then process 18,000 samples (0.375 s at 48 kHz =
+    // 1.5 beats at 240 BPM -> 2 beat pulses; at 120 BPM it would only be 1).
+    controller.shutdown();
+    let mut remaining = 18_000usize;
+    let mut block = vec![0.0_f32; 256];
+    while remaining > 0 {
+        let n = remaining.min(256);
+        block[..n].fill(0.0);
+        controller.process_offline_block(&mut block[..n]);
+        remaining -= n;
+    }
+
+    let telem = controller.outputs().drums().snapshot();
+    assert_eq!(
+        telem.beat_pulse_counter, 2,
+        "Standalone offline block must advance drums at DRUM_BPM=240 (expected 2 beats, got {})",
+        telem.beat_pulse_counter
+    );
+
+    // Also verify the live RT callback path (`MockAudioBackend::pump_simulated_stereo_block` +
+    // `AtomicParamBridge`) honors DRUM_BPM=240 while internal_bpm=120 and DRUM_HOST_SYNC=true.
+    use aidadx_core::pipeline::{AudioGraph, ParamSnapshot};
+    use aidadx_plugin::standalone::audio_io::{
+        AtomicParamBridge, AudioBackend, AudioStreamRequest,
+    };
+    use std::sync::atomic::AtomicU32;
+    use std::sync::Arc;
+
+    let mut snap = ParamSnapshot::new();
+    assert!(snap.drums.host_sync);
+    snap.drums.play = true;
+    snap.drums.bpm = 240.0;
+    let bridge = Arc::new(AtomicParamBridge::from_snapshot(&snap));
+    assert!((bridge.internal_bpm() - 120.0).abs() < 1e-9);
+    let mut graph = AudioGraph::builder()
+        .sample_rate(48_000.0)
+        .max_block_size(256)
+        .background_loader(false)
+        .build();
+    let outputs = graph.outputs();
+    graph.set_params(&snap);
+    let mut backend = MockAudioBackend::new(vec!["Guitar"], vec!["Out"], 48_000);
+    let req = AudioStreamRequest {
+        input_device_name: None,
+        output_device_name: None,
+        input_channel: 0,
+        buffer_size_samples: 256,
+        input_enabled: false,
+    };
+    let cpu = Arc::new(AtomicU32::new(0));
+    if let Err(boxed) = backend.start_streams(&req, graph, Arc::clone(&bridge), cpu) {
+        panic!("mock stream should start: {}", boxed.1);
+    }
+
+    let mut rem = 18_000usize;
+    let mut l = vec![0.0_f32; 256];
+    let mut r = vec![0.0_f32; 256];
+    while rem > 0 {
+        let n = rem.min(256);
+        l[..n].fill(0.0);
+        r[..n].fill(0.0);
+        backend.pump_simulated_stereo_block(&mut l[..n], &mut r[..n]);
+        rem -= n;
+    }
+    let rt_telem = outputs.drums().snapshot();
+    assert_eq!(
+        rt_telem.beat_pulse_counter, 2,
+        "Standalone RT callback must advance drums at DRUM_BPM=240 (expected 2 beats, got {})",
+        rt_telem.beat_pulse_counter
+    );
+}
+
+#[test]
+fn standalone_persists_state_files_and_selectable_recent_folders_across_restarts() {
+    use aidadx_core::pipeline::ParameterIndex;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let state_path = tmp.path().join("standalone_state.json");
+    let dir_a = tmp.path().join("amps_a");
+    let dir_b = tmp.path().join("amps_b");
+    let cab_dir = tmp.path().join("cabs");
+    std::fs::create_dir_all(&dir_a).unwrap();
+    std::fs::create_dir_all(&dir_b).unwrap();
+    std::fs::create_dir_all(&cab_dir).unwrap();
+
+    let model_json = lstm_json(1, 12, 42);
+    let model_a = dir_a.join("clean_amp.aidax");
+    let model_b = dir_b.join("metal_amp.aidax");
+    std::fs::write(&model_a, &model_json).unwrap();
+    std::fs::write(&model_b, &model_json).unwrap();
+
+    let cab_wav = cab_dir.join("v30_custom.wav");
+    write_test_wav(&cab_wav, 48_000);
+
+    {
+        let mut controller = StandaloneController::with_backends_and_state_path(
+            StandaloneInitOptions::default(),
+            Box::new(MockAudioBackend::new(vec!["Guitar"], vec!["Out"], 48_000)),
+            Box::new(MockMicrophonePermission::new(
+                MicrophonePermissionState::Granted,
+                MicrophonePermissionState::Granted,
+            )),
+            Box::new(CannedFileDialog {
+                next_model: Some(model_a.clone()),
+                next_cabinet: Some(cab_wav.clone()),
+            }),
+            Some(state_path.clone()),
+        );
+
+        controller.with_ui_frame(|model, sink| {
+            model.params.input_db = 4.5;
+            sink.set_parameter(ParameterIndex::INLEVEL, 4.5);
+            sink.end_edit(ParameterIndex::INLEVEL);
+            sink.open_file_dialog(FileSlotKind::NeuralModel);
+            sink.open_file_dialog(FileSlotKind::CabinetIr);
+        });
+
+        // Pick a second model from dir_b so both dir_a and dir_b are in recent_model_dirs.
+        controller.apply_picked_file(FileSlotKind::NeuralModel, &model_b);
+        assert_eq!(
+            controller.ui_model.recent_model_dirs,
+            vec![
+                dir_b.to_string_lossy().into_owned(),
+                dir_a.to_string_lossy().into_owned(),
+            ]
+        );
+        assert_eq!(
+            controller.ui_model.default_model_dir.as_deref(),
+            Some(dir_b.to_string_lossy().as_ref())
+        );
+
+        // Switch default folder back to dir_a via the UI sink action.
+        controller.with_ui_frame(|_model, sink| {
+            sink.select_default_folder(FileSlotKind::NeuralModel, dir_a.to_str().unwrap());
+        });
+        assert_eq!(
+            controller.ui_model.default_model_dir.as_deref(),
+            Some(dir_a.to_string_lossy().as_ref())
+        );
+        assert!(controller
+            .ui_model
+            .models
+            .iter()
+            .any(|e| e.display_name == "clean_amp.aidax"));
+
+        controller.shutdown();
+    }
+
+    // Re-open standalone with the same state_path: params, files, and recent/default folders restore.
+    let reopened = StandaloneController::with_backends_and_state_path(
+        StandaloneInitOptions::default(),
+        Box::new(MockAudioBackend::new(vec!["Guitar"], vec!["Out"], 48_000)),
+        Box::new(MockMicrophonePermission::new(
+            MicrophonePermissionState::Granted,
+            MicrophonePermissionState::Granted,
+        )),
+        Box::new(CannedFileDialog {
+            next_model: None,
+            next_cabinet: None,
+        }),
+        Some(state_path),
+    );
+
+    assert!((reopened.ui_model.params.input_db - 4.5).abs() < 1e-4);
+    assert_eq!(
+        reopened.ui_model.cabinets[reopened.ui_model.selected_cabinet].display_name,
+        "v30_custom.wav"
+    );
+    assert_eq!(
+        reopened.ui_model.default_model_dir.as_deref(),
+        Some(dir_a.to_string_lossy().as_ref())
+    );
+    assert_eq!(
+        reopened.ui_model.default_cabinet_dir.as_deref(),
+        Some(cab_dir.to_string_lossy().as_ref())
+    );
+    assert_eq!(reopened.ui_model.recent_model_dirs.len(), 2);
+}
