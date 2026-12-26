@@ -278,8 +278,37 @@ fn runpod_backend_e2e_against_local_http_mock_and_ei_rejects_wavenet() {
     let server = thread::spawn(move || {
         for step in 0..3 {
             let (mut stream, _) = listener.accept().unwrap();
-            let mut buf = [0u8; 8192];
-            let _ = stream.read(&mut buf);
+            let mut req_bytes = Vec::new();
+            let mut chunk = [0u8; 4096];
+            let header_end = loop {
+                let n = stream.read(&mut chunk).unwrap_or(0);
+                if n == 0 {
+                    break None;
+                }
+                req_bytes.extend_from_slice(&chunk[..n]);
+                if let Some(pos) = req_bytes.windows(4).position(|w| w == b"\r\n\r\n") {
+                    break Some(pos + 4);
+                }
+            };
+            if let Some(h_end) = header_end {
+                let headers_str = String::from_utf8_lossy(&req_bytes[..h_end]);
+                let content_len: usize = headers_str
+                    .lines()
+                    .find_map(|line| {
+                        let (k, v) = line.split_once(':')?;
+                        k.eq_ignore_ascii_case("content-length")
+                            .then(|| v.trim().parse().ok())
+                            .flatten()
+                    })
+                    .unwrap_or(0);
+                while req_bytes.len() < h_end + content_len {
+                    let n = stream.read(&mut chunk).unwrap_or(0);
+                    if n == 0 {
+                        break;
+                    }
+                    req_bytes.extend_from_slice(&chunk[..n]);
+                }
+            }
             let body = match step {
                 0 => json!({"id": "rp-mock-99", "status": "IN_QUEUE"}).to_string(),
                 1 => json!({
@@ -328,6 +357,8 @@ fn runpod_backend_e2e_against_local_http_mock_and_ei_rejects_wavenet() {
                 body
             );
             stream.write_all(resp.as_bytes()).unwrap();
+            stream.flush().unwrap();
+            let _ = stream.shutdown(std::net::Shutdown::Write);
         }
     });
 
