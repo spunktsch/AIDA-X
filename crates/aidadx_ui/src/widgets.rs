@@ -19,9 +19,11 @@
 use std::f32::consts::PI;
 use std::time::Duration;
 
+use aidadx_core::ir::IrMicType;
 use aidadx_core::pipeline::{
     DelayMode, DelayParamId, GateMode, GateParamId, GatePosition, GateState, MeterReading,
-    ParameterIndex, ReverbColor, ReverbMode, TunerAccidentals, TunerDisplayMode,
+    ParameterIndex, ReverbColor, ReverbMode, TunerAccidentals, TunerDisplayMode, IR1_ANGLE_ID,
+    IR1_DIST_ID, IR1_POS_ID, IR2_ANGLE_ID, IR2_DIST_ID, IR2_POS_ID, IR_BLEND_ID,
 };
 use egui::{
     epaint::{Mesh, PathShape, Vertex},
@@ -34,15 +36,15 @@ use crate::assets::PlateAssetId;
 use crate::model::{
     advance_delay_beat_phase, advance_tuner_strobe_phase, apply_keyboard_step,
     apply_knob_drag_delta, apply_scroll_delta, delay_led_pulse, delay_tail_glow_norm,
-    format_delay_bpm, format_delay_param_value, format_gate_param_value, format_meter_db,
-    format_reverb_param_value, format_tuner_cents, format_tuner_freq, format_tuner_note,
-    gate_gr_db_to_norm, gate_level_db_to_norm, gate_state_badge_label, is_dial_tick_lit,
-    is_tuner_in_tune, reverb_tail_glow_norm, segmented_meter_bar_color, DelayKnobSpec,
-    DialScaleStyle, FaceplateKnobSpec, FaceplateSwitchSpec, FileSlotKind, GateKnobSpec,
-    MicrophonePermissionState, ParamEditSink, ReverbKnobSpec, UiModel, DELAY_HERO_KNOBS,
-    DELAY_RATIO_KNOB, DELAY_TONE_KNOBS, FINETUNE_TRIMS, GATE_SECONDARY_KNOBS, REVERB_DAMPING_KNOBS,
-    REVERB_HERO_KNOBS, REVERB_MOD_EQ_KNOBS, REVERB_SHAPE_KNOBS, STANDALONE_BUFFER_SIZES,
-    TUNER_REF_A4_STEP_HZ,
+    format_delay_bpm, format_delay_param_value, format_extended_param_value,
+    format_gate_param_value, format_meter_db, format_reverb_param_value, format_tuner_cents,
+    format_tuner_freq, format_tuner_note, gate_gr_db_to_norm, gate_level_db_to_norm,
+    gate_state_badge_label, is_dial_tick_lit, is_tuner_in_tune, reverb_tail_glow_norm,
+    segmented_meter_bar_color, DelayKnobSpec, DialScaleStyle, FaceplateKnobSpec,
+    FaceplateSwitchSpec, FileSlotKind, FooterTab, GateKnobSpec, MicrophonePermissionState,
+    ParamEditSink, ReverbKnobSpec, UiModel, DELAY_HERO_KNOBS, DELAY_RATIO_KNOB, DELAY_TONE_KNOBS,
+    FINETUNE_TRIMS, GATE_SECONDARY_KNOBS, REVERB_DAMPING_KNOBS, REVERB_HERO_KNOBS,
+    REVERB_MOD_EQ_KNOBS, REVERB_SHAPE_KNOBS, STANDALONE_BUFFER_SIZES, TUNER_REF_A4_STEP_HZ,
 };
 use crate::theme::{
     self, gate_state_color, meter_color_rgba, reverb_era_colors, LogicalRect, StageLayout,
@@ -249,10 +251,11 @@ impl<'a> AidaKnob<'a> {
             SILKSCREEN_BRASS.to_color32()
         };
 
+        let dynamic_label = model.knob_label(self.spec.param, self.spec.label);
         ui.painter().text(
             Pos2::new(cx, label_y),
             Align2::CENTER_CENTER,
-            self.spec.label,
+            &dynamic_label,
             font_ui(self.layout.ui_font_px(0.0078)),
             label_col,
         );
@@ -268,8 +271,7 @@ impl<'a> AidaKnob<'a> {
             resp.on_hover_text("Locked — active neural model does not expose this parameter")
         } else {
             resp.on_hover_text(format!(
-                "{} — drag to adjust, Shift+drag for fine control, double-click to reset",
-                self.spec.label
+                "{dynamic_label} — drag to adjust, Shift+drag for fine control, double-click to reset"
             ))
         };
 
@@ -986,11 +988,11 @@ impl<'a> AidaHeaderFileSlot<'a> {
             SILKSCREEN_MUTED.to_color32(),
         );
         let slot_label = match self.kind {
-            FileSlotKind::NeuralModel => "Neural model (.json, .aidax)",
-            FileSlotKind::CabinetIr => "Cabinet impulse response (.wav / .flac)",
+            FileSlotKind::NeuralModel => model.format_model_metadata_tooltip(),
+            FileSlotKind::CabinetIr => "Cabinet impulse response (.wav / .flac)".to_owned(),
         };
         let sel_resp = if let Some(err) = slot_error {
-            sel_resp.on_hover_text(format!("{slot_label} — Error: {err}"))
+            sel_resp.on_hover_text(format!("{slot_label}\nError: {err}"))
         } else {
             sel_resp.on_hover_text(slot_label)
         };
@@ -1103,91 +1105,263 @@ impl<'a> AidaFineTuneBar<'a> {
             Stroke::new(1.0_f32, BAR_BORDER.to_color32()),
         );
 
-        let hdr_y = bar.top() + bar.height() * 0.25;
-        let title_galley = painter.layout_no_wrap(
+        let hdr_y = bar.top() + bar.height() * 0.24;
+        let tab_font = font_condensed(self.layout.ui_font_px(0.0088));
+        let ft_galley = painter.layout_no_wrap(
             "FINE-TUNE".to_owned(),
-            font_condensed(self.layout.ui_font_px(0.0088)),
+            tab_font.clone(),
             SILKSCREEN_BRASS.to_color32(),
         );
-        let title_w = title_galley.size().x;
-        painter.galley(
-            Pos2::new(
-                bar.center().x - title_w * 0.5,
-                hdr_y - title_galley.size().y * 0.5,
-            ),
-            title_galley,
+        let cab_galley = painter.layout_no_wrap(
+            "CAB SIM".to_owned(),
+            tab_font.clone(),
             SILKSCREEN_BRASS.to_color32(),
         );
-        let rule_w = self.layout.stage.w * 0.19;
+        let tab_gap = 18.0_f32;
+        let tab_pad_x = 8.0_f32;
+        let ft_w = ft_galley.size().x + tab_pad_x * 2.0;
+        let cab_w = cab_galley.size().x + tab_pad_x * 2.0 + if model.is_spatial_ir_active() { 8.0 } else { 0.0 };
+        let tabs_total_w = ft_w + tab_gap + cab_w;
+        let tabs_left = bar.center().x - tabs_total_w * 0.5;
+        let tab_h = (bar.height() * 0.30).max(18.0);
+
+        let ft_rect = Rect::from_min_size(Pos2::new(tabs_left, hdr_y - tab_h * 0.5), Vec2::new(ft_w, tab_h));
+        let cab_rect = Rect::from_min_size(
+            Pos2::new(ft_rect.right() + tab_gap, hdr_y - tab_h * 0.5),
+            Vec2::new(cab_w, tab_h),
+        );
+
+        let rule_w = self.layout.stage.w * 0.16;
         let rule_gap = self.layout.stage.w * 0.010;
         painter.line_segment(
             [
-                Pos2::new(bar.center().x - title_w * 0.5 - rule_gap - rule_w, hdr_y),
-                Pos2::new(bar.center().x - title_w * 0.5 - rule_gap, hdr_y),
+                Pos2::new(ft_rect.left() - rule_gap - rule_w, hdr_y),
+                Pos2::new(ft_rect.left() - rule_gap, hdr_y),
             ],
             Stroke::new(1.0_f32, BAR_BORDER.to_color32()),
         );
         painter.line_segment(
             [
-                Pos2::new(bar.center().x + title_w * 0.5 + rule_gap, hdr_y),
-                Pos2::new(bar.center().x + title_w * 0.5 + rule_gap + rule_w, hdr_y),
+                Pos2::new(cab_rect.right() + rule_gap, hdr_y),
+                Pos2::new(cab_rect.right() + rule_gap + rule_w, hdr_y),
             ],
             Stroke::new(1.0_f32, BAR_BORDER.to_color32()),
         );
 
-        let row_y = bar.top() + bar.height() * 0.64;
+        let ft_resp = ui
+            .interact(
+                ft_rect,
+                Id::new("footer_tab_finetune"),
+                Sense::click().union(Sense::focusable_noninteractive()),
+            )
+            .on_hover_text("Tone stack frequencies, DC blocker, and anti-aliasing trim");
+        if ft_resp.clicked()
+            || (ft_resp.has_focus()
+                && ui.input(|i| i.key_pressed(Key::Space) || i.key_pressed(Key::Enter)))
+        {
+            model.footer_tab = FooterTab::FineTune;
+        }
+
+        let cab_resp = ui
+            .interact(
+                cab_rect,
+                Id::new("footer_tab_cabsim"),
+                Sense::click().union(Sense::focusable_noninteractive()),
+            )
+            .on_hover_text("Spatial IR Grid mic positioning and dual-mic blend");
+        if cab_resp.clicked()
+            || (cab_resp.has_focus()
+                && ui.input(|i| i.key_pressed(Key::Space) || i.key_pressed(Key::Enter)))
+        {
+            model.footer_tab = FooterTab::CabSim;
+        }
+
+        let draw_tab = |painter: &egui::Painter,
+                        rect: Rect,
+                        label: &str,
+                        active: bool,
+                        hovered: bool,
+                        has_dot: bool| {
+            let col = if active {
+                SILKSCREEN_IVORY.to_color32()
+            } else if hovered {
+                SILKSCREEN_BRASS.to_color32()
+            } else {
+                SILKSCREEN_MUTED.to_color32()
+            };
+            let text_x = if has_dot { rect.center().x - 4.0 } else { rect.center().x };
+            painter.text(
+                Pos2::new(text_x, rect.center().y),
+                Align2::CENTER_CENTER,
+                label,
+                tab_font.clone(),
+                col,
+            );
+            if has_dot {
+                painter.circle_filled(
+                    Pos2::new(rect.right() - 6.0, rect.center().y),
+                    2.6,
+                    METER_GREEN.to_color32(),
+                );
+            }
+            if active {
+                painter.line_segment(
+                    [
+                        Pos2::new(rect.left() + 4.0, rect.bottom()),
+                        Pos2::new(rect.right() - 4.0, rect.bottom()),
+                    ],
+                    Stroke::new(1.5_f32, ACID_LIME_BRIGHT.to_color32()),
+                );
+            }
+        };
+        draw_tab(
+            ui.painter(),
+            ft_rect,
+            "FINE-TUNE",
+            model.footer_tab == FooterTab::FineTune,
+            ft_resp.hovered(),
+            false,
+        );
+        draw_tab(
+            ui.painter(),
+            cab_rect,
+            "CAB SIM",
+            model.footer_tab == FooterTab::CabSim,
+            cab_resp.hovered(),
+            model.is_spatial_ir_active(),
+        );
+
+        let row_y = bar.top() + bar.height() * 0.65;
         let row_rect = Rect::from_center_size(
             Pos2::new(bar.center().x, row_y),
             Vec2::new(bar.width() * 0.94, (bar.height() * 0.44).max(26.0)),
         );
 
-        ui.allocate_new_ui(
-            egui::UiBuilder::new()
-                .max_rect(row_rect)
-                .layout(egui::Layout::left_to_right(Align::Center)),
-            |row_ui| {
-                row_ui.spacing_mut().item_spacing.x = (self.layout.stage.w * 0.011).max(10.0);
+        match model.footer_tab {
+            FooterTab::FineTune => {
+                ui.allocate_new_ui(
+                    egui::UiBuilder::new()
+                        .max_rect(row_rect)
+                        .layout(egui::Layout::left_to_right(Align::Center)),
+                    |row_ui| {
+                        row_ui.spacing_mut().item_spacing.x =
+                            (self.layout.stage.w * 0.011).max(10.0);
 
-                let est_total_w = self.layout.stage.w * 0.78;
-                let lead_pad = ((row_rect.width() - est_total_w) * 0.36).max(0.0);
-                row_ui.add_space(lead_pad);
+                        let est_total_w = self.layout.stage.w * 0.78;
+                        let lead_pad = ((row_rect.width() - est_total_w) * 0.36).max(0.0);
+                        row_ui.add_space(lead_pad);
 
-                draw_finetune_led_toggle(
-                    row_ui,
-                    self.layout,
-                    Id::new("ft_dc_35hz"),
-                    "DC 35 HZ",
-                    model.params.dc_blocker,
-                    ParameterIndex::DCBLOCKER,
-                    "35 Hz high-pass DC blocker — removes subsonic offset before amp modeling",
-                    model,
-                    sink,
+                        draw_finetune_led_toggle(
+                            row_ui,
+                            self.layout,
+                            Id::new("ft_dc_35hz"),
+                            "DC 35 HZ",
+                            model.params.dc_blocker,
+                            ParameterIndex::DCBLOCKER,
+                            "35 Hz high-pass DC blocker — removes subsonic offset before amp modeling",
+                            model,
+                            sink,
+                        );
+
+                        let (sep_rect, _) = row_ui.allocate_exact_size(
+                            Vec2::new(4.0, 18.0 * self.layout.scale.max(0.8)),
+                            Sense::hover(),
+                        );
+                        row_ui.painter().line_segment(
+                            [
+                                Pos2::new(sep_rect.center().x, sep_rect.top()),
+                                Pos2::new(sep_rect.center().x, sep_rect.bottom()),
+                            ],
+                            Stroke::new(1.0_f32, BAR_BORDER.to_color32()),
+                        );
+
+                        for trim in &FINETUNE_TRIMS {
+                            draw_finetune_trim_slider(
+                                row_ui,
+                                self.layout,
+                                trim.param,
+                                trim.label,
+                                model,
+                                sink,
+                            );
+                        }
+                    },
                 );
+            }
+            FooterTab::CabSim => {
+                ui.allocate_new_ui(
+                    egui::UiBuilder::new()
+                        .max_rect(row_rect)
+                        .layout(egui::Layout::left_to_right(Align::Center)),
+                    |row_ui| {
+                        row_ui.spacing_mut().item_spacing.x =
+                            (self.layout.stage.w * 0.008).max(7.0);
+                        let mic1_tag = spatial_mic_label(model.ir_mic1_type, "MIC 1");
+                        let mic2_tag = spatial_mic_label(model.ir_mic2_type, "MIC 2");
 
-                let (sep_rect, _) = row_ui.allocate_exact_size(
-                    Vec2::new(4.0, 18.0 * self.layout.scale.max(0.8)),
-                    Sense::hover(),
-                );
-                row_ui.painter().line_segment(
-                    [
-                        Pos2::new(sep_rect.center().x, sep_rect.top()),
-                        Pos2::new(sep_rect.center().x, sep_rect.bottom()),
-                    ],
-                    Stroke::new(1.0_f32, BAR_BORDER.to_color32()),
-                );
+                        row_ui.label(
+                            egui::RichText::new(mic1_tag)
+                                .font(font_condensed(self.layout.ui_font_px(0.0076)))
+                                .color(if model.ir_mic1_type != IrMicType::None {
+                                    SILKSCREEN_BRASS.to_color32()
+                                } else {
+                                    theme::KNOB_LOCKED.to_color32()
+                                }),
+                        );
+                        for &(id, lbl) in &[
+                            (IR1_DIST_ID, "DIST"),
+                            (IR1_POS_ID, "POS"),
+                            (IR1_ANGLE_ID, "ANG"),
+                        ] {
+                            draw_spatial_ir_slider(row_ui, self.layout, id, lbl, model, sink);
+                        }
 
-                for trim in &FINETUNE_TRIMS {
-                    draw_finetune_trim_slider(
-                        row_ui,
-                        self.layout,
-                        trim.param,
-                        trim.label,
-                        model,
-                        sink,
-                    );
-                }
-            },
-        );
+                        let (sep1, _) = row_ui.allocate_exact_size(
+                            Vec2::new(4.0, 18.0 * self.layout.scale.max(0.8)),
+                            Sense::hover(),
+                        );
+                        row_ui.painter().line_segment(
+                            [
+                                Pos2::new(sep1.center().x, sep1.top()),
+                                Pos2::new(sep1.center().x, sep1.bottom()),
+                            ],
+                            Stroke::new(1.0_f32, BAR_BORDER.to_color32()),
+                        );
+
+                        row_ui.label(
+                            egui::RichText::new(mic2_tag)
+                                .font(font_condensed(self.layout.ui_font_px(0.0076)))
+                                .color(if model.ir_mic2_type != IrMicType::None {
+                                    SILKSCREEN_BRASS.to_color32()
+                                } else {
+                                    theme::KNOB_LOCKED.to_color32()
+                                }),
+                        );
+                        for &(id, lbl) in &[
+                            (IR2_DIST_ID, "DIST"),
+                            (IR2_POS_ID, "POS"),
+                            (IR2_ANGLE_ID, "ANG"),
+                        ] {
+                            draw_spatial_ir_slider(row_ui, self.layout, id, lbl, model, sink);
+                        }
+
+                        let (sep2, _) = row_ui.allocate_exact_size(
+                            Vec2::new(4.0, 18.0 * self.layout.scale.max(0.8)),
+                            Sense::hover(),
+                        );
+                        row_ui.painter().line_segment(
+                            [
+                                Pos2::new(sep2.center().x, sep2.top()),
+                                Pos2::new(sep2.center().x, sep2.bottom()),
+                            ],
+                            Stroke::new(1.0_f32, BAR_BORDER.to_color32()),
+                        );
+
+                        draw_spatial_ir_slider(row_ui, self.layout, IR_BLEND_ID, "BLEND", model, sink);
+                    },
+                );
+            }
+        }
 
         // Quick RESET button accessible in both plugin and standalone modes (F6).
         let version_x = bar.right() - bar.width() * 0.012;
@@ -6156,7 +6330,12 @@ fn draw_finetune_trim_slider(
     );
 
     let norm = model.normalized_value(param);
-    if norm > 0.01 {
+    let active_threshold = if param == ParameterIndex::INLPF {
+        0.0
+    } else {
+        0.01
+    };
+    if norm > active_threshold {
         let fill_color = if model.params.bypass {
             SILKSCREEN_MUTED.to_color32()
         } else {
@@ -6164,7 +6343,7 @@ fn draw_finetune_trim_slider(
         };
         let fill_rect = Rect::from_min_size(
             bar_rect.min,
-            Vec2::new(bar_rect.width() * norm, bar_rect.height()),
+            Vec2::new((bar_rect.width() * norm).max(2.0), bar_rect.height()),
         );
         ui.painter()
             .rect_filled(fill_rect, Rounding::same(2.0), fill_color);
@@ -6194,12 +6373,17 @@ fn draw_finetune_trim_slider(
         Stroke::new(1.0_f32, Color32::from_rgb(0x18, 0x17, 0x13)),
     );
 
+    let readout_col = if param == ParameterIndex::INLPF && norm > 0.0 && !model.params.bypass {
+        SILKSCREEN_IVORY.to_color32()
+    } else {
+        SILKSCREEN_BRASS.to_color32()
+    };
     ui.painter().text(
         Pos2::new(track_hit.right() + 6.0, cy),
         Align2::LEFT_CENTER,
         model.format_trim_readout(param),
         font_mono(layout.ui_font_px(0.0074)),
-        SILKSCREEN_BRASS.to_color32(),
+        readout_col,
     );
 
     let tip = match param {
@@ -6208,9 +6392,161 @@ fn draw_finetune_trim_slider(
         ParameterIndex::MIDQ => "Mid filter bandwidth / Q factor — double-click to reset",
         ParameterIndex::TREBLEFREQ => "Treble shelf corner frequency (Hz) — double-click to reset",
         ParameterIndex::INLPF => {
-            "Input anti-aliasing low-pass filter — reduces high-frequency digital aliasing before the neural model (0% = Off)"
+            "Input anti-aliasing low-pass filter — active for any value above 0.00% (0.00% = Off)"
         }
         _ => "Double-click to reset",
+    };
+    let _ = resp.on_hover_text(tip);
+}
+
+fn spatial_mic_label(mic: IrMicType, fallback: &'static str) -> &'static str {
+    match mic {
+        IrMicType::None => fallback,
+        IrMicType::Sm57 => "SM57",
+        IrMicType::R121 => "R121",
+        IrMicType::Akg414 => "C414",
+        IrMicType::Other => fallback,
+    }
+}
+
+fn draw_spatial_ir_slider(
+    ui: &mut Ui,
+    layout: &StageLayout,
+    param_id: u32,
+    label: &str,
+    model: &mut UiModel,
+    sink: &mut dyn ParamEditSink,
+) {
+    let available = model.is_spatial_axis_available(param_id);
+    let track_w = (layout.stage.w * 0.042).clamp(38.0, 62.0);
+    let label_w = (layout.stage.w * 0.028).clamp(26.0, 42.0);
+    let val_w = (layout.stage.w * 0.026).clamp(28.0, 38.0);
+    let total_w = label_w + track_w + val_w + 8.0;
+    let h = 24.0;
+
+    let (full_rect, _) = ui.allocate_exact_size(Vec2::new(total_w, h), Sense::hover());
+    let cy = full_rect.center().y;
+    let label_col = if available {
+        SILKSCREEN_MUTED.to_color32()
+    } else {
+        theme::KNOB_LOCKED.to_color32()
+    };
+    ui.painter().text(
+        Pos2::new(full_rect.left(), cy),
+        Align2::LEFT_CENTER,
+        label,
+        font_ui(layout.ui_font_px(0.0070)),
+        label_col,
+    );
+
+    let track_hit = Rect::from_min_size(
+        Pos2::new(full_rect.left() + label_w + 2.0, full_rect.top()),
+        Vec2::new(track_w, h),
+    );
+    let sense = if available {
+        Sense::click_and_drag().union(Sense::focusable_noninteractive())
+    } else {
+        Sense::hover()
+    };
+    let resp = ui.interact(track_hit, Id::new(("spatial_ir_slider", param_id)), sense);
+
+    if available {
+        let shift_fine = ui.input(|i| i.modifiers.shift);
+        if resp.drag_started() {
+            resp.request_focus();
+            sink.begin_extended_edit(param_id);
+        }
+        if resp.dragged() && track_hit.width() > 1.0 {
+            if shift_fine {
+                let dx = resp.drag_delta().x;
+                let mult = crate::model::FINE_PRECISION_MULTIPLIER;
+                let next_norm = (model.extended_normalized_value(param_id)
+                    + (dx / track_hit.width()) * mult)
+                    .clamp(0.0, 1.0);
+                model.set_extended_normalized(param_id, next_norm, sink);
+            } else if let Some(pos) = resp.interact_pointer_pos() {
+                let norm = ((pos.x - track_hit.left()) / track_hit.width()).clamp(0.0, 1.0);
+                model.set_extended_normalized(param_id, norm, sink);
+            }
+        } else if resp.clicked() && track_hit.width() > 1.0 {
+            resp.request_focus();
+            if let Some(pos) = resp.interact_pointer_pos() {
+                let norm = ((pos.x - track_hit.left()) / track_hit.width()).clamp(0.0, 1.0);
+                sink.begin_extended_edit(param_id);
+                model.set_extended_normalized(param_id, norm, sink);
+                sink.end_extended_edit(param_id);
+            }
+        }
+        if resp.drag_stopped() {
+            sink.end_extended_edit(param_id);
+        }
+        if resp.double_clicked() {
+            model.reset_extended_parameter(param_id, sink);
+        }
+    }
+
+    let bar_rect = Rect::from_min_size(
+        Pos2::new(track_hit.left(), cy - 2.0),
+        Vec2::new(track_hit.width(), 4.0),
+    );
+    ui.painter().rect_filled(
+        bar_rect,
+        Rounding::same(2.0),
+        if available {
+            Color32::from_rgb(0x2B, 0x2B, 0x27)
+        } else {
+            Color32::from_rgb(0x20, 0x20, 0x1D)
+        },
+    );
+
+    let norm = model.extended_normalized_value(param_id);
+    if available && norm > 0.0 {
+        let fill_color = if model.params.bypass {
+            SILKSCREEN_MUTED.to_color32()
+        } else {
+            SIGNAL_WIRE_OLIVE.to_color32()
+        };
+        ui.painter().rect_filled(
+            Rect::from_min_size(bar_rect.min, Vec2::new(bar_rect.width() * norm, bar_rect.height())),
+            Rounding::same(2.0),
+            fill_color,
+        );
+    }
+
+    let thumb_x = track_hit.left() + norm * track_hit.width();
+    let thumb_rect = Rect::from_center_size(Pos2::new(thumb_x, cy), Vec2::new(7.0, 12.0));
+    let thumb_fill = if !available {
+        theme::KNOB_LOCKED.to_color32()
+    } else if resp.hovered() || resp.dragged() || resp.has_focus() {
+        SILKSCREEN_IVORY.to_color32()
+    } else {
+        SILKSCREEN_BRASS.to_color32()
+    };
+    ui.painter()
+        .rect_filled(thumb_rect, Rounding::same(3.0), thumb_fill);
+
+    let plain = model.params.get_extended_param(param_id).unwrap_or(0.5);
+    let readout = if available {
+        format_extended_param_value(param_id, plain)
+    } else {
+        "—".to_owned()
+    };
+    ui.painter().text(
+        Pos2::new(track_hit.right() + 4.0, cy),
+        Align2::LEFT_CENTER,
+        readout,
+        font_mono(layout.ui_font_px(0.0070)),
+        if available {
+            SILKSCREEN_BRASS.to_color32()
+        } else {
+            theme::KNOB_LOCKED.to_color32()
+        },
+    );
+
+    let tip = if available {
+        format!("Spatial IR {label} — drag to interpolate, double-click to reset")
+    } else {
+        "Unavailable — loaded cabinet IR set does not vary along this axis".to_owned()
     };
     let _ = resp.on_hover_text(tip);
 }

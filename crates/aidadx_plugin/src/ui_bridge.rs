@@ -547,7 +547,7 @@ mod tests {
         let mut ui = UiModel::new(outputs);
 
         sync_ui_model_from_plugin(&mut ui, &params);
-        assert_eq!(ui.format_trim_readout(ParameterIndex::INLPF), "66%");
+        assert_eq!(ui.format_trim_readout(ParameterIndex::INLPF), "66.22%");
         assert_eq!(ui.format_knob_readout(ParameterIndex::INLEVEL), "0.0 dB");
         assert!(ui.params.gate.bypass);
         assert!(!ui.params.tuner.active);

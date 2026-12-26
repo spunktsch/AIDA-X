@@ -7,23 +7,34 @@
 use std::f32::consts::PI;
 use std::sync::Arc;
 
+use aidadx_core::ir::IrMicType;
+use aidadx_core::model::ActiveModelMetadata;
 use aidadx_core::pipeline::{
     DelayMode, DelayParamId, DelaySubdiv, EngineOutputs, EqPosition, ExtendedParamDescriptor,
     GateMode, GateParamId, GatePosition, GateState, MeterBallistics, MeterColor, MeterReading,
     MidType, ModelInputSize, ParamDescriptor, ParamSnapshot, ParameterIndex, ReverbColor,
-    ReverbMode, ReverbParamId, TunerAccidentals, TunerDisplayMode, TunerParamId,
+    ReverbMode, ReverbParamId, SpatialIrParamId, TunerAccidentals, TunerDisplayMode, TunerParamId,
     TunerTelemetrySnapshot, DELAY_BYPASS_ID, DELAY_MODE_ID, DELAY_PARAMETERS, DELAY_SUBDIV_ID,
     DELAY_SYNC_ID, DELAY_TRAILS_ID, GATE_BYPASS_ID, GATE_LOOKAHEAD_ID, GATE_MODE_ID,
-    GATE_PARAMETERS, GATE_POS_ID, REVERB_BYPASS_ID, REVERB_COLOR_ID, REVERB_FREEZE_ID,
-    REVERB_MODE_ID, REVERB_PARAMETERS, REVERB_TRAILS_ID, STATE_DEFAULT_FILE, TUNER_ACCIDENTALS_ID,
-    TUNER_ACTIVE_ID, TUNER_DISPLAY_ID, TUNER_MUTE_ID, TUNER_PARAMETERS, TUNER_REF_A4_DEFAULT,
-    TUNER_REF_A4_ID, TUNER_REF_A4_MAX, TUNER_REF_A4_MIN,
+    GATE_PARAMETERS, GATE_POS_ID, IR1_ANGLE_ID, IR1_DIST_ID, IR1_POS_ID, IR2_ANGLE_ID, IR2_DIST_ID,
+    IR2_POS_ID, IR_BLEND_ID, REVERB_BYPASS_ID, REVERB_COLOR_ID, REVERB_FREEZE_ID, REVERB_MODE_ID,
+    REVERB_PARAMETERS, REVERB_TRAILS_ID, STATE_DEFAULT_FILE, TUNER_ACCIDENTALS_ID, TUNER_ACTIVE_ID,
+    TUNER_DISPLAY_ID, TUNER_MUTE_ID, TUNER_PARAMETERS, TUNER_REF_A4_DEFAULT, TUNER_REF_A4_ID,
+    TUNER_REF_A4_MAX, TUNER_REF_A4_MIN,
 };
+
+/// Active tab displayed in the Zone 4 bottom footer bar (`FINE-TUNE` vs `CAB SIM` Spatial IR Grid).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum FooterTab {
+    #[default]
+    FineTune,
+    CabSim,
+}
 
 /// Identifies which top-bar file-loader slot triggered a file dialog or preset step.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum FileSlotKind {
-    /// `.json` RTNeural / NAM model selector slot (`STATE_KEY_MODEL` = `"json"`).
+    /// `.json` / `.aidax` RTNeural / NAM model selector slot (`STATE_KEY_MODEL` = `"json"`).
     NeuralModel,
     /// `.wav` / `.flac` cabinet impulse response selector slot (`STATE_KEY_CABINET` = `"cabinet"`).
     CabinetIr,
@@ -695,6 +706,20 @@ pub struct UiModel {
     pub delay_host_tempo_active: bool,
     /// Zero-allocation tap-tempo interval tracker (`40..=300 BPM`, resets after `2.5 s` pause).
     pub tap_tempo: TapTempoTracker,
+    /// Active neural model identity, calibration, evaluation metrics, and `param_names` (`M1`).
+    pub active_model_metadata: Option<ActiveModelMetadata>,
+    /// Last synced `FileLoader::model_metadata_generation` value to avoid lock contention.
+    model_metadata_generation: u64,
+    /// Active Zone 4 bottom footer tab (`FINE-TUNE` vs `CAB SIM`).
+    pub footer_tab: FooterTab,
+    /// Active Spatial IR Mic 1 type polled from [`EngineOutputs`] (`None` for single IRs).
+    pub ir_mic1_type: IrMicType,
+    /// Active Spatial IR Mic 2 type polled from [`EngineOutputs`] (`None` for single-mic sets).
+    pub ir_mic2_type: IrMicType,
+    /// Varying-axis bitmask for Mic 1 (`bit 0 = DIST`, `bit 1 = POS`, `bit 2 = ANG`).
+    pub ir1_axes: u8,
+    /// Varying-axis bitmask for Mic 2 (`bit 0 = DIST`, `bit 1 = POS`, `bit 2 = ANG`).
+    pub ir2_axes: u8,
 }
 
 impl Default for UiModel {
@@ -749,6 +774,13 @@ impl UiModel {
             delay_effective_bpm: 120.0,
             delay_host_tempo_active: false,
             tap_tempo: TapTempoTracker::new(),
+            active_model_metadata: None,
+            model_metadata_generation: 0,
+            footer_tab: FooterTab::FineTune,
+            ir_mic1_type: IrMicType::None,
+            ir_mic2_type: IrMicType::None,
+            ir1_axes: 0,
+            ir2_axes: 0,
         }
     }
 
@@ -831,6 +863,10 @@ impl UiModel {
         self.tuner_telemetry = self.outputs.tuner().snapshot();
         self.delay_tail_level = self.outputs.delay_tail_level();
         self.reverb_tail_level = self.outputs.reverb_tail_level();
+        self.ir_mic1_type = self.outputs.ir_mic1_type();
+        self.ir_mic2_type = self.outputs.ir_mic2_type();
+        self.ir1_axes = self.outputs.ir1_axes();
+        self.ir2_axes = self.outputs.ir2_axes();
         if self.params.gate.bypass {
             self.gate_gr_db = 0.0;
             self.gate_key_level_db = -120.0;
@@ -848,6 +884,112 @@ impl UiModel {
                 -120.0
             };
             self.gate_state = g.state;
+        }
+    }
+
+    /// Synchronizes [`Self::active_model_metadata`] only when `generation` advances, avoiding
+    /// mutex contention on steady UI frames.
+    pub fn sync_model_metadata(
+        &mut self,
+        generation: u64,
+        fetch: impl FnOnce() -> Option<ActiveModelMetadata>,
+    ) {
+        if generation != 0 && generation != self.model_metadata_generation {
+            self.active_model_metadata = fetch();
+            self.model_metadata_generation = generation;
+        }
+    }
+
+    /// Resolves the display label for a faceplate knob, substituting `metadata.param_names`
+    /// (`PARAM1` -> index `0`, `PARAM2` -> index `1`) when the active `.aidax` model defines them.
+    pub fn knob_label(&self, index: ParameterIndex, fallback: &'static str) -> String {
+        let slot = match index {
+            ParameterIndex::PARAM1 => Some(0usize),
+            ParameterIndex::PARAM2 => Some(1usize),
+            _ => None,
+        };
+        if let (Some(i), Some(meta)) = (slot, self.active_model_metadata.as_ref()) {
+            if let Some(raw) = meta.metadata.param_names.get(i) {
+                let trimmed = raw.trim();
+                if !trimmed.is_empty() {
+                    let upper: String = trimmed.chars().take(10).collect::<String>().to_uppercase();
+                    return upper;
+                }
+            }
+        }
+        fallback.to_owned()
+    }
+
+    /// Formats a compact multi-line tooltip summarizing the active neural model's metadata
+    /// (name, gear make, author, ESR/SNR quality badge, sample rate, dBu calibration, license).
+    pub fn format_model_metadata_tooltip(&self) -> String {
+        let Some(active) = self.active_model_metadata.as_ref() else {
+            return "Neural model (.json, .aidax)".to_owned();
+        };
+        let mut lines = Vec::with_capacity(6);
+        let title = active
+            .metadata
+            .name
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or(&active.architecture);
+        lines.push(format!("{title} ({})", active.architecture));
+
+        let mut origin_parts = Vec::new();
+        if let Some(gear) = active.metadata.gear_make.as_deref().filter(|s| !s.trim().is_empty()) {
+            origin_parts.push(gear.to_owned());
+        }
+        if let Some(author) = active.metadata.author.as_deref().filter(|s| !s.trim().is_empty()) {
+            origin_parts.push(format!("by {author}"));
+        }
+        if !origin_parts.is_empty() {
+            lines.push(origin_parts.join(" · "));
+        }
+
+        let mut tech_parts = vec![format!("{:.0} Hz", active.sample_rate)];
+        if let Some(esr) = active.metadata.esr.filter(|v| v.is_finite()) {
+            tech_parts.push(format!("ESR {esr:.4}"));
+        }
+        if let Some(snr) = active.metadata.snr_db.filter(|v| v.is_finite()) {
+            tech_parts.push(format!("SNR {snr:.1} dB"));
+        }
+        lines.push(tech_parts.join(" · "));
+
+        if active.input_level_dbu.is_some() || active.output_level_dbu.is_some() {
+            let mut cal = Vec::new();
+            if let Some(in_dbu) = active.input_level_dbu {
+                cal.push(format!("In {in_dbu:+.1} dBu"));
+            }
+            if let Some(out_dbu) = active.output_level_dbu {
+                cal.push(format!("Out {out_dbu:+.1} dBu"));
+            }
+            lines.push(cal.join(" · "));
+        }
+        if let Some(lic) = active.metadata.license.as_deref().filter(|s| !s.trim().is_empty()) {
+            lines.push(format!("License: {lic}"));
+        }
+        lines.join("\n")
+    }
+
+    /// Returns `true` when a Spatial IR Grid (at least Mic 1) is currently loaded.
+    pub fn is_spatial_ir_active(&self) -> bool {
+        self.ir_mic1_type != IrMicType::None
+    }
+
+    /// Returns `true` when a Spatial IR Grid input control (`86..=92`) varies in the loaded IR set
+    /// and should be interactive (upstream `a3d562f`: grey out sliders for absent axes).
+    pub fn is_spatial_axis_available(&self, id: u32) -> bool {
+        match id {
+            IR1_DIST_ID => self.ir_mic1_type != IrMicType::None && (self.ir1_axes & 0b001) != 0,
+            IR1_POS_ID => self.ir_mic1_type != IrMicType::None && (self.ir1_axes & 0b010) != 0,
+            IR1_ANGLE_ID => self.ir_mic1_type != IrMicType::None && (self.ir1_axes & 0b100) != 0,
+            IR2_DIST_ID => self.ir_mic2_type != IrMicType::None && (self.ir2_axes & 0b001) != 0,
+            IR2_POS_ID => self.ir_mic2_type != IrMicType::None && (self.ir2_axes & 0b010) != 0,
+            IR2_ANGLE_ID => self.ir_mic2_type != IrMicType::None && (self.ir2_axes & 0b100) != 0,
+            IR_BLEND_ID => {
+                self.ir_mic1_type != IrMicType::None && self.ir_mic2_type != IrMicType::None
+            }
+            _ => false,
         }
     }
 
@@ -1485,7 +1627,7 @@ pub const TUNER_IN_TUNE_CENTS: f32 = 2.0;
 pub const TUNER_REF_A4_STEP_HZ: f32 = 0.5;
 
 /// Looks up the static [`ExtendedParamDescriptor`] for a Gate (`24..=34`), Tuner (`35..=39`),
-/// Delay (`40..=55`), or Reverb (`56..=75`) ID.
+/// Delay (`40..=55`), Reverb (`56..=75`), or Spatial IR Grid input (`86..=92`) ID.
 pub fn extended_param_descriptor(id: u32) -> Option<&'static ExtendedParamDescriptor> {
     if let Some(g) = GateParamId::from_id(id) {
         return Some(g.descriptor());
@@ -1498,6 +1640,11 @@ pub fn extended_param_descriptor(id: u32) -> Option<&'static ExtendedParamDescri
     }
     if let Some(r) = ReverbParamId::from_id(id) {
         return Some(r.descriptor());
+    }
+    if let Some(s) = SpatialIrParamId::from_id(id) {
+        if !s.is_output() {
+            return Some(s.descriptor());
+        }
     }
     None
 }
@@ -1761,6 +1908,16 @@ pub fn format_extended_param_value(id: u32, val: f32) -> String {
             TunerParamId::Accidentals => TunerAccidentals::from_value(v).label().to_owned(),
         };
     }
+    if let Some(s) = SpatialIrParamId::from_id(id) {
+        if !s.is_output() {
+            let v = if val.is_finite() {
+                val.clamp(0.0, 1.0)
+            } else {
+                s.descriptor().default
+            };
+            return format!("{:.0}%", v * 100.0);
+        }
+    }
     let v = if val.is_finite() {
         if val == 0.0 {
             0.0
@@ -1923,10 +2080,10 @@ pub fn format_param_value(index: ParameterIndex, val: f32, locked: bool) -> Stri
     }
     match index {
         ParameterIndex::INLPF => {
-            if val <= 0.05 {
+            if val <= 0.0 {
                 "Off".to_owned()
             } else {
-                format!("{val:.0}%")
+                format!("{val:.2}%")
             }
         }
         ParameterIndex::MIDQ => format!("{val:.2}"),

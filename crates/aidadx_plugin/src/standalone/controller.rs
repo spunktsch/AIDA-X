@@ -302,6 +302,11 @@ impl StandaloneController {
         }
         self.ui_model.model_error = self.loader.last_model_error();
         self.ui_model.cabinet_error = self.loader.last_cabinet_error();
+        let loader_ref = &self.loader;
+        self.ui_model
+            .sync_model_metadata(loader_ref.model_metadata_generation(), || {
+                loader_ref.active_model_metadata()
+            });
     }
 
     /// Returns a reference to the shared [`EngineOutputs`] (`ModelInputSize`, `MeterIn`, `MeterOut`).

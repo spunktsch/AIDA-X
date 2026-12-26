@@ -1406,3 +1406,69 @@ pub unsafe extern "C" fn aidadx_ios_graph_load_state_json(
 
     true
 }
+
+/// Lock-free Spatial IR Grid status snapshot exposed to SwiftUI (`M1b`).
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct AidaIosSpatialIrState {
+    /// Active Mic 1 type (`0 = None`, `1 = SM57`, `2 = R121`, `3 = AKG414`, `4 = Other`).
+    pub ir_mic1_type: u8,
+    /// Active Mic 2 type (`0 = None`, `1 = SM57`, `2 = R121`, `3 = AKG414`, `4 = Other`).
+    pub ir_mic2_type: u8,
+    /// Varying-axis bitmask for Mic 1 (`bit 0 = DIST`, `bit 1 = POS`, `bit 2 = ANG`).
+    pub ir1_axes: u8,
+    /// Varying-axis bitmask for Mic 2 (`bit 0 = DIST`, `bit 1 = POS`, `bit 2 = ANG`).
+    pub ir2_axes: u8,
+}
+
+/// Reads the active Spatial IR Grid mic types and axis availability masks lock-free.
+///
+/// # Safety
+/// `handle` and `out_state` must be valid, non-null pointers.
+#[no_mangle]
+pub unsafe extern "C" fn aidadx_ios_graph_spatial_ir_state(
+    handle: *const AidaIosGraph,
+    out_state: *mut AidaIosSpatialIrState,
+) -> bool {
+    if handle.is_null() || out_state.is_null() {
+        return false;
+    }
+    let this = unsafe { &*handle };
+    let state = AidaIosSpatialIrState {
+        ir_mic1_type: this.outputs.ir_mic1_type() as u8,
+        ir_mic2_type: this.outputs.ir_mic2_type() as u8,
+        ir1_axes: this.outputs.ir1_axes(),
+        ir2_axes: this.outputs.ir2_axes(),
+    };
+    unsafe {
+        ptr::write(out_state, state);
+    }
+    true
+}
+
+/// Serializes the active neural model's [`aidadx_core::model::ActiveModelMetadata`]
+/// (`architecture`, `input_size`, `sample_rate`, `input_level_dbu`, `output_level_dbu`,
+/// `metadata.{name,author,gear_make,license,esr,snr_db,param_names}`) into `out_buf` as UTF-8 JSON.
+/// Returns `0` when no model metadata is loaded yet.
+///
+/// # Safety
+/// `handle` must be valid; if `out_buf` is non-null, it must be writable for `buf_cap` bytes.
+#[no_mangle]
+pub unsafe extern "C" fn aidadx_ios_graph_active_model_metadata_json(
+    handle: *const AidaIosGraph,
+    out_buf: *mut c_char,
+    buf_cap: usize,
+) -> usize {
+    if handle.is_null() {
+        return 0;
+    }
+    let this = unsafe { &*handle };
+    let Some(meta) = this.loader.active_model_metadata() else {
+        return 0;
+    };
+    let Ok(json) = serde_json::to_string(&meta) else {
+        return 0;
+    };
+    unsafe { copy_str_to_caller(&json, out_buf, buf_cap) }
+}
+

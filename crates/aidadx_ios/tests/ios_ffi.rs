@@ -19,17 +19,17 @@ use aidadx_core::pipeline::{
 use aidadx_ios::{
     aidadx_ios_extended_param_count, aidadx_ios_extended_param_descriptor,
     aidadx_ios_extended_param_enum_label, aidadx_ios_format_param_value,
-    aidadx_ios_graph_active_file_path, aidadx_ios_graph_create, aidadx_ios_graph_destroy,
-    aidadx_ios_graph_get_param, aidadx_ios_graph_latency_samples, aidadx_ios_graph_load_cabinet,
-    aidadx_ios_graph_load_model, aidadx_ios_graph_load_state_json,
-    aidadx_ios_graph_model_input_size, aidadx_ios_graph_poll_meters,
-    aidadx_ios_graph_poll_telemetry, aidadx_ios_graph_prepare, aidadx_ios_graph_process_stereo,
-    aidadx_ios_graph_reset, aidadx_ios_graph_save_state_json, aidadx_ios_graph_set_manual_bpm,
-    aidadx_ios_graph_set_param, aidadx_ios_graph_set_transport, aidadx_ios_normalized_to_plain,
-    aidadx_ios_param_count, aidadx_ios_param_descriptor, aidadx_ios_param_enum_label,
-    aidadx_ios_plain_to_normalized, AidaIosMeterSnapshot, AidaIosParamDescriptor,
-    AidaIosTelemetrySnapshot, EXTENDED_PARAM_COUNT, EXTENDED_PARAM_FIRST_ID,
-    EXTENDED_PARAM_LAST_ID,
+    aidadx_ios_graph_active_file_path, aidadx_ios_graph_active_model_metadata_json,
+    aidadx_ios_graph_create, aidadx_ios_graph_destroy, aidadx_ios_graph_get_param,
+    aidadx_ios_graph_latency_samples, aidadx_ios_graph_load_cabinet, aidadx_ios_graph_load_model,
+    aidadx_ios_graph_load_state_json, aidadx_ios_graph_model_input_size,
+    aidadx_ios_graph_poll_meters, aidadx_ios_graph_poll_telemetry, aidadx_ios_graph_prepare,
+    aidadx_ios_graph_process_stereo, aidadx_ios_graph_reset, aidadx_ios_graph_save_state_json,
+    aidadx_ios_graph_set_manual_bpm, aidadx_ios_graph_set_param, aidadx_ios_graph_set_transport,
+    aidadx_ios_graph_spatial_ir_state, aidadx_ios_normalized_to_plain, aidadx_ios_param_count,
+    aidadx_ios_param_descriptor, aidadx_ios_param_enum_label, aidadx_ios_plain_to_normalized,
+    AidaIosMeterSnapshot, AidaIosParamDescriptor, AidaIosSpatialIrState, AidaIosTelemetrySnapshot,
+    EXTENDED_PARAM_COUNT, EXTENDED_PARAM_FIRST_ID, EXTENDED_PARAM_LAST_ID,
 };
 
 fn c_buf_to_str(buf: &[c_char]) -> &str {
@@ -616,3 +616,35 @@ fn extended_params_transport_pdc_tuner_and_legacy_state_round_trip() {
         aidadx_ios_graph_destroy(graph);
     }
 }
+
+#[test]
+fn m1b_ios_ffi_exposes_model_metadata_json_and_spatial_ir_state() {
+    let graph = aidadx_ios_graph_create(48_000.0, 256);
+    assert!(!graph.is_null());
+
+    // Wait briefly for the default model background load so metadata is populated.
+    let mut meta_len = 0usize;
+    for _ in 0..50 {
+        meta_len = unsafe { aidadx_ios_graph_active_model_metadata_json(graph, ptr::null_mut(), 0) };
+        if meta_len > 0 {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert!(meta_len > 2, "expected non-empty active model metadata JSON");
+    let mut buf = vec![0 as c_char; meta_len];
+    let written = unsafe { aidadx_ios_graph_active_model_metadata_json(graph, buf.as_mut_ptr(), buf.len()) };
+    assert_eq!(written, meta_len);
+    let json_str = unsafe { CStr::from_ptr(buf.as_ptr()) }.to_str().unwrap();
+    let parsed: serde_json::Value = serde_json::from_str(json_str).unwrap();
+    assert!(parsed.get("architecture").and_then(|v| v.as_str()).is_some());
+    assert!(parsed.get("sample_rate").and_then(|v| v.as_f64()).is_some());
+
+    let mut spatial = AidaIosSpatialIrState::default();
+    assert!(unsafe { aidadx_ios_graph_spatial_ir_state(graph, &mut spatial) });
+    assert_eq!(spatial.ir_mic1_type, 0);
+    assert_eq!(spatial.ir_mic2_type, 0);
+
+    unsafe { aidadx_ios_graph_destroy(graph) };
+}
+

@@ -140,6 +140,20 @@ size_t aidadx_ios_graph_save_state_json(const AidaIosGraph *handle,
                                         size_t buf_cap);
 bool aidadx_ios_graph_load_state_json(const AidaIosGraph *handle, const char *json_utf8);
 
+/* --- Active Model Metadata & Spatial IR Grid State (M1b) --- */
+typedef struct AidaIosSpatialIrState {
+    uint8_t ir_mic1_type;
+    uint8_t ir_mic2_type;
+    uint8_t ir1_axes;
+    uint8_t ir2_axes;
+} AidaIosSpatialIrState;
+
+bool aidadx_ios_graph_spatial_ir_state(const AidaIosGraph *handle,
+                                       AidaIosSpatialIrState *out_state);
+size_t aidadx_ios_graph_active_model_metadata_json(const AidaIosGraph *handle,
+                                                   char *out_buf,
+                                                   size_t buf_cap);
+
 #ifdef __cplusplus
 }
 #endif
