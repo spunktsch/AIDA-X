@@ -1355,12 +1355,12 @@ fn au_plugin_factory_passes_auval_lifecycle_formats_parameters_render_and_state(
         );
         assert_eq!(in_place, 1);
 
-        // 4. `ParameterList` & all 86 `ParameterInfo` records (`0..=20` writable, `17` "Bypass",
+        // 4. `ParameterList` & all 93 `ParameterInfo` records (`0..=20` writable, `17` "Bypass",
         //    `21..=23` `MeterReadOnly`, `24..=34` Gate writable, `35..=39` Tuner writable,
-        //    `40..=55` Delay writable, `56..=75` Reverb writable, `77..=86` Drums writable;
-        //    slot `76` reserved for `OVERSAMPLING_ID`).
+        //    `40..=55` Delay writable, `56..=75` Reverb writable, `77..=86` Drums writable,
+        //    `87..=93` Spatial IR writable; slot `76` reserved for `OVERSAMPLING_ID`).
         let mut param_ids = [0u32; AU_TOTAL_PARAMETERS];
-        assert_eq!(AU_TOTAL_PARAMETERS, 86);
+        assert_eq!(AU_TOTAL_PARAMETERS, 93);
         let mut list_sz = mem::size_of_val(&param_ids) as u32;
         assert_eq!(
             get_prop(
@@ -1404,7 +1404,7 @@ fn au_plugin_factory_passes_auval_lifecycle_formats_parameters_render_and_state(
             }
         }
         let mut bad_val = 0.0f32;
-        for gap_id in [76u32, 87, 99] {
+        for gap_id in [76u32, 94, 99] {
             assert_eq!(
                 get_param(
                     self_ptr,
@@ -3028,7 +3028,7 @@ fn auv2_enum_value_strings_cover_all_enum_parameters() {
         }
     }
 
-    for id in [23u32, 76, 999, u32::MAX] {
+    for id in [23u32, 76, 94, 97, 999, u32::MAX] {
         assert_eq!(au_enum_value_strings(id), None);
     }
     assert_eq!(

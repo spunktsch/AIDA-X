@@ -266,6 +266,8 @@ impl AidaUiApp {
             } else if pressed_esc {
                 if model.params.tuner.active {
                     model.set_tuner_active(false, sink);
+                } else if model.capture.drawer_open {
+                    model.capture.drawer_open = false;
                 } else if model.drum_bay_open {
                     // Closing Drum Bay keeps drums playing in the background.
                     model.set_drum_bay_open(false, sink);
@@ -314,6 +316,7 @@ impl AidaUiApp {
             });
 
         AidaStandaloneSettingsModal::new(&layout).show(ctx, model, sink);
+        crate::capture_ui::AidaCaptureDrawer::new(&layout).show(ctx, model, sink);
         AidaDrumBay::new(&layout).show(ctx, model, sink);
         AidaDelayBay::new(&layout).show(ctx, model, sink);
         AidaReverbBay::new(&layout).show(ctx, model, sink);

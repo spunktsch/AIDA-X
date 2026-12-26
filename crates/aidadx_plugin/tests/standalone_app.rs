@@ -892,30 +892,32 @@ fn multi_action_frame_probe2_in_dev_succeeds_buf_size_fails_rolls_back_only_buf_
 }
 
 #[test]
-fn atomic_param_bridge_round_trips_all_52_extended_params_and_rejects_gaps() {
+fn atomic_param_bridge_round_trips_all_69_extended_params_and_rejects_gaps() {
     use aidadx_core::pipeline::drums::DRUM_PARAMETERS;
     use aidadx_core::pipeline::{
-        ParamSnapshot, DELAY_PARAMETERS, GATE_PARAMETERS, REVERB_PARAMETERS, TUNER_PARAMETERS,
+        ParamSnapshot, DELAY_PARAMETERS, GATE_PARAMETERS, REVERB_PARAMETERS,
+        SPATIAL_IR_INPUT_PARAMETERS, TUNER_PARAMETERS,
     };
     use aidadx_plugin::standalone::audio_io::{
         extended_id_to_slot, AtomicParamBridge, EXTENDED_PARAM_COUNT, EXTENDED_PARAM_IDS,
     };
 
     assert_eq!(EXTENDED_PARAM_IDS.len(), EXTENDED_PARAM_COUNT);
-    assert_eq!(EXTENDED_PARAM_COUNT, 62);
-    for gap_id in [0u32, 20, 23, 76, 87, 999] {
+    assert_eq!(EXTENDED_PARAM_COUNT, 69);
+    for gap_id in [0u32, 20, 23, 76, 94, 97, 999] {
         assert_eq!(extended_id_to_slot(gap_id), None);
     }
 
     let bridge = AtomicParamBridge::default();
     assert!(!bridge.store_extended_parameter(23, 1.0));
     assert!(!bridge.store_extended_parameter(76, 1.0));
-    assert!(!bridge.store_extended_parameter(87, 1.0));
+    assert!(!bridge.store_extended_parameter(94, 1.0));
     assert!(!bridge.store_extended_parameter(25, f32::NAN));
     assert!(!bridge.store_extended_parameter(43, f32::NAN));
     assert!(!bridge.store_extended_parameter(56, f32::NAN));
     assert!(!bridge.store_extended_parameter(79, f32::NAN));
     assert!(!bridge.store_extended_parameter(56, f32::INFINITY));
+    assert!(!bridge.store_extended_parameter(86, f32::NAN));
 
     let mut expected = ParamSnapshot::new();
     for desc in GATE_PARAMETERS
@@ -924,6 +926,7 @@ fn atomic_param_bridge_round_trips_all_52_extended_params_and_rejects_gaps() {
         .chain(DELAY_PARAMETERS.iter())
         .chain(REVERB_PARAMETERS.iter())
         .chain(DRUM_PARAMETERS.iter())
+        .chain(SPATIAL_IR_INPUT_PARAMETERS.iter())
     {
         let v = if desc.is_bool {
             if desc.default > 0.5 {
@@ -944,6 +947,7 @@ fn atomic_param_bridge_round_trips_all_52_extended_params_and_rejects_gaps() {
     let mut gen = 0u64;
     assert!(bridge.poll_into(&mut gen, &mut polled));
     assert_eq!(polled, expected);
+    assert_eq!(bridge.spatial_params(), expected.spatial);
     assert!(!bridge.poll_into(&mut gen, &mut polled));
 }
 

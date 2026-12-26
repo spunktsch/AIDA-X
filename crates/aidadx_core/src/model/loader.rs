@@ -327,77 +327,15 @@ mod runtime {
     use super::{detect_arch_from_config, validate_network};
     use crate::handoff::Handoff;
     use crate::model::parser::parse_model;
+    #[cfg(not(feature = "rtneural"))]
+    use crate::model::types::ModelError;
     use crate::model::types::{
-        db_to_coef, ModelArch, ModelConfig, ModelError, ModelResult, STANDARD_REF_DBU,
+        db_to_coef, ActiveModelMetadata, ModelArch, ModelConfig, ModelMetadata, ModelResult,
     };
 
     /// Name of the inference backend `DynamicModel` uses in this build
     /// (`"rtneural"` or `"candle"`).
     pub use super::net::BACKEND;
-
-    #[cfg(feature = "rtneural")]
-    fn wavenet_arch(
-        topology: crate::model::wavenet::WaveNetTopology,
-        input_size: usize,
-    ) -> ModelResult<ModelArch> {
-        use crate::model::wavenet::WaveNetTopology;
-        match (topology, input_size) {
-            (WaveNetTopology::A1, 1) => Ok(ModelArch::WaveNetA1_1),
-            (WaveNetTopology::A1, 2) => Ok(ModelArch::WaveNetA1_2),
-            (WaveNetTopology::A1, 3) => Ok(ModelArch::WaveNetA1_3),
-            (WaveNetTopology::A2, 1) => Ok(ModelArch::WaveNetA2_1),
-            (WaveNetTopology::A2, 2) => Ok(ModelArch::WaveNetA2_2),
-            (WaveNetTopology::A2, 3) => Ok(ModelArch::WaveNetA2_3),
-            (WaveNetTopology::A2Nano, 1) => Ok(ModelArch::WaveNetA2Nano_1),
-            (WaveNetTopology::A2Nano, 2) => Ok(ModelArch::WaveNetA2Nano_2),
-            (WaveNetTopology::A2Nano, 3) => Ok(ModelArch::WaveNetA2Nano_3),
-            _ => Err(ModelError::Unsupported(format!(
-                "unsupported WaveNet input size {input_size}"
-            ))),
-        }
-    }
-
-    #[cfg(feature = "rtneural")]
-    fn parse_wavenet_meta(root: &serde_json::Value) -> (bool, f32, f32, f64) {
-        use serde_json::Value;
-        let in_skip = match root.get("in_skip") {
-            Some(Value::Number(n)) => n.as_f64().unwrap_or(0.0) as i64 != 0,
-            _ => false,
-        };
-        let gain_db = |key: &str| match root.get(key) {
-            Some(Value::Number(n)) => {
-                let v = n.as_f64().unwrap_or(0.0) as f32;
-                if v.is_finite() {
-                    v
-                } else {
-                    0.0
-                }
-            }
-            _ => 0.0,
-        };
-        let metadata = root.get("metadata").and_then(Value::as_object);
-        let level_dbu = |key: &str| -> Option<f32> {
-            let parse_finite = |v: &Value| v.as_f64().map(|x| x as f32).filter(|x| x.is_finite());
-            metadata
-                .and_then(|m| m.get(key))
-                .and_then(parse_finite)
-                .or_else(|| root.get(key).and_then(parse_finite))
-        };
-        let in_gain_db = gain_db("in_gain")
-            + level_dbu("input_level_dbu")
-                .map_or(0.0, |dbu| STANDARD_REF_DBU - dbu);
-        let out_gain_db = gain_db("out_gain")
-            + level_dbu("output_level_dbu")
-                .map_or(0.0, |dbu| dbu - STANDARD_REF_DBU);
-        let parse_positive_sr = |v: &Value| v.as_f64().filter(|&sr| sr.is_finite() && sr > 0.0);
-        let sample_rate = root
-            .get("samplerate")
-            .and_then(parse_positive_sr)
-            .or_else(|| root.get("sample_rate").and_then(parse_positive_sr))
-            .or_else(|| metadata.and_then(|m| m.get("samplerate")).and_then(parse_positive_sr))
-            .unwrap_or(48_000.0);
-        (in_skip, db_to_coef(in_gain_db), db_to_coef(out_gain_db), sample_rate)
-    }
 
     /// Parses a JSON model and builds a ready-to-run [`DynamicModel`]
     /// (supporting all 54 single-layer RNNs, plus 36 stacked RNNs and 9 WaveNet
@@ -408,20 +346,19 @@ mod runtime {
             if crate::model::wavenet::model_is_wavenet(&root) {
                 #[cfg(feature = "rtneural")]
                 {
-                    let (topology, input_size) =
-                        crate::model::wavenet::detect_wavenet_topology(&root)?;
-                    let arch = wavenet_arch(topology, input_size)?;
-                    let (input_skip, input_gain, output_gain, model_sample_rate) =
-                        parse_wavenet_meta(&root);
-                    let net = Net::from_raw_json(trimmed.into(), arch)?;
+                    let wn = crate::model::wavenet::validate_wavenet(&root)?;
+                    let net = Net::from_raw_json(trimmed.into(), wn.arch)?;
                     let warmup_samples = net.warmup_samples();
                     return Ok(DynamicModel {
-                        arch,
+                        arch: wn.arch,
                         net,
-                        input_skip,
-                        input_gain,
-                        output_gain,
-                        model_sample_rate,
+                        input_skip: wn.in_skip != 0,
+                        input_gain: db_to_coef(wn.effective_in_gain_db()),
+                        output_gain: db_to_coef(wn.effective_out_gain_db()),
+                        input_level_dbu: wn.input_level_dbu,
+                        output_level_dbu: wn.output_level_dbu,
+                        model_sample_rate: wn.sample_rate,
+                        metadata: wn.metadata,
                         delay_samples: 1.0,
                         prepared_host_sample_rate: None,
                         warmup_samples,
@@ -456,7 +393,10 @@ mod runtime {
             input_skip: config.in_skip != 0,
             input_gain: db_to_coef(config.effective_in_gain_db()),
             output_gain: db_to_coef(config.effective_out_gain_db()),
+            input_level_dbu: config.input_level_dbu,
+            output_level_dbu: config.output_level_dbu,
             model_sample_rate: config.sample_rate,
+            metadata: config.metadata,
             delay_samples: 1.0,
             prepared_host_sample_rate: Some(48_000.0),
             warmup_samples,
@@ -474,7 +414,10 @@ mod runtime {
             input_skip: config.in_skip != 0,
             input_gain: db_to_coef(config.effective_in_gain_db()),
             output_gain: db_to_coef(config.effective_out_gain_db()),
+            input_level_dbu: config.input_level_dbu,
+            output_level_dbu: config.output_level_dbu,
             model_sample_rate: config.sample_rate,
+            metadata: config.metadata.clone(),
             delay_samples: 1.0,
             prepared_host_sample_rate: Some(48_000.0),
             warmup_samples,
@@ -498,8 +441,14 @@ mod runtime {
         pub input_gain: f32,
         /// Linear output gain (from `out_gain` dB).
         pub output_gain: f32,
+        /// Optional capture input calibration level in dBu.
+        pub input_level_dbu: Option<f32>,
+        /// Optional capture output calibration level in dBu.
+        pub output_level_dbu: Option<f32>,
         /// Native training sample rate in Hz (`48_000.0` when omitted).
         pub model_sample_rate: f64,
+        /// Descriptive, evaluation, and parameter-label metadata.
+        pub metadata: ModelMetadata,
         /// Active `CubicInterp` delay ratio (`host_sr / model_sr` when `host_sr > model_sr`, else `1.0`).
         delay_samples: f32,
         /// Last host sample rate passed to `net.prepare_sample_rate()` (prevents
@@ -517,7 +466,10 @@ mod runtime {
                 input_skip: self.input_skip,
                 input_gain: self.input_gain,
                 output_gain: self.output_gain,
+                input_level_dbu: self.input_level_dbu,
+                output_level_dbu: self.output_level_dbu,
                 model_sample_rate: self.model_sample_rate,
+                metadata: self.metadata.clone(),
                 delay_samples: 1.0,
                 prepared_host_sample_rate: None,
                 warmup_samples: self.warmup_samples,
@@ -532,6 +484,38 @@ mod runtime {
 
         pub fn input_size(&self) -> usize {
             self.arch.input_size()
+        }
+
+        /// Descriptive, evaluation, and parameter-label metadata parsed from the model file.
+        pub fn metadata(&self) -> &ModelMetadata {
+            &self.metadata
+        }
+
+        /// Optional capture input calibration level in dBu.
+        pub fn input_level_dbu(&self) -> Option<f32> {
+            self.input_level_dbu
+        }
+
+        /// Optional capture output calibration level in dBu.
+        pub fn output_level_dbu(&self) -> Option<f32> {
+            self.output_level_dbu
+        }
+
+        /// Native training sample rate in Hz (`48_000.0` when omitted).
+        pub fn model_sample_rate(&self) -> f64 {
+            self.model_sample_rate
+        }
+
+        /// Produces an off-RT [`ActiveModelMetadata`] snapshot for UI / CLI / iOS consumers.
+        pub fn active_metadata(&self) -> ActiveModelMetadata {
+            ActiveModelMetadata {
+                architecture: self.arch.arch_name().to_owned(),
+                input_size: self.input_size(),
+                sample_rate: self.model_sample_rate,
+                input_level_dbu: self.input_level_dbu,
+                output_level_dbu: self.output_level_dbu,
+                metadata: self.metadata.clone(),
+            }
         }
 
         /// Active fractional sample-rate correction delay (`1.0` when uncompensated).

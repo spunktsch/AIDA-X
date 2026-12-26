@@ -641,3 +641,157 @@ fn oversampling_2x_and_4x_and_nan_sanitization_never_allocate() {
     );
 }
 
+#[test]
+fn engine_spatial_ir_crossfade_and_coord_updates_never_allocate() {
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    use aidadx_core::ir::{IrMicType, SPATIAL_AXIS_POSITION};
+    use aidadx_core::pipeline::{
+        FileLoader, SpatialIrParams, IR1_ANGLE_ID, IR1_AXES_ID, IR1_DIST_ID, IR1_POS_ID,
+        IR2_AXES_ID, IR2_POS_ID, IR_BLEND_ID, IR_MIC1_TYPE_ID, IR_MIC2_TYPE_ID,
+    };
+
+    const SR: f64 = 48_000.0;
+    const BLOCK: usize = 128;
+
+    // Build a temporary dual-mic spatial IR grid on disk (off RT).
+    let dir = tempfile::tempdir().unwrap();
+    let write_wav = |name: &str, amp: f32| {
+        let path = dir.path().join(name);
+        let spec = hound::WavSpec {
+            channels: 1,
+            sample_rate: 48_000,
+            bits_per_sample: 32,
+            sample_format: hound::SampleFormat::Float,
+        };
+        let mut w = hound::WavWriter::create(&path, spec).unwrap();
+        w.write_sample(amp).unwrap();
+        for _ in 0..63 {
+            w.write_sample(0.0_f32).unwrap();
+        }
+        w.finalize().unwrap();
+        path
+    };
+
+    let anchor = write_wav("Mesa_SM57_00_00_45.wav", 0.25);
+    write_wav("Mesa_SM57_04_00_45.wav", 0.50);
+    write_wav("Mesa_SM57_00_02_45.wav", 0.75);
+    write_wav("Mesa_SM57_04_02_90.wav", 1.00);
+    write_wav("Mesa_R121_00_00_90.wav", 0.30);
+    write_wav("Mesa_R121_04_00_90.wav", 0.90);
+
+    let mut graph = AudioGraph::builder()
+        .sample_rate(SR)
+        .max_block_size(BLOCK)
+        .model(param_model(1, 31))
+        .cabinet_source(FileSource::Path(anchor.clone()))
+        .background_loader(true)
+        .build();
+
+    let loader = graph.loader().expect("background loader active");
+    assert!(loader.wait_idle(Duration::from_secs(10)));
+
+    let outputs = graph.outputs();
+    assert_eq!(outputs.ir_mic1_type(), IrMicType::Sm57);
+    assert_eq!(outputs.ir_mic2_type(), IrMicType::R121);
+    assert_eq!(outputs.ir1_axes(), 7);
+    assert_eq!(outputs.ir2_axes(), SPATIAL_AXIS_POSITION);
+
+    let mut buf = signal(BLOCK, 77);
+    // Warm up initial install.
+    graph.process(&mut buf);
+
+    // Also test standalone AidaEngine + FileLoader::spawn_with_outputs directly.
+    let mut engine = AidaEngine::new();
+    let params = ParamSnapshot::default();
+    engine.prepare(SR, BLOCK, &params);
+    let eng_outputs = Arc::new(EngineOutputs::default());
+    let eng_loader = FileLoader::spawn_with_outputs(
+        engine.model_slot(),
+        engine.cabinet_slot(),
+        Arc::clone(&eng_outputs),
+        None,
+    );
+    eng_loader.request_cabinet(FileSource::Path(anchor), SR, true);
+    assert!(eng_loader.wait_idle(Duration::from_secs(10)));
+    engine.process(&mut buf, &eng_outputs);
+
+    // Trigger an off-RT rebuild first so a pending cabinet swap is ready to crossfade.
+    eng_loader.update_spatial_coords(SpatialIrParams {
+        ir1_dist: 1.0,
+        ir1_pos: 1.0,
+        ir1_angle: 1.0,
+        ir2_dist: 0.5,
+        ir2_pos: 1.0,
+        ir2_angle: 0.5,
+        ir_blend: 0.5,
+    });
+    assert!(eng_loader.wait_idle(Duration::from_secs(10)));
+
+    // Now exercise RT spatial coord notifications, AudioGraph extended params/outputs, and
+    // full 15 ms cabinet crossfades with strict (0, 0) alloc/free enforcement.
+    let (a, f, ()) = count(|| {
+        for step in 0..24 {
+            let t = step as f32 / 23.0;
+            let coords = SpatialIrParams {
+                ir1_dist: t,
+                ir1_pos: 1.0 - t,
+                ir1_angle: t,
+                ir2_dist: 0.5,
+                ir2_pos: t,
+                ir2_angle: 0.5,
+                ir_blend: t,
+            };
+            eng_loader.notify_spatial_coords_rt(coords);
+            engine.set_params(&ParamSnapshot {
+                spatial: coords,
+                ..params
+            });
+            engine.process(&mut buf, &eng_outputs);
+
+            assert!(graph.set_extended_parameter(IR1_DIST_ID, t));
+            assert!(graph.set_extended_parameter(IR1_POS_ID, 1.0 - t));
+            assert!(graph.set_extended_parameter(IR1_ANGLE_ID, t));
+            assert!(graph.set_extended_parameter(IR2_POS_ID, t));
+            assert!(graph.set_extended_parameter(IR_BLEND_ID, t));
+            assert_eq!(graph.extended_parameter(IR_MIC1_TYPE_ID), Some(1.0));
+            assert_eq!(graph.extended_parameter(IR_MIC2_TYPE_ID), Some(2.0));
+            assert_eq!(graph.extended_parameter(IR1_AXES_ID), Some(7.0));
+            assert_eq!(
+                graph.extended_parameter(IR2_AXES_ID),
+                Some(f32::from(SPATIAL_AXIS_POSITION))
+            );
+            graph.process(&mut buf);
+            let _ = eng_outputs.ir_mic1_type();
+            let _ = eng_outputs.ir_mic2_type();
+            let _ = eng_outputs.ir1_axes();
+            let _ = eng_outputs.ir2_axes();
+        }
+    });
+    assert_eq!(
+        (a, f),
+        (0, 0),
+        "Spatial IR RT coord notification and 15 ms crossfade allocated {a} / freed {f}"
+    );
+
+    // Wait for the background worker to finish polling the last RT coord update and complete
+    // another crossfade strictly zero-alloc.
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while !engine.cabinet_slot().has_pending() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let (a2, f2, ()) = count(|| {
+        for _ in 0..16 {
+            engine.process(&mut buf, &eng_outputs);
+        }
+    });
+    assert_eq!(
+        (a2, f2),
+        (0, 0),
+        "Subsequent Spatial IR 15 ms crossfade allocated {a2} / freed {f2}"
+    );
+    assert!(buf.iter().all(|s| s.is_finite()));
+}
+
+

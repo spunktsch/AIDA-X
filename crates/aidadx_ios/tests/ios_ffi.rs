@@ -21,25 +21,29 @@ use aidadx_core::pipeline::{
     TUNER_MUTE_ID,
 };
 use aidadx_ios::{
-    aidadx_ios_extended_param_count, aidadx_ios_extended_param_descriptor,
-    aidadx_ios_extended_param_enum_label, aidadx_ios_format_param_value,
-    aidadx_ios_graph_active_file_path, aidadx_ios_graph_create, aidadx_ios_graph_destroy,
-    aidadx_ios_graph_drum_audition_pad, aidadx_ios_graph_drum_get_config_json,
-    aidadx_ios_graph_drum_get_groove_json, aidadx_ios_graph_drum_get_pattern_json,
-    aidadx_ios_graph_drum_get_status_json, aidadx_ios_graph_drum_load_kit,
-    aidadx_ios_graph_drum_load_midi, aidadx_ios_graph_drum_load_sample,
-    aidadx_ios_graph_drum_quantize_midi_to_grid, aidadx_ios_graph_drum_select_preset,
-    aidadx_ios_graph_drum_set_config_json, aidadx_ios_graph_drum_set_pattern_json,
-    aidadx_ios_graph_get_param, aidadx_ios_graph_last_cabinet_error,
-    aidadx_ios_graph_last_load_error, aidadx_ios_graph_last_model_error,
-    aidadx_ios_graph_latency_samples, aidadx_ios_graph_load_cabinet, aidadx_ios_graph_load_model,
-    aidadx_ios_graph_load_state_json, aidadx_ios_graph_model_input_size,
-    aidadx_ios_graph_poll_meters, aidadx_ios_graph_poll_telemetry, aidadx_ios_graph_prepare,
-    aidadx_ios_graph_process_stereo, aidadx_ios_graph_reset, aidadx_ios_graph_save_state_json,
-    aidadx_ios_graph_set_manual_bpm, aidadx_ios_graph_set_param, aidadx_ios_graph_set_transport,
-    aidadx_ios_graph_set_transport_ex, aidadx_ios_normalized_to_plain, aidadx_ios_param_count,
+    aidadx_ios_capture_preflight_json, aidadx_ios_extended_param_count,
+    aidadx_ios_extended_param_descriptor, aidadx_ios_extended_param_enum_label,
+    aidadx_ios_format_param_value, aidadx_ios_graph_active_file_path,
+    aidadx_ios_graph_active_model_metadata_json, aidadx_ios_graph_create,
+    aidadx_ios_graph_destroy, aidadx_ios_graph_drum_audition_pad,
+    aidadx_ios_graph_drum_get_config_json, aidadx_ios_graph_drum_get_groove_json,
+    aidadx_ios_graph_drum_get_pattern_json, aidadx_ios_graph_drum_get_status_json,
+    aidadx_ios_graph_drum_load_kit, aidadx_ios_graph_drum_load_midi,
+    aidadx_ios_graph_drum_load_sample, aidadx_ios_graph_drum_quantize_midi_to_grid,
+    aidadx_ios_graph_drum_select_preset, aidadx_ios_graph_drum_set_config_json,
+    aidadx_ios_graph_drum_set_pattern_json, aidadx_ios_graph_get_param,
+    aidadx_ios_graph_last_cabinet_error, aidadx_ios_graph_last_load_error,
+    aidadx_ios_graph_last_model_error, aidadx_ios_graph_latency_samples,
+    aidadx_ios_graph_load_cabinet, aidadx_ios_graph_load_model, aidadx_ios_graph_load_state_json,
+    aidadx_ios_graph_model_input_size, aidadx_ios_graph_poll_meters,
+    aidadx_ios_graph_poll_telemetry, aidadx_ios_graph_prepare, aidadx_ios_graph_process_stereo,
+    aidadx_ios_graph_reset, aidadx_ios_graph_save_state_json, aidadx_ios_graph_set_manual_bpm,
+    aidadx_ios_graph_set_param, aidadx_ios_graph_set_transport, aidadx_ios_graph_set_transport_ex,
+    aidadx_ios_graph_spatial_ir_state, aidadx_ios_normalized_to_plain, aidadx_ios_param_count,
     aidadx_ios_param_descriptor, aidadx_ios_param_enum_label, aidadx_ios_plain_to_normalized,
-    AidaIosMeterSnapshot, AidaIosParamDescriptor, AidaIosTelemetrySnapshot, EXTENDED_PARAM_COUNT,
+    aidadx_ios_train_cancel, aidadx_ios_train_poll_json, aidadx_ios_train_pull_and_load,
+    aidadx_ios_train_submit_json, AidaIosMeterSnapshot, AidaIosParamDescriptor,
+    AidaIosSpatialIrState, AidaIosTelemetrySnapshot, EXTENDED_PARAM_COUNT,
     EXTENDED_PARAM_FIRST_ID, EXTENDED_PARAM_LAST_ID,
 };
 
@@ -97,6 +101,8 @@ fn c_header_compiles_cleanly_under_strict_c11_and_cpp17() {
         "aidadx_ios_graph_model_input_size",
         "aidadx_ios_graph_poll_meters",
         "aidadx_ios_graph_poll_telemetry",
+        "aidadx_ios_graph_spatial_ir_state",
+        "aidadx_ios_graph_active_model_metadata_json",
         "aidadx_ios_graph_load_model",
         "aidadx_ios_graph_load_cabinet",
         "aidadx_ios_graph_active_file_path",
@@ -105,6 +111,11 @@ fn c_header_compiles_cleanly_under_strict_c11_and_cpp17() {
         "aidadx_ios_graph_last_cabinet_error",
         "aidadx_ios_graph_save_state_json",
         "aidadx_ios_graph_load_state_json",
+        "aidadx_ios_capture_preflight_json",
+        "aidadx_ios_train_submit_json",
+        "aidadx_ios_train_poll_json",
+        "aidadx_ios_train_cancel",
+        "aidadx_ios_train_pull_and_load",
         "aidadx_ios_graph_drum_audition_pad",
         "aidadx_ios_graph_drum_select_preset",
         "aidadx_ios_graph_drum_get_pattern_json",
@@ -685,6 +696,330 @@ fn extended_params_transport_pdc_tuner_and_legacy_state_round_trip() {
     }
 }
 
+#[test]
+fn m1b_ios_ffi_exposes_model_metadata_json_and_spatial_ir_state() {
+    let graph = aidadx_ios_graph_create(48_000.0, 256);
+    assert!(!graph.is_null());
+
+    // Wait briefly for the default model background load so metadata is populated.
+    let mut meta_len = 0usize;
+    for _ in 0..50 {
+        meta_len = unsafe { aidadx_ios_graph_active_model_metadata_json(graph, ptr::null_mut(), 0) };
+        if meta_len > 0 {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert!(meta_len > 2, "expected non-empty active model metadata JSON");
+    let mut buf = vec![0 as c_char; meta_len];
+    let written = unsafe { aidadx_ios_graph_active_model_metadata_json(graph, buf.as_mut_ptr(), buf.len()) };
+    assert_eq!(written, meta_len);
+    let json_str = unsafe { CStr::from_ptr(buf.as_ptr()) }.to_str().unwrap();
+    let parsed: serde_json::Value = serde_json::from_str(json_str).unwrap();
+    assert!(parsed.get("architecture").and_then(|v| v.as_str()).is_some());
+    assert!(parsed.get("sample_rate").and_then(|v| v.as_f64()).is_some());
+
+    let mut spatial = AidaIosSpatialIrState::default();
+    assert!(unsafe { aidadx_ios_graph_spatial_ir_state(graph, &mut spatial) });
+    assert_eq!(spatial.ir_mic1_type, 0);
+    assert_eq!(spatial.ir_mic2_type, 0);
+
+    unsafe { aidadx_ios_graph_destroy(graph) };
+}
+
+#[test]
+fn m5_ios_companion_capture_preflight_portal_train_and_hot_load() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+
+    let dir = tempfile::tempdir().unwrap();
+    let wav_path = dir.path().join("ios_capture_target.wav");
+    {
+        let spec = hound::WavSpec {
+            channels: 1,
+            sample_rate: 48_000,
+            bits_per_sample: 32,
+            sample_format: hound::SampleFormat::Float,
+        };
+        let mut writer = hound::WavWriter::create(&wav_path, spec).unwrap();
+        let total = 48_000 * 2;
+        for i in 0..total {
+            let t = i as f32 / 48_000.0;
+            let sample = if (9_600..9_664).contains(&i) {
+                0.65
+            } else {
+                0.30 * (2.0 * std::f32::consts::PI * 220.0 * t).sin()
+            };
+            writer.write_sample(sample).unwrap();
+        }
+        writer.finalize().unwrap();
+    }
+
+    // 1. Pre-flight check via iOS C-ABI.
+    let c_wav = CString::new(wav_path.to_str().unwrap()).unwrap();
+    let needed = unsafe {
+        aidadx_ios_capture_preflight_json(c_wav.as_ptr(), ptr::null(), 1.0, false, ptr::null_mut(), 0)
+    };
+    assert!(needed > 10);
+    let mut preflight_buf = vec![0 as c_char; needed];
+    unsafe {
+        aidadx_ios_capture_preflight_json(
+            c_wav.as_ptr(),
+            ptr::null(),
+            1.0,
+            false,
+            preflight_buf.as_mut_ptr(),
+            preflight_buf.len(),
+        );
+    }
+    let preflight_val: serde_json::Value =
+        serde_json::from_str(c_buf_to_str(&preflight_buf)).unwrap();
+    assert_eq!(preflight_val["ok"], true, "preflight failed: {preflight_val}");
+
+    // 2. Build a valid 1-parameter `.aidax` v1.2 payload with custom metadata.
+    let mut trained_model: serde_json::Value =
+        serde_json::from_str(&lstm_json(2, 12, 5)).unwrap();
+    trained_model["metadata"] = serde_json::json!({
+        "name": "iOS Portal Rig",
+        "author": "iOS Companion",
+        "license": "CC BY-NC 4.0",
+        "param_names": ["Gain"],
+        "esr": 0.0085,
+        "snr_db": 20.7
+    });
+
+    // 3. Spin up an offline mock PRD-02 Portal server (`submit`, `poll` x2, `cancel`).
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let poll_hits = Arc::new(AtomicUsize::new(0));
+    let poll_hits_srv = Arc::clone(&poll_hits);
+    let model_srv = trained_model.clone();
+    let server = std::thread::spawn(move || {
+        for _ in 0..4 {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut req_bytes = Vec::new();
+            let mut chunk = [0u8; 4096];
+            let header_end = loop {
+                let n = stream.read(&mut chunk).unwrap_or(0);
+                if n == 0 {
+                    break None;
+                }
+                req_bytes.extend_from_slice(&chunk[..n]);
+                if let Some(pos) = req_bytes.windows(4).position(|w| w == b"\r\n\r\n") {
+                    break Some(pos + 4);
+                }
+            };
+            if let Some(h_end) = header_end {
+                let headers_str = String::from_utf8_lossy(&req_bytes[..h_end]);
+                let content_len: usize = headers_str
+                    .lines()
+                    .find_map(|line| {
+                        let (k, v) = line.split_once(':')?;
+                        k.eq_ignore_ascii_case("content-length")
+                            .then(|| v.trim().parse().ok())
+                            .flatten()
+                    })
+                    .unwrap_or(0);
+                while req_bytes.len() < h_end + content_len {
+                    let n = stream.read(&mut chunk).unwrap_or(0);
+                    if n == 0 {
+                        break;
+                    }
+                    req_bytes.extend_from_slice(&chunk[..n]);
+                }
+            }
+            let req_text = String::from_utf8_lossy(&req_bytes);
+            let first_line = req_text.lines().next().unwrap_or("");
+            assert!(
+                req_text.contains("Authorization: Bearer ios-keychain-jwt"),
+                "expected Portal Bearer token header"
+            );
+
+            let (status_line, body) = if first_line.starts_with("POST /api/v1/jobs ") {
+                (
+                    "HTTP/1.1 200 OK",
+                    serde_json::json!({ "id": "portal-ios-001", "status": "queued" }).to_string(),
+                )
+            } else if first_line.starts_with("GET /api/v1/jobs/portal-ios-001 ") {
+                let hit = poll_hits_srv.fetch_add(1, Ordering::SeqCst);
+                if hit == 0 {
+                    (
+                        "HTTP/1.1 200 OK",
+                        serde_json::json!({
+                            "id": "portal-ios-001",
+                            "status": "running",
+                            "progress": {
+                                "schema_version": 1,
+                                "phase": "train",
+                                "phase_index": 3,
+                                "phase_total": 5,
+                                "epoch": 120,
+                                "total_epochs": 400,
+                                "train_loss": 0.018,
+                                "val_metric": 0.015,
+                                "val_esr": 0.015,
+                                "best_esr": 0.014,
+                                "elapsed_sec": 18.5,
+                                "eta_sec": 42.0
+                            }
+                        })
+                        .to_string(),
+                    )
+                } else {
+                    (
+                        "HTTP/1.1 200 OK",
+                        serde_json::json!({
+                            "id": "portal-ios-001",
+                            "status": "completed",
+                            "size_bytes": 4096,
+                            "metrics": { "esr": 0.0085, "snr_db": 20.7 },
+                            "model_aidax": model_srv
+                        })
+                        .to_string(),
+                    )
+                }
+            } else if first_line.starts_with("POST /api/v1/jobs/portal-ios-001/cancel ") {
+                (
+                    "HTTP/1.1 200 OK",
+                    serde_json::json!({ "status": "canceled" }).to_string(),
+                )
+            } else {
+                ("HTTP/1.1 404 Not Found", r#"{"error":"not found"}"#.to_owned())
+            };
+
+            let resp = format!(
+                "{status_line}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            stream.write_all(resp.as_bytes()).unwrap();
+            stream.flush().unwrap();
+            let _ = stream.shutdown(std::net::Shutdown::Write);
+        }
+    });
+
+    let cfg_json = CString::new(
+        serde_json::json!({
+            "backend": "portal",
+            "base_url": format!("http://{addr}"),
+            "bearer_token": "ios-keychain-jwt",
+            "runner": "self_hosted"
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let req_json = CString::new(
+        serde_json::json!({
+            "schema_version": 1,
+            "job_id": "ios-job-001",
+            "config_preset": "gru_12_quick",
+            "input_preset": "nam_v3",
+            "target_url": "https://portal.example.com/uploads/target.wav",
+            "metadata": {
+                "name": "iOS Portal Rig",
+                "author": "iOS Companion",
+                "license": "CC BY-NC 4.0",
+                "param_names": ["Gain"]
+            }
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    // 4. Submit job -> receive RemoteJobHandle.
+    let mut out_buf = vec![0 as c_char; 4096];
+    let sub_len = unsafe {
+        aidadx_ios_train_submit_json(
+            cfg_json.as_ptr(),
+            req_json.as_ptr(),
+            out_buf.as_mut_ptr(),
+            out_buf.len(),
+        )
+    };
+    assert!(sub_len > 2);
+    let sub_val: serde_json::Value = serde_json::from_str(c_buf_to_str(&out_buf)).unwrap();
+    assert_eq!(sub_val["ok"], true, "submit failed: {sub_val}");
+    let handle_c = CString::new(sub_val["handle"].to_string()).unwrap();
+
+    // 5. First poll -> running progress.
+    let poll_len = unsafe {
+        aidadx_ios_train_poll_json(
+            cfg_json.as_ptr(),
+            handle_c.as_ptr(),
+            out_buf.as_mut_ptr(),
+            out_buf.len(),
+        )
+    };
+    assert!(poll_len > 2);
+    let poll_val: serde_json::Value = serde_json::from_str(c_buf_to_str(&out_buf)).unwrap();
+    assert_eq!(poll_val["ok"], true, "poll failed: {poll_val}");
+    assert_eq!(poll_val["state"]["state"], "running");
+    assert_eq!(poll_val["state"]["progress"]["epoch"], 120);
+
+    // 6. Pull completed `.aidax` and hot-load directly into live `AidaIosGraph`.
+    let graph = aidadx_ios_graph_create(48_000.0, 256);
+    assert!(!graph.is_null());
+    let dest_aidax = dir.path().join("pulled/ios_portal_rig.aidax");
+    let c_dest = CString::new(dest_aidax.to_str().unwrap()).unwrap();
+    assert!(unsafe {
+        aidadx_ios_train_pull_and_load(
+            graph,
+            cfg_json.as_ptr(),
+            handle_c.as_ptr(),
+            c_dest.as_ptr(),
+        )
+    });
+    assert!(dest_aidax.is_file());
+
+    // Pump audio blocks until the background FileLoader swaps in the new 1-param model.
+    let in_buf = [0.05_f32; 128];
+    let mut out_l = [0.0_f32; 128];
+    let mut out_r = [0.0_f32; 128];
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut loaded_meta: Option<serde_json::Value> = None;
+    while Instant::now() < deadline {
+        unsafe {
+            aidadx_ios_graph_process_stereo(
+                graph,
+                in_buf.as_ptr(),
+                out_l.as_mut_ptr(),
+                out_r.as_mut_ptr(),
+                128,
+            );
+        }
+        let mlen = unsafe { aidadx_ios_graph_active_model_metadata_json(graph, ptr::null_mut(), 0) };
+        if mlen > 2 {
+            let mut mbuf = vec![0 as c_char; mlen];
+            unsafe {
+                aidadx_ios_graph_active_model_metadata_json(graph, mbuf.as_mut_ptr(), mbuf.len());
+            }
+            if let Ok(v) = serde_json::from_str::<serde_json::Value>(c_buf_to_str(&mbuf)) {
+                if v["metadata"]["name"].as_str() == Some("iOS Portal Rig")
+                    && unsafe { aidadx_ios_graph_model_input_size(graph) }
+                        == ModelInputSize::WithOneParam as u8
+                {
+                    loaded_meta = Some(v);
+                    break;
+                }
+            }
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let meta = loaded_meta.expect("expected hot-loaded iOS Portal Rig metadata");
+    assert_eq!(meta["metadata"]["param_names"][0], "Gain");
+    assert_eq!(
+        unsafe { aidadx_ios_graph_model_input_size(graph) },
+        ModelInputSize::WithOneParam as u8
+    );
+
+    // 7. Cancel endpoint test.
+    assert!(unsafe { aidadx_ios_train_cancel(cfg_json.as_ptr(), handle_c.as_ptr()) });
+
+    unsafe { aidadx_ios_graph_destroy(graph) };
+    server.join().unwrap();
+}
+
 fn write_minimal_drum_midi(path: &Path) {
     let mut track: Vec<u8> = Vec::new();
     // Delta 0: Note On ch 10 (0x99), note 36 (Kick), vel 120
@@ -816,9 +1151,9 @@ fn oversampling_cpu_load_split_errors_and_drum_host_sync_standalone_override() {
             read_c_string_from(|b, c| unsafe { aidadx_ios_graph_last_model_error(graph, b, c) });
         let c_err =
             read_c_string_from(|b, c| unsafe { aidadx_ios_graph_last_cabinet_error(graph, b, c) });
-        if m_err.is_some() && c_err.is_some() {
-            assert!(m_err.unwrap().contains("missing_model.json"));
-            assert!(c_err.unwrap().contains("missing_cab.wav"));
+        if let (Some(m), Some(c)) = (m_err, c_err) {
+            assert!(m.contains("missing_model.json"));
+            assert!(c.contains("missing_cab.wav"));
             assert!(
                 read_c_string_from(|b, c| unsafe { aidadx_ios_graph_last_load_error(graph, b, c) })
                     .is_some()
@@ -969,9 +1304,11 @@ fn drum_c_abi_kit_sample_midi_resampling_ram_cap_and_v3_state_round_trip() {
     assert!(decoded_pat.cell(DrumPad::China, 0, 3).is_active());
 
     // 3. Config JSON get/set
-    let mut cfg = DrumRuntimeConfig::default();
-    cfg.count_in = true;
-    cfg.bpm_locked = true;
+    let mut cfg = DrumRuntimeConfig {
+        count_in: true,
+        bpm_locked: true,
+        ..Default::default()
+    };
     cfg.pads[DrumPad::Snare.index()].vol_db = -2.5;
     let cfg_json = CString::new(cfg.to_json().unwrap()).unwrap();
     assert!(unsafe { aidadx_ios_graph_drum_set_config_json(graph, cfg_json.as_ptr()) });

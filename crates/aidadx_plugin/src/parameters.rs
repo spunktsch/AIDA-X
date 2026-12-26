@@ -52,21 +52,25 @@ pub use aidadx_core::pipeline::params::{
 pub use aidadx_core::pipeline::reverb::{
     ReverbColor, ReverbMode, ReverbParams, REVERB_PARAMETERS, REVERB_PARAM_COUNT,
 };
+pub use aidadx_core::pipeline::spatial::{
+    SpatialIrParams, SPATIAL_IR_INPUT_PARAMETERS, SPATIAL_IR_INPUT_PARAM_COUNT,
+};
 pub use aidadx_core::pipeline::tuner::{
     ExtendedParamDescriptor, TunerAccidentals, TunerDisplayMode, TunerParams, TUNER_PARAMETERS,
     TUNER_PARAM_COUNT,
 };
 
-/// Total number of extended (Gate + Tuner + Delay + Reverb + Drums) host-visible parameters
-/// (`11 + 5 + 16 + 20 + 10 = 62`; slot `76` is intentionally reserved for `OVERSAMPLING_ID`).
+/// Total number of extended (Gate + Tuner + Delay + Reverb + Drums + Spatial IR) host-visible
+/// parameters (`11 + 5 + 16 + 20 + 10 + 7 = 69`; slot `76` is intentionally reserved for `OVERSAMPLING_ID`).
 pub const EXTENDED_PARAMETER_COUNT: usize = GATE_PARAM_COUNT
     + TUNER_PARAM_COUNT
     + DELAY_PARAM_COUNT
     + REVERB_PARAM_COUNT
-    + DRUM_PARAM_COUNT;
+    + DRUM_PARAM_COUNT
+    + SPATIAL_IR_INPUT_PARAM_COUNT;
 
 /// Total number of host-visible parameters exposed through nih-plug
-/// (`21 legacy + 62 extended = 83`).
+/// (`21 legacy + 69 extended = 90`).
 pub const TOTAL_NIH_PLUG_PARAMETERS: usize = PARAMETER_SYMBOLS.len() + EXTENDED_PARAMETER_COUNT;
 
 /// `nih-plug` `Enum` mirror for [`EqPosition`] (`enum EqPos` / `kEQPOS`: `POST = 0`, `PRE = 1`).
@@ -923,6 +927,22 @@ pub struct AidaParams {
     /// `DRUM_PATTERN_IDX` (86): active pattern slot (`0..=9` factory presets + `10` Custom, default `4`).
     pub drum_pattern_idx: EnumParam<DrumPatternParam>,
 
+    // --- Spatial IR Grid input parameters (87..=93) ---
+    /// `IR1Dist` (87): Mic 1 normalized distance (`0.0..=1.0`, default `0.5`).
+    pub ir1_dist: FloatParam,
+    /// `IR1Pos` (88): Mic 1 normalized cone position (`0.0..=1.0`, default `0.5`).
+    pub ir1_pos: FloatParam,
+    /// `IR1Angle` (89): Mic 1 normalized angle (`0.0..=1.0`, default `0.5`).
+    pub ir1_angle: FloatParam,
+    /// `IR2Dist` (90): Mic 2 normalized distance (`0.0..=1.0`, default `0.5`).
+    pub ir2_dist: FloatParam,
+    /// `IR2Pos` (91): Mic 2 normalized cone position (`0.0..=1.0`, default `0.5`).
+    pub ir2_pos: FloatParam,
+    /// `IR2Angle` (92): Mic 2 normalized angle (`0.0..=1.0`, default `0.5`).
+    pub ir2_angle: FloatParam,
+    /// `IRBlend` (93): Dual-mic blend (`0.0` = Mic 1, `1.0` = Mic 2, default `0.0`).
+    pub ir_blend: FloatParam,
+
     /// `kStateModelFile` ("json"): absolute path of the loaded `.json` model, or
     /// [`STATE_DEFAULT_FILE`] / empty for the bundled default.
     pub model_file: Arc<RwLock<String>>,
@@ -1068,12 +1088,25 @@ impl AidaParams {
                 < GATE_PARAM_COUNT + TUNER_PARAM_COUNT + DELAY_PARAM_COUNT + REVERB_PARAM_COUNT
             {
                 &REVERB_PARAMETERS[i - GATE_PARAM_COUNT - TUNER_PARAM_COUNT - DELAY_PARAM_COUNT]
-            } else {
+            } else if i
+                < GATE_PARAM_COUNT
+                    + TUNER_PARAM_COUNT
+                    + DELAY_PARAM_COUNT
+                    + REVERB_PARAM_COUNT
+                    + DRUM_PARAM_COUNT
+            {
                 &DRUM_PARAMETERS[i
                     - GATE_PARAM_COUNT
                     - TUNER_PARAM_COUNT
                     - DELAY_PARAM_COUNT
                     - REVERB_PARAM_COUNT]
+            } else {
+                &SPATIAL_IR_INPUT_PARAMETERS[i
+                    - GATE_PARAM_COUNT
+                    - TUNER_PARAM_COUNT
+                    - DELAY_PARAM_COUNT
+                    - REVERB_PARAM_COUNT
+                    - DRUM_PARAM_COUNT]
             };
             dpf_compatible_param_id(desc.symbol, desc.id)
         });
@@ -1198,6 +1231,15 @@ impl AidaParams {
             drum_rate_mult: EnumParam::new("Drum Rate", DrumRateMultParam::Normal),
             drum_pattern_idx: EnumParam::new("Drum Pattern", DrumPatternParam::DoubleKickMetal),
 
+            // Spatial IR Grid inputs (87..=93)
+            ir1_dist: linear("IR Mic 1 Distance", 0.5, 0.0, 1.0, ""),
+            ir1_pos: linear("IR Mic 1 Position", 0.5, 0.0, 1.0, ""),
+            ir1_angle: linear("IR Mic 1 Angle", 0.5, 0.0, 1.0, ""),
+            ir2_dist: linear("IR Mic 2 Distance", 0.5, 0.0, 1.0, ""),
+            ir2_pos: linear("IR Mic 2 Position", 0.5, 0.0, 1.0, ""),
+            ir2_angle: linear("IR Mic 2 Angle", 0.5, 0.0, 1.0, ""),
+            ir_blend: linear("IR Mic Blend", 0.0, 0.0, 1.0, ""),
+
             model_file: Arc::new(RwLock::new(String::from(STATE_DEFAULT_FILE))),
             cabinet_file: Arc::new(RwLock::new(String::from(STATE_DEFAULT_FILE))),
             drum_kit_path: Arc::new(RwLock::new(String::new())),
@@ -1310,6 +1352,13 @@ impl AidaParams {
             self.drum_humanize.as_ptr(),
             self.drum_rate_mult.as_ptr(),
             self.drum_pattern_idx.as_ptr(),
+            self.ir1_dist.as_ptr(),
+            self.ir1_pos.as_ptr(),
+            self.ir1_angle.as_ptr(),
+            self.ir2_dist.as_ptr(),
+            self.ir2_pos.as_ptr(),
+            self.ir2_angle.as_ptr(),
+            self.ir_blend.as_ptr(),
         ]
     }
 
@@ -1327,7 +1376,8 @@ impl AidaParams {
 }
 
 /// Rename parameter keys of a nih-plug state saved by an earlier Rust build (which used the
-/// bare DPF symbols as string IDs) to the IDs of `scheme`. Unknown keys are left alone.
+/// bare DPF symbols as string IDs) or imported from a DPF state blob to the IDs of `scheme`.
+/// Unknown keys are left alone.
 pub fn migrate_symbol_keys<V>(params: &mut BTreeMap<String, V>, scheme: ParamIdScheme) {
     for (symbol, id) in PARAMETER_SYMBOLS.iter().zip(scheme.string_ids()) {
         if !params.contains_key(&id) {
@@ -1336,17 +1386,25 @@ pub fn migrate_symbol_keys<V>(params: &mut BTreeMap<String, V>, scheme: ParamIdS
             }
         }
     }
+    for desc in &SPATIAL_IR_INPUT_PARAMETERS {
+        let id = dpf_compatible_param_id(desc.symbol, desc.id);
+        if !params.contains_key(&id) {
+            if let Some(value) = params.remove(desc.symbol) {
+                params.insert(id, value);
+            }
+        }
+    }
 }
 
 /// Populate canonical defaults for any omitted extended Gate (`24..=34`), Tuner (`35..=39`),
-/// Delay (`40..=55`), Reverb (`56..=75`), or Drum (`77..=86`) parameters in a `PluginState`
-/// parameter map.
+/// Delay (`40..=55`), Reverb (`56..=75`), Drum (`77..=86`), or Spatial IR (`87..=93`)
+/// parameters in a `PluginState` parameter map.
 ///
 /// `nih-plug::wrapper::state::deserialize_object` only updates parameters whose
 /// keys are present in `state.params`. Legacy C++/DPF blobs and legacy v1.2.x/v1.3.x
 /// Rust JSON states omit newer extended parameter keys, so without this step loading
-/// a legacy preset onto a live instance with active Gate, Tuner, Delay, Reverb, or Drums
-/// would leak the previous dirty extended values.
+/// a legacy preset onto a live instance with active Gate, Tuner, Delay, Reverb, Drums,
+/// or Spatial IR coords would leak the previous dirty extended values.
 ///
 /// Present keys are untouched (`.entry(key).or_insert(...)`), so newer presets
 /// preserve all explicitly saved extended parameter values.
@@ -1357,6 +1415,7 @@ pub fn populate_missing_extended_defaults(params: &mut BTreeMap<String, ParamVal
         .chain(DELAY_PARAMETERS.iter())
         .chain(REVERB_PARAMETERS.iter())
         .chain(DRUM_PARAMETERS.iter())
+        .chain(SPATIAL_IR_INPUT_PARAMETERS.iter())
     {
         let key = dpf_compatible_param_id(desc.symbol, desc.id);
         let default_value = if desc.is_bool {
@@ -1409,8 +1468,16 @@ unsafe impl Params for AidaParams {
                                 + REVERB_PARAM_COUNT
                         {
                             String::from("Reverb")
-                        } else {
+                        } else if i
+                            < GATE_PARAM_COUNT
+                                + TUNER_PARAM_COUNT
+                                + DELAY_PARAM_COUNT
+                                + REVERB_PARAM_COUNT
+                                + DRUM_PARAM_COUNT
+                        {
                             String::from("Drums")
+                        } else {
+                            String::from("Cabinet")
                         };
                         (id.clone(), ptr, group)
                     }),
@@ -1565,6 +1632,15 @@ impl AidaParams {
                 pattern_idx: self.drum_pattern_idx.value().as_index(),
             },
             oversampling: aidadx_core::pipeline::OversamplingFactor::Off,
+            spatial: SpatialIrParams {
+                ir1_dist: self.ir1_dist.value(),
+                ir1_pos: self.ir1_pos.value(),
+                ir1_angle: self.ir1_angle.value(),
+                ir2_dist: self.ir2_dist.value(),
+                ir2_pos: self.ir2_pos.value(),
+                ir2_angle: self.ir2_angle.value(),
+                ir_blend: self.ir_blend.value(),
+            },
         }
     }
 }
@@ -1645,6 +1721,7 @@ mod tests {
             .chain(DELAY_PARAMETERS.iter())
             .chain(REVERB_PARAMETERS.iter())
             .chain(DRUM_PARAMETERS.iter())
+            .chain(SPATIAL_IR_INPUT_PARAMETERS.iter())
             .collect();
         assert_eq!(map[PARAMETER_SYMBOLS.len()..].len(), extended_descs.len());
         for ((id, ptr, _group), desc) in map[PARAMETER_SYMBOLS.len()..].iter().zip(extended_descs) {
@@ -1690,8 +1767,8 @@ mod tests {
 
     /// DPF host IDs: CLAP `info->id = index`; VST3 `info->param_id = rindex` with
     /// `rindex = index + kVst3InternalParameterCount` (2 for AIDA-X).
-    /// Extended Gate (`24..=34`), Tuner (`35..=39`), Delay (`40..=55`), and Reverb (`56..=75`)
-    /// parameters keep canonical IDs on both.
+    /// Extended Gate (`24..=34`), Tuner (`35..=39`), Delay (`40..=55`), Reverb (`56..=75`),
+    /// and Spatial IR (`86..=92`) parameters keep canonical IDs on both.
     #[test]
     fn host_ids_match_dpf_indices() {
         let mut seen = std::collections::HashSet::new();
@@ -1711,7 +1788,8 @@ mod tests {
                     .chain(TUNER_PARAMETERS.iter())
                     .chain(DELAY_PARAMETERS.iter())
                     .chain(REVERB_PARAMETERS.iter())
-                    .chain(DRUM_PARAMETERS.iter()),
+                    .chain(DRUM_PARAMETERS.iter())
+                    .chain(SPATIAL_IR_INPUT_PARAMETERS.iter()),
             ) {
                 let hash = nih_plug_param_hash(id);
                 assert_eq!(hash, desc.id, "{scheme:?} {id}");
@@ -2027,8 +2105,8 @@ mod tests {
     fn drum_params_group_gap_legacy_defaults_and_persisted_fields_round_trip() {
         let params = AidaParams::default();
         let map = params.param_map();
-        assert_eq!(EXTENDED_PARAMETER_COUNT, 62);
-        assert_eq!(TOTAL_NIH_PLUG_PARAMETERS, 83);
+        assert_eq!(EXTENDED_PARAMETER_COUNT, 69);
+        assert_eq!(TOTAL_NIH_PLUG_PARAMETERS, 90);
         assert_eq!(map.len(), TOTAL_NIH_PLUG_PARAMETERS);
 
         let drum_start = PARAMETER_SYMBOLS.len()

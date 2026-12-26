@@ -564,13 +564,29 @@ fn param_ids_are_dpf_indices() {
                 - TUNER_PARAMETERS.len()
                 - DELAY_PARAMETERS.len()]
             .id
-        } else {
+        } else if (index as usize)
+            < PARAMETER_SYMBOLS.len()
+                + GATE_PARAMETERS.len()
+                + TUNER_PARAMETERS.len()
+                + DELAY_PARAMETERS.len()
+                + REVERB_PARAMETERS.len()
+                + DRUM_PARAMETERS.len()
+        {
             DRUM_PARAMETERS[index as usize
                 - PARAMETER_SYMBOLS.len()
                 - GATE_PARAMETERS.len()
                 - TUNER_PARAMETERS.len()
                 - DELAY_PARAMETERS.len()
                 - REVERB_PARAMETERS.len()]
+            .id
+        } else {
+            aidadx_plugin::parameters::SPATIAL_IR_INPUT_PARAMETERS[index as usize
+                - PARAMETER_SYMBOLS.len()
+                - GATE_PARAMETERS.len()
+                - TUNER_PARAMETERS.len()
+                - DELAY_PARAMETERS.len()
+                - REVERB_PARAMETERS.len()
+                - DRUM_PARAMETERS.len()]
             .id
         };
         assert_eq!(info.id, expected_id, "CLAP id of parameter {index}");

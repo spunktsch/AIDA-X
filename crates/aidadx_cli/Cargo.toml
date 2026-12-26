@@ -7,6 +7,7 @@ description = "CLI utility for validating AIDA-X neural models, converting IRs, 
 
 [dependencies]
 aidadx_core = { path = "../aidadx_core" }
+aidadx_train_client = { path = "../aidadx_train_client" }
 clap = { version = "4", features = ["derive"] }
 flacenc = "0.5"
 hound = "=3.5.1"

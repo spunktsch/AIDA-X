@@ -44,6 +44,31 @@ pub enum IrMicType {
 }
 
 impl IrMicType {
+    /// All microphone type variants in canonical enum order (`0..=4`).
+    pub const ALL: [Self; 5] = [
+        Self::None,
+        Self::Sm57,
+        Self::R121,
+        Self::Akg414,
+        Self::Other,
+    ];
+
+    /// Display labels matching upstream `kIRMicTypes` (`0..=4`).
+    pub const LABELS: [&'static str; 5] = ["None", "SM57", "R121", "AKG414", "Other"];
+
+    /// Converts a raw `u32` parameter/atomic value into [`IrMicType`], mapping unknown values
+    /// to [`Self::None`].
+    #[inline]
+    pub const fn from_u32(v: u32) -> Self {
+        match v {
+            1 => Self::Sm57,
+            2 => Self::R121,
+            3 => Self::Akg414,
+            4 => Self::Other,
+            _ => Self::None,
+        }
+    }
+
     /// Mirrors upstream `micNameToEnum()`.
     pub fn from_mic_name(name: &str) -> Self {
         if name.is_empty() {
@@ -253,18 +278,12 @@ impl SpatialIrGrid {
 
         let entries = fs::read_dir(dir).ok()?;
         let mut candidates: Vec<(SpatialIrCoords, PathBuf)> = Vec::new();
-        let mut pos_set = BTreeSet::new();
-        let mut dist_set = BTreeSet::new();
-        let mut ang_set = BTreeSet::new();
 
         for entry in entries.flatten() {
             let entry_path = entry.path();
             if let Some(name) = entry.file_name().to_str() {
                 if let Some(coords) = Self::parse_filename(name) {
                     if coords.cab_prefix == picked.cab_prefix && coords.mic_name == wanted_mic {
-                        pos_set.insert(coords.pos_x);
-                        dist_set.insert(coords.dist_z);
-                        ang_set.insert(coords.angle_key());
                         candidates.push((coords, entry_path));
                     }
                 }
@@ -275,17 +294,24 @@ impl SpatialIrGrid {
             return None;
         }
 
+        // Deterministic decode order across filesystems (especially relevant if
+        // MAX_SPATIAL_GRID_BYTES caps the grid or cells have mixed sample rates).
+        candidates.sort_by_key(|(c, _)| (c.pos_x, c.dist_z, c.angle_key()));
+
         let mut grid = Self {
             active: false,
             sample_rate: 0,
             num_frames: 0,
             mic_name: wanted_mic.to_owned(),
-            positions: pos_set.into_iter().collect(),
-            distances: dist_set.into_iter().collect(),
-            angles: ang_set.into_iter().collect(),
+            positions: Vec::new(),
+            distances: Vec::new(),
+            angles: Vec::new(),
             cells: BTreeMap::new(),
         };
 
+        let mut pos_set = BTreeSet::new();
+        let mut dist_set = BTreeSet::new();
+        let mut ang_set = BTreeSet::new();
         let mut total_bytes = 0usize;
         for (coords, cell_path) in candidates {
             let Ok(bytes) = fs::read(&cell_path) else {
@@ -301,20 +327,38 @@ impl SpatialIrGrid {
             if grid.sample_rate == 0 {
                 grid.sample_rate = decoded.sample_rate;
                 grid.num_frames = mono.len();
-            } else if mono.len() != grid.num_frames {
-                mono.resize(grid.num_frames, 0.0);
+            } else {
+                if decoded.sample_rate != grid.sample_rate {
+                    let Ok(resampled) = crate::ir::resample(
+                        &mono,
+                        f64::from(decoded.sample_rate),
+                        f64::from(grid.sample_rate),
+                    ) else {
+                        continue;
+                    };
+                    mono = resampled;
+                }
+                if mono.len() != grid.num_frames {
+                    mono.resize(grid.num_frames, 0.0);
+                }
             }
             total_bytes = total_bytes.saturating_add(mono.len() * std::mem::size_of::<f32>());
             if total_bytes > MAX_SPATIAL_GRID_BYTES {
                 break;
             }
-            grid.cells
-                .insert((coords.pos_x, coords.dist_z, coords.angle_key()), mono);
+            let ang_key = coords.angle_key();
+            grid.cells.insert((coords.pos_x, coords.dist_z, ang_key), mono);
+            pos_set.insert(coords.pos_x);
+            dist_set.insert(coords.dist_z);
+            ang_set.insert(ang_key);
         }
 
         if grid.cells.len() < 2 || grid.num_frames == 0 {
             return None;
         }
+        grid.positions = pos_set.into_iter().collect();
+        grid.distances = dist_set.into_iter().collect();
+        grid.angles = ang_set.into_iter().collect();
         grid.active = true;
 
         let norm_of = |axis: &[i32], val: i32| -> f32 {
@@ -630,5 +674,59 @@ mod tests {
 
         grid.clear();
         assert_eq!(grid.axis_mask(), 0);
+    }
+
+    #[test]
+    fn mic_type_from_u32_all_and_labels_match() {
+        assert_eq!(IrMicType::ALL.len(), 5);
+        assert_eq!(IrMicType::LABELS.len(), 5);
+        for (i, &mic) in IrMicType::ALL.iter().enumerate() {
+            assert_eq!(mic as usize, i);
+            assert_eq!(IrMicType::from_u32(i as u32), mic);
+            assert_eq!(mic.label(), IrMicType::LABELS[i]);
+        }
+        assert_eq!(IrMicType::from_u32(5), IrMicType::None);
+        assert_eq!(IrMicType::from_u32(u32::MAX), IrMicType::None);
+    }
+
+    #[test]
+    fn load_for_mic_avoids_phantom_axes_on_corrupt_cell_and_resamples_mixed_sr() {
+        let dir = tempfile::tempdir().unwrap();
+        let write_wav = |name: &str, sr: u32, samples: &[f32]| {
+            let spec = hound::WavSpec {
+                channels: 1,
+                sample_rate: sr,
+                bits_per_sample: 32,
+                sample_format: hound::SampleFormat::Float,
+            };
+            let mut w = hound::WavWriter::create(dir.path().join(name), spec).unwrap();
+            for &s in samples {
+                w.write_sample(s).unwrap();
+            }
+            w.finalize().unwrap();
+        };
+
+        // Two valid cells varying only in position (00 and 04), with mixed sample rates (48k and 96k).
+        write_wav("Mix_SM57_00_00_90.wav", 48_000, &[1.0, 0.0, 0.0, 0.0]);
+        write_wav(
+            "Mix_SM57_04_00_90.wav",
+            96_000,
+            &[0.5, 0.5, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+        );
+        // Corrupt cell with a different distance (04) and angle (45) — must NOT add phantom axis bits!
+        fs::write(dir.path().join("Mix_SM57_00_04_45.wav"), b"not a wav file").unwrap();
+
+        let anchor = dir.path().join("Mix_SM57_00_00_90.wav");
+        let (grid, init) = SpatialIrGrid::load_for_mic(&anchor, "").unwrap();
+        assert_eq!(grid.cell_count(), 2);
+        assert_eq!(grid.sample_rate(), 48_000);
+        assert_eq!(grid.num_frames(), 4);
+        assert_eq!(grid.axis_mask(), SPATIAL_AXIS_POSITION);
+        assert_eq!(init, [0.5, 0.0, 0.5]);
+
+        let mut out = Vec::new();
+        grid.interpolate(0.5, 1.0, 0.5, &mut out);
+        assert_eq!(out.len(), 4);
+        assert!(out.iter().all(|s| s.is_finite()));
     }
 }
