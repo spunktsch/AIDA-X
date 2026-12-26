@@ -995,7 +995,10 @@ fn m5_ios_companion_capture_preflight_portal_train_and_hot_load() {
                 aidadx_ios_graph_active_model_metadata_json(graph, mbuf.as_mut_ptr(), mbuf.len());
             }
             if let Ok(v) = serde_json::from_str::<serde_json::Value>(c_buf_to_str(&mbuf)) {
-                if v["metadata"]["name"].as_str() == Some("iOS Portal Rig") {
+                if v["metadata"]["name"].as_str() == Some("iOS Portal Rig")
+                    && unsafe { aidadx_ios_graph_model_input_size(graph) }
+                        == ModelInputSize::WithOneParam as u8
+                {
                     loaded_meta = Some(v);
                     break;
                 }

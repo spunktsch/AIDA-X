@@ -3118,7 +3118,7 @@ mod macos_cf {
 
     use aidadx_core::pipeline::{
         ParamSnapshot, ParameterIndex, DELAY_PARAMETERS, DRUM_PARAMETERS, GATE_PARAMETERS,
-        PARAMETERS, REVERB_PARAMETERS, TUNER_PARAMETERS,
+        PARAMETERS, REVERB_PARAMETERS, SPATIAL_IR_INPUT_PARAMETERS, TUNER_PARAMETERS,
     };
 
     use super::{
