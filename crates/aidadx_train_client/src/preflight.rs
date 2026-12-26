@@ -160,7 +160,6 @@ pub fn preflight_check_wav(
         )
     });
 
-    let total_frames: u64;
     let mut sum_sq: f64 = 0.0;
     let mut peak: f32 = 0.0;
     let mut clipped: u64 = 0;
@@ -196,7 +195,7 @@ pub fn preflight_check_wav(
         Ok(())
     };
 
-    match spec.sample_format {
+    let total_frames: u64 = match spec.sample_format {
         SampleFormat::Float => {
             let mut idx: u64 = 0;
             for (raw_i, sample) in reader.samples::<f32>().enumerate() {
@@ -208,7 +207,7 @@ pub fn preflight_check_wav(
                     idx += 1;
                 }
             }
-            total_frames = idx;
+            idx
         }
         SampleFormat::Int => {
             let scale = match spec.bits_per_sample {
@@ -227,9 +226,9 @@ pub fn preflight_check_wav(
                     idx += 1;
                 }
             }
-            total_frames = idx;
+            idx
         }
-    }
+    };
 
     if total_frames == 0 {
         return Err(TrainClientError::UserInput(format!(

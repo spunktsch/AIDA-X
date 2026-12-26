@@ -47,6 +47,7 @@ pub struct CaptureCheckArgs {
 }
 
 #[derive(Debug, Subcommand)]
+#[allow(clippy::large_enum_variant)]
 pub enum TrainSubcommand {
     /// Submit a snapshot or parametric remote training job
     Submit {
