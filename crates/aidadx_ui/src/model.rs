@@ -172,6 +172,22 @@ pub trait ParamEditSink {
     fn end_extended_edit(&mut self, _id: u32) {}
     /// Updates the internal/standalone BPM (e.g. from the Comp 3 `TAP` tempo button).
     fn set_internal_bpm(&mut self, _bpm: f64) {}
+    /// M4 Capture Studio: runs a 2-second calibration level & latency blip check.
+    fn capture_start_level_check(&mut self) {}
+    /// M4 Capture Studio: starts recording a reamp take (`target.wav`).
+    fn capture_start_recording(&mut self) {}
+    /// M4 Capture Studio: stops the active recording take and runs local pre-flight checks.
+    fn capture_stop_recording(&mut self) {}
+    /// M4 Capture Studio: opens a native file picker to select an existing `target.wav`.
+    fn capture_pick_target_wav(&mut self) {}
+    /// M4 Capture Studio: submits the captured takes to the selected remote GPU backend.
+    fn capture_submit_job(&mut self) {}
+    /// M4 Capture Studio: cancels the currently active remote training job.
+    fn capture_cancel_job(&mut self) {}
+    /// M4 Capture Studio: hot-loads a completed `.aidax` model into the live amp slot.
+    fn capture_load_trained_model(&mut self, _path: &str) {}
+    /// M4 Capture Studio: switches instant A/B auditioning between `Model` and `Target`.
+    fn capture_set_ab_source(&mut self, _source: crate::capture::AbAuditionSource) {}
 }
 
 /// No-op [`ParamEditSink`] useful for read-only rendering passes and headless layout snapshots.
@@ -720,6 +736,8 @@ pub struct UiModel {
     pub ir1_axes: u8,
     /// Varying-axis bitmask for Mic 2 (`bit 0 = DIST`, `bit 1 = POS`, `bit 2 = ANG`).
     pub ir2_axes: u8,
+    /// All-in-One Capture & Cloud Train Studio view-model state (`M4`).
+    pub capture: crate::capture::CaptureStudioState,
 }
 
 impl Default for UiModel {
@@ -781,6 +799,7 @@ impl UiModel {
             ir_mic2_type: IrMicType::None,
             ir1_axes: 0,
             ir2_axes: 0,
+            capture: crate::capture::CaptureStudioState::default(),
         }
     }
 

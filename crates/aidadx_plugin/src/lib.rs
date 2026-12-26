@@ -13,6 +13,7 @@
 
 pub mod au;
 pub mod audio;
+pub mod capture;
 pub mod dpf_state;
 #[cfg(feature = "ui")]
 pub mod editor;

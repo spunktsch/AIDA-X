@@ -107,6 +107,7 @@ name = "aidadx_plugin"
 version = "0.1.0"
 dependencies = [
  "aidadx_core",
+ "aidadx_train_client",
  "aidadx_ui",
  "clap-sys",
  "cpal",
@@ -118,6 +119,7 @@ dependencies = [
  "png",
  "pollster",
  "rfd",
+ "serde_json",
  "tempfile",
  "wayland-sys",
  "wgpu",

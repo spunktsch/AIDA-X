@@ -526,6 +526,10 @@ impl ParamEditSink for NihPlugEditSink<'_, '_> {
             cb(slot);
         }
     }
+
+    fn capture_load_trained_model(&mut self, path: &str) {
+        self.select_model(path);
+    }
 }
 
 /// Synchronizes `ui_model.params` from host-automated [`AidaParams`] values prior to painting a frame.

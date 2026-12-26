@@ -1363,6 +1363,68 @@ impl<'a> AidaFineTuneBar<'a> {
             }
         }
 
+        // Quick CAPTURE button on left edge of Zone 4 footer (`M4`, zero overlap with top bar).
+        let cap_btn_rect = Rect::from_center_size(
+            Pos2::new(bar.left() + bar.width() * 0.044, row_y),
+            Vec2::new(68.0, 24.0),
+        );
+        let cap_open = model.capture.drawer_open;
+        let cap_busy = model.capture.stage.is_busy();
+        let cap_resp = ui
+            .interact(
+                cap_btn_rect,
+                Id::new("footer_capture_studio"),
+                Sense::click().union(Sense::focusable_noninteractive()),
+            )
+            .on_hover_text("Open Capture & Cloud Train Studio (RunPod / Edge Impulse / Portal)");
+        ui.painter().rect_filled(
+            cap_btn_rect,
+            Rounding::same(4.0),
+            if cap_open || cap_busy {
+                PILL_ACTIVE_OLIVE.to_color32()
+            } else if cap_resp.hovered() {
+                PILL_SURFACE.to_color32()
+            } else {
+                SLOT_RECESS.to_color32()
+            },
+        );
+        ui.painter().rect_stroke(
+            cap_btn_rect,
+            Rounding::same(4.0),
+            Stroke::new(
+                1.0_f32,
+                if cap_open || cap_busy || cap_resp.has_focus() {
+                    ACID_LIME_BRIGHT.to_color32()
+                } else if cap_resp.hovered() {
+                    SLOT_BORDER_HOVER.to_color32()
+                } else {
+                    SLOT_BORDER.to_color32()
+                },
+            ),
+        );
+        ui.painter().text(
+            cap_btn_rect.center(),
+            Align2::CENTER_CENTER,
+            "CAPTURE",
+            font_ui(self.layout.ui_font_px(0.0072)),
+            if cap_open || cap_busy || cap_resp.hovered() {
+                SILKSCREEN_IVORY.to_color32()
+            } else {
+                SILKSCREEN_BRASS.to_color32()
+            },
+        );
+        if cap_resp.clicked()
+            || (cap_resp.has_focus()
+                && ui.input(|i| i.key_pressed(Key::Space) || i.key_pressed(Key::Enter)))
+        {
+            model.capture.drawer_open = !model.capture.drawer_open;
+            if model.capture.drawer_open {
+                model.gate_bay_open = false;
+                model.delay_bay_open = false;
+                model.reverb_bay_open = false;
+            }
+        }
+
         // Quick RESET button accessible in both plugin and standalone modes (F6).
         let version_x = bar.right() - bar.width() * 0.012;
         ui.painter().text(

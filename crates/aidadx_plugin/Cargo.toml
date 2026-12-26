@@ -18,7 +18,9 @@ required-features = ["standalone"]
 # Deliberately WITHOUT the `candle` feature by default; enable this crate's
 # `candle` feature to pass it through once neural inference compiles.
 aidadx_core = { path = "../aidadx_core" }
+aidadx_train_client = { path = "../aidadx_train_client" }
 aidadx_ui = { path = "../aidadx_ui", default-features = false }
+hound = "=3.5.1"
 # nih-plug is not on crates.io; pin an exact commit for reproducible builds.
 # Its VST3 bindings (vst3-sys) are GPLv3, compatible with AIDA-X (GPL-3.0-or-later).
 nih_plug = { git = "https://github.com/robbert-vdh/nih-plug", rev = "de421011f41a6d10fc8c7a6084e4f4dee0143683", default-features = false }
@@ -52,6 +54,7 @@ windows-sys = { version = "0.59", features = [
 clap-sys = { git = "https://github.com/micahrj/clap-sys.git", rev = "25d7f53fdb6363ad63fbd80049cb7a42a97ac156" }
 hound = "3.5"
 png = "0.17"
+serde_json = "1"
 tempfile = "3"
 
 [features]

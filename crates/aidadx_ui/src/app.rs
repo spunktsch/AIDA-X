@@ -242,6 +242,8 @@ impl AidaUiApp {
             } else if pressed_esc {
                 if model.params.tuner.active {
                     model.set_tuner_active(false, sink);
+                } else if model.capture.drawer_open {
+                    model.capture.drawer_open = false;
                 } else if model.gate_bay_open {
                     model.gate_bay_open = false;
                 } else if model.delay_bay_open {
@@ -285,6 +287,7 @@ impl AidaUiApp {
             });
 
         AidaStandaloneSettingsModal::new(&layout).show(ctx, model, sink);
+        crate::capture_ui::AidaCaptureDrawer::new(&layout).show(ctx, model, sink);
         AidaDelayBay::new(&layout).show(ctx, model, sink);
         AidaReverbBay::new(&layout).show(ctx, model, sink);
         AidaGateDrawer::new(&layout).show(ctx, model, sink);

@@ -880,4 +880,8 @@ impl ParamEditSink for StandaloneSinkBorrow<'_> {
         self.pending_actions
             .push(DeferredStandaloneAction::RefreshDevices);
     }
+
+    fn capture_load_trained_model(&mut self, path: &str) {
+        self.select_model(path);
+    }
 }
