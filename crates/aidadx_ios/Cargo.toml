@@ -15,6 +15,7 @@ path = "src/bin/export_ios_assets.rs"
 
 [dependencies]
 aidadx_core = { path = "../aidadx_core" }
+aidadx_train_client = { path = "../aidadx_train_client" }
 # Omit web-only WOFF2 font slices and desktop egui/wgpu on iOS; SwiftUI uses the 5 native TTF fonts + 7 HiDPI PNG plates.
 aidadx_ui = { path = "../aidadx_ui", default-features = false }
 serde = { version = "1", features = ["derive"] }

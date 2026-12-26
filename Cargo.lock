@@ -95,6 +95,7 @@ name = "aidadx_ios"
 version = "0.1.0"
 dependencies = [
  "aidadx_core",
+ "aidadx_train_client",
  "aidadx_ui",
  "hound",
  "serde",
