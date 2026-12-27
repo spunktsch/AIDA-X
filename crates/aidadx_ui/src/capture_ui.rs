@@ -100,7 +100,38 @@ impl<'a> AidaCaptureDrawer<'a> {
                                 }),
                         );
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui.button("Close").clicked() {
+                            let (close_rect, close_resp) =
+                                ui.allocate_exact_size(Vec2::splat(26.0), egui::Sense::click());
+                            ui.painter().rect_filled(
+                                close_rect,
+                                Rounding::same(4.0),
+                                if close_resp.hovered() {
+                                    Color32::from_rgb(0x2D, 0x2E, 0x29)
+                                } else {
+                                    SLOT_RECESS.to_color32()
+                                },
+                            );
+                            ui.painter().rect_stroke(
+                                close_rect,
+                                Rounding::same(4.0),
+                                Stroke::new(1.0_f32, SLOT_BORDER.to_color32()),
+                            );
+                            let xc = close_rect.center();
+                            let xr = 4.5_f32;
+                            let x_col = if close_resp.hovered() {
+                                SILKSCREEN_IVORY.to_color32()
+                            } else {
+                                SILKSCREEN_MUTED.to_color32()
+                            };
+                            ui.painter().line_segment(
+                                [Pos2::new(xc.x - xr, xc.y - xr), Pos2::new(xc.x + xr, xc.y + xr)],
+                                Stroke::new(1.5_f32, x_col),
+                            );
+                            ui.painter().line_segment(
+                                [Pos2::new(xc.x + xr, xc.y - xr), Pos2::new(xc.x - xr, xc.y + xr)],
+                                Stroke::new(1.5_f32, x_col),
+                            );
+                            if close_resp.on_hover_text("Close Capture Studio").clicked() {
                                 model.capture.drawer_open = false;
                             }
                         });

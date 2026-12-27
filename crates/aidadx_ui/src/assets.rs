@@ -209,19 +209,19 @@ impl FilmstripDescriptor {
     }
 }
 
-/// 64-frame (8×8 grid, 128×128 px/frame -> 1024×1024 RGBA) 3D-lit cream-ivory Bakelite
-/// rotary knob filmstrip with fixed top-left studio lighting, raymarched flute shadows,
-/// cavity AO, and 3D recessed pointer groove/triangle.
+/// 81-frame (9×9 grid, native 256×256 px/frame -> 2304×2304 RGBA) zero-averaging harmonic-delit
+/// cream-ivory Bakelite rotary knob sprite sheet (`-135°..+135°`, `3.375°`/step) with stationary
+/// world-space studio lighting and directional cast shadow.
 pub static KNOB_CREAM_FILMSTRIP: FilmstripDescriptor = FilmstripDescriptor {
-    name: "knob-cream-filmstrip",
-    relative_path: "docs/ui-preview/plates/knob-cream-filmstrip.png",
-    sheet_width: 1024,
-    sheet_height: 1024,
-    cols: 8,
-    rows: 8,
-    frame_count: 64,
-    frame_size: 128,
-    png_bytes: include_bytes!("../../../docs/ui-preview/plates/knob-cream-filmstrip.png"),
+    name: "knob-cream-strip",
+    relative_path: "docs/ui-preview/plates/knob-cream-strip.png",
+    sheet_width: 2304,
+    sheet_height: 2304,
+    cols: 9,
+    rows: 9,
+    frame_count: 81,
+    frame_size: 256,
+    png_bytes: include_bytes!("../../../docs/ui-preview/plates/knob-cream-strip.png"),
 };
 
 /// Identifier for canonical vector brand SVG assets in `graphics/`.

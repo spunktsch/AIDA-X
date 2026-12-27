@@ -452,7 +452,8 @@ public struct AidaAmpHeadView: View {
                                         scaleStyle: .centerZero,
                                         dialSize: knobSize,
                                         compactMode: !isIpadPortrait,
-                                        tooltipOnlyReadout: true
+                                        tooltipOnlyReadout: true,
+                                        style: .creamBakelite
                                     )
                                     .frame(maxWidth: .infinity)
 
@@ -466,7 +467,8 @@ public struct AidaAmpHeadView: View {
                                         label: "PARAM 1",
                                         dialSize: knobSize,
                                         compactMode: !isIpadPortrait,
-                                        tooltipOnlyReadout: true
+                                        tooltipOnlyReadout: true,
+                                        style: .creamBakelite
                                     )
                                     .frame(maxWidth: .infinity)
 
@@ -476,7 +478,8 @@ public struct AidaAmpHeadView: View {
                                         label: "PARAM 2",
                                         dialSize: knobSize,
                                         compactMode: !isIpadPortrait,
-                                        tooltipOnlyReadout: true
+                                        tooltipOnlyReadout: true,
+                                        style: .creamBakelite
                                     )
                                     .frame(maxWidth: .infinity)
                                 }
@@ -527,7 +530,8 @@ public struct AidaAmpHeadView: View {
                                         scaleStyle: .centerZero,
                                         dialSize: knobSize,
                                         compactMode: !isIpadPortrait,
-                                        tooltipOnlyReadout: true
+                                        tooltipOnlyReadout: true,
+                                        style: .creamBakelite
                                     )
                                     .frame(maxWidth: .infinity)
 
@@ -538,7 +542,8 @@ public struct AidaAmpHeadView: View {
                                         scaleStyle: .centerZero,
                                         dialSize: knobSize,
                                         compactMode: !isIpadPortrait,
-                                        tooltipOnlyReadout: true
+                                        tooltipOnlyReadout: true,
+                                        style: .creamBakelite
                                     )
                                     .frame(maxWidth: .infinity)
 
@@ -549,7 +554,8 @@ public struct AidaAmpHeadView: View {
                                         scaleStyle: .centerZero,
                                         dialSize: knobSize,
                                         compactMode: !isIpadPortrait,
-                                        tooltipOnlyReadout: true
+                                        tooltipOnlyReadout: true,
+                                        style: .creamBakelite
                                     )
                                     .frame(maxWidth: .infinity)
                                 }
@@ -579,7 +585,8 @@ public struct AidaAmpHeadView: View {
                                             scaleStyle: .centerZero,
                                             dialSize: knobSize,
                                             compactMode: !isIpadPortrait,
-                                            tooltipOnlyReadout: true
+                                            tooltipOnlyReadout: true,
+                                            style: .creamBakelite
                                         )
                                         .frame(maxWidth: .infinity)
 
@@ -590,7 +597,8 @@ public struct AidaAmpHeadView: View {
                                             scaleStyle: .centerZero,
                                             dialSize: knobSize,
                                             compactMode: !isIpadPortrait,
-                                            tooltipOnlyReadout: true
+                                            tooltipOnlyReadout: true,
+                                            style: .creamBakelite
                                         )
                                         .frame(maxWidth: .infinity)
 
@@ -605,7 +613,8 @@ public struct AidaAmpHeadView: View {
                                             scaleStyle: .centerZero,
                                             dialSize: knobSize,
                                             compactMode: !isIpadPortrait,
-                                            tooltipOnlyReadout: true
+                                            tooltipOnlyReadout: true,
+                                            style: .creamBakelite
                                         )
                                         .frame(maxWidth: .infinity)
                                     }
@@ -1286,13 +1295,13 @@ public struct AidaAmpHeadView: View {
             .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(AidaTheme.slotBorder, lineWidth: 1))
 
             HStack(spacing: 14) {
-                AidaTouchRotaryKnob(viewModel: viewModel, addr: .inLevel, label: "INPUT", scaleStyle: .centerZero, dialSize: 66)
+                AidaTouchRotaryKnob(viewModel: viewModel, addr: .inLevel, label: "INPUT", scaleStyle: .centerZero, dialSize: 66, style: .creamBakelite)
                     .frame(maxWidth: .infinity)
-                AidaTouchRotaryKnob(viewModel: viewModel, addr: .param1, label: "PARAM 1", dialSize: 66)
+                AidaTouchRotaryKnob(viewModel: viewModel, addr: .param1, label: "PARAM 1", dialSize: 66, style: .creamBakelite)
                     .frame(maxWidth: .infinity)
-                AidaTouchRotaryKnob(viewModel: viewModel, addr: .param2, label: "PARAM 2", dialSize: 66)
+                AidaTouchRotaryKnob(viewModel: viewModel, addr: .param2, label: "PARAM 2", dialSize: 66, style: .creamBakelite)
                     .frame(maxWidth: .infinity)
-                AidaTouchRotaryKnob(viewModel: viewModel, addr: .outLevel, label: "OUTPUT", scaleStyle: .centerZero, dialSize: 66)
+                AidaTouchRotaryKnob(viewModel: viewModel, addr: .outLevel, label: "OUTPUT", scaleStyle: .centerZero, dialSize: 66, style: .creamBakelite)
                     .frame(maxWidth: .infinity)
             }
             .padding(.vertical, 4)

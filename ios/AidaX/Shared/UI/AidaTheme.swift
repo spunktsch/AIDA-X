@@ -136,7 +136,7 @@ public enum AidaTheme {
 
     private static let fontLock = NSLock()
     nonisolated(unsafe) private static var cachedPlates: [HardwarePlate: UIImage] = [:]
-    nonisolated(unsafe) private static var cachedKnobFilmstripFrames: [UIImage]?
+    nonisolated(unsafe) private static var cachedKnobSpriteSheet: CGImage?
     nonisolated(unsafe) private static var fontsRegistered = false
     nonisolated(unsafe) private static var registeredFontPostScriptNames: [UInt8: String] = [:]
 
@@ -173,49 +173,22 @@ public enum AidaTheme {
         return UIImage()
     }
 
-    /// Returns the pre-sliced world-space-lit frame (`0..63`, 8×8 grid of 128×128 px frames)
-    /// from `knob-cream-filmstrip.png` for a normalized knob value in `0.0...1.0`.
-    /// Frames are lazily cropped once from the single backing `CGImage` for O(1) 120 Hz drag lookups.
+    /// Returns the single GPU-resident `CGImage` for `knob-cream-strip.png` (9×9 = 81 frames,
+    /// native 256×256 px/frame -> 2304×2304) from `Assets.xcassets`.
+    /// Consumed by `AidaSpriteKnobLayerView` via `CALayer.contentsRect` for locked 120 fps playback.
     @MainActor
-    public static func knobFilmstripFrame(normalized: Double) -> UIImage? {
-        if cachedKnobFilmstripFrames == nil {
-            let bundle = Bundle(for: AidaAudioUnit.self)
-            var sheet: UIImage? = UIImage(named: "knob-cream-filmstrip", in: bundle, compatibleWith: nil)
-                ?? UIImage(named: "knob-cream-filmstrip", in: .main, compatibleWith: nil)
-            if sheet == nil {
-                var ptr: UnsafePointer<UInt8>?
-                var len: Int = 0
-                if aidadx_ios_knob_filmstrip_png(&ptr, &len), let ptr, len > 0 {
-                    let data = Data(bytes: ptr, count: len)
-                    sheet = UIImage(data: data, scale: 1.0)
-                }
-            }
-            if let cgSheet = sheet?.cgImage {
-                let cols = 8
-                let rows = 8
-                let cellW = cgSheet.width / cols
-                let cellH = cgSheet.height / rows
-                if cellW > 0 && cellH > 0 {
-                    var frames: [UIImage] = []
-                    frames.reserveCapacity(cols * rows)
-                    for idx in 0..<(cols * rows) {
-                        let col = idx % cols
-                        let row = idx / cols
-                        let rect = CGRect(x: col * cellW, y: row * cellH, width: cellW, height: cellH)
-                        if let cropped = cgSheet.cropping(to: rect) {
-                            frames.append(UIImage(cgImage: cropped, scale: 2.0, orientation: .up))
-                        }
-                    }
-                    if frames.count == cols * rows {
-                        cachedKnobFilmstripFrames = frames
-                    }
-                }
-            }
+    public static func knobSpriteSheet() -> CGImage? {
+        if let hit = cachedKnobSpriteSheet {
+            return hit
         }
-        guard let frames = cachedKnobFilmstripFrames, !frames.isEmpty else { return nil }
-        let clamped = min(max(normalized, 0.0), 1.0)
-        let idx = min(max(Int((clamped * Double(frames.count - 1)).rounded()), 0), frames.count - 1)
-        return frames[idx]
+        let bundle = Bundle(for: AidaAudioUnit.self)
+        let sheet: UIImage? = UIImage(named: "knob-cream-strip", in: bundle, compatibleWith: nil)
+            ?? UIImage(named: "knob-cream-strip", in: .main, compatibleWith: nil)
+        if let cg = sheet?.cgImage {
+            cachedKnobSpriteSheet = cg
+            return cg
+        }
+        return nil
     }
 
     /// Registers all 5 embedded TrueType fonts (`Lexend`, `Public Sans`, `Barlow Condensed`

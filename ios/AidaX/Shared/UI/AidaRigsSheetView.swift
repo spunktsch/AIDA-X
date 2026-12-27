@@ -106,8 +106,17 @@ public struct AidaRigsSheetView: View {
             )
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button("Done") { onDismiss() }
-                        .foregroundStyle(AidaTheme.acidLimeFocus)
+                    Button {
+                        onDismiss()
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(AidaTheme.silkscreenIvory)
+                            .frame(width: 30, height: 30)
+                            .background(AidaTheme.slotRecess, in: RoundedRectangle(cornerRadius: 6))
+                            .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(AidaTheme.slotBorder, lineWidth: 1))
+                    }
+                    .accessibilityLabel("Close")
                 }
             }
             .alert("Rename Rig", isPresented: Binding(

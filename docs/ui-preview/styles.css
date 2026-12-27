@@ -784,9 +784,9 @@ button.chain-stage-btn[aria-pressed="false"] .node-text {
   height: 100%;
   display: block;
   pointer-events: none;
-  background-image: url("plates/knob-cream-filmstrip.png");
+  background-image: url("plates/knob-cream-strip.png");
   background-repeat: no-repeat;
-  background-size: 800% 800%;
+  background-size: 900% 900%;
   background-position: var(--fx, 0%) var(--fy, 0%);
 }
 

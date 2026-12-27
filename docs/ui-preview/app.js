@@ -219,11 +219,11 @@
 
       const sprite = el.querySelector(".knob-plate-sprite");
       if (sprite) {
-        const frameIdx = Math.round(clamp(norm, 0, 1) * 63);
-        const col = frameIdx % 8;
-        const row = Math.floor(frameIdx / 8);
-        sprite.style.setProperty("--fx", `${((col / 7) * 100).toFixed(4)}%`);
-        sprite.style.setProperty("--fy", `${((row / 7) * 100).toFixed(4)}%`);
+        const frameIdx = Math.round(clamp(norm, 0, 1) * 80);
+        const col = frameIdx % 9;
+        const row = Math.floor(frameIdx / 9);
+        sprite.style.setProperty("--fx", `${((col / 8) * 100).toFixed(4)}%`);
+        sprite.style.setProperty("--fy", `${((row / 8) * 100).toFixed(4)}%`);
       }
 
       const readout = el.querySelector(".knob-readout");
@@ -236,7 +236,7 @@
     jewelOff: "plates/pilot-jewel-off.png",
     swUp: "plates/bat-switch-up.png",
     swDown: "plates/bat-switch-down.png",
-    knob: "plates/knob-cream-filmstrip.png"
+    knob: "plates/knob-cream-strip.png"
   };
 
   Object.values(PLATE_PATHS).forEach((src) => {

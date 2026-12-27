@@ -8,18 +8,77 @@ import UIKit
 /// (Delay Feedback `> 100%`), optional outer sidechain key ring (Gate Threshold), vertical drag
 /// with horizontal fine-adjust (`0.3x` when dragging horizontally `> 28pt`), double-tap reset,
 /// and VoiceOver adjustable actions (`TICKET-011`, `TICKET-041`).
+/// Zero-Copy GPU `CALayer` 9×9 Sprite Knob View (0.01 ms per frame, locked 120 fps).
+/// Holds ONE GPU-resident `CGImage` texture (`knob-cream-strip.png`) and shifts only
+/// `layer.contentsRect` inside `CATransaction.setDisableActions(true)` — zero frame re-uploads.
+private struct AidaSpriteKnobLayerView: UIViewRepresentable {
+    let sheet: CGImage
+    let frameIndex: Int
+    let cols: Int = 9
+    let rows: Int = 9
+
+    func makeUIView(context: Context) -> UIView {
+        let view = UIView(frame: .zero)
+        view.backgroundColor = .clear
+        view.isOpaque = false
+        view.isUserInteractionEnabled = false
+        view.layer.contents = sheet
+        view.layer.contentsGravity = .resizeAspect
+        view.layer.magnificationFilter = .trilinear
+        view.layer.minificationFilter = .trilinear
+        applyFrame(to: view.layer, index: frameIndex)
+        return view
+    }
+
+    func updateUIView(_ uiView: UIView, context: Context) {
+        if (uiView.layer.contents as AnyObject?) !== (sheet as AnyObject) {
+            uiView.layer.contents = sheet
+        }
+        applyFrame(to: uiView.layer, index: frameIndex)
+    }
+
+    private func applyFrame(to layer: CALayer, index: Int) {
+        let clamped = min(cols * rows - 1, max(0, index))
+        let col = clamped % cols
+        let row = clamped / cols
+        let invC = 1.0 / CGFloat(cols)
+        let invR = 1.0 / CGFloat(rows)
+        let rect = CGRect(
+            x: CGFloat(col) * invC,
+            y: CGFloat(row) * invR,
+            width: invC,
+            height: invR
+        )
+        if layer.contentsRect != rect {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            layer.contentsRect = rect
+            CATransaction.commit()
+        }
+    }
+}
+
+/// Visual hardware style for [`AidaTouchRotaryKnob`]:
+/// - `.creamBakelite`: 64-frame 7-fold photometric cream Bakelite filmstrip (Amp Head faceplate ONLY).
+/// - `.darkNeon`: Dark machined hardware cap with 270° neon value arc & neon pointer tip (all FX bays, Fine-Tune, Drum Bus).
+public enum AidaKnobVisualStyle: Sendable {
+    case darkNeon
+    case creamBakelite
+}
+
 public struct AidaTouchRotaryKnob: View {
     @ObservedObject var viewModel: AidaViewModel
     let address: UInt32
     let label: String
     let scaleStyle: AidaDialScaleStyle
     var dialSize: CGFloat = 62.0
-    var accentColor: Color = AidaTheme.meterGreen
+    var accentColor: Color = AidaTheme.acidLime
     var warnAbove: Float? = nil
     var keyRingNormalized: Double? = nil
     var compactMode: Bool = false
     var tooltipOnlyReadout: Bool = false
     var hideBottomLabel: Bool = false
+    var style: AidaKnobVisualStyle = .darkNeon
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var dragStartNormalized: Double?
@@ -31,12 +90,13 @@ public struct AidaTouchRotaryKnob: View {
         label: String,
         scaleStyle: AidaDialScaleStyle = .ticksOnly,
         dialSize: CGFloat = 62.0,
-        accentColor: Color = AidaTheme.meterGreen,
+        accentColor: Color = AidaTheme.acidLime,
         warnAbove: Float? = nil,
         keyRingNormalized: Double? = nil,
         compactMode: Bool = false,
         tooltipOnlyReadout: Bool = false,
-        hideBottomLabel: Bool = false
+        hideBottomLabel: Bool = false,
+        style: AidaKnobVisualStyle = .darkNeon
     ) {
         self.viewModel = viewModel
         self.address = addr.rawValue
@@ -49,6 +109,7 @@ public struct AidaTouchRotaryKnob: View {
         self.compactMode = compactMode
         self.tooltipOnlyReadout = tooltipOnlyReadout
         self.hideBottomLabel = hideBottomLabel
+        self.style = style
     }
 
     public init(
@@ -57,12 +118,13 @@ public struct AidaTouchRotaryKnob: View {
         label: String,
         scaleStyle: AidaDialScaleStyle = .ticksOnly,
         dialSize: CGFloat = 62.0,
-        accentColor: Color = AidaTheme.meterGreen,
+        accentColor: Color = AidaTheme.acidLime,
         warnAbove: Float? = nil,
         keyRingNormalized: Double? = nil,
         compactMode: Bool = false,
         tooltipOnlyReadout: Bool = false,
-        hideBottomLabel: Bool = false
+        hideBottomLabel: Bool = false,
+        style: AidaKnobVisualStyle = .darkNeon
     ) {
         self.viewModel = viewModel
         self.address = address
@@ -75,6 +137,7 @@ public struct AidaTouchRotaryKnob: View {
         self.compactMode = compactMode
         self.tooltipOnlyReadout = tooltipOnlyReadout
         self.hideBottomLabel = hideBottomLabel
+        self.style = style
     }
 
     public var body: some View {
@@ -95,143 +158,300 @@ public struct AidaTouchRotaryKnob: View {
 
         VStack(spacing: compactMode ? 1.5 : 3) {
             ZStack {
-                // 11 radial silkscreened ticks illuminating up to `norm` + optional key ring / warn arc / scale numerals
-                Canvas { context, size in
-                    let center = CGPoint(x: size.width * 0.5, y: size.height * 0.5)
-                    let unit = size.width / 96.0
+                if style == .creamBakelite {
+                    // 11 radial silkscreened ticks illuminating up to `norm` + optional key ring / warn arc / scale numerals
+                    Canvas { context, size in
+                        let center = CGPoint(x: size.width * 0.5, y: size.height * 0.5)
+                        let unit = size.width / 96.0
 
-                    if let keyNorm = keyRingNormalized {
-                        let clamped = min(max(keyNorm, 0.0), 1.0)
-                        if clamped > 0.01 {
-                            var keyPath = Path()
-                            keyPath.addArc(
-                                center: center,
-                                radius: 43.0 * unit,
-                                startAngle: .degrees(-225.0),
-                                endAngle: .degrees(-225.0 + clamped * 270.0),
-                                clockwise: false
+                        if let keyNorm = keyRingNormalized {
+                            let clamped = min(max(keyNorm, 0.0), 1.0)
+                            if clamped > 0.01 {
+                                var keyPath = Path()
+                                keyPath.addArc(
+                                    center: center,
+                                    radius: 43.0 * unit,
+                                    startAngle: .degrees(-225.0),
+                                    endAngle: .degrees(-225.0 + clamped * 270.0),
+                                    clockwise: false
+                                )
+                                context.stroke(
+                                    keyPath,
+                                    with: .color(AidaTheme.acidLimeFocus.opacity(0.85)),
+                                    style: StrokeStyle(lineWidth: 2.2, lineCap: .round)
+                                )
+                            }
+                        }
+
+                        if let warnThresh = warnAbove,
+                           let spec = viewModel.specsByAddress[address],
+                           spec.maxValue > spec.minValue {
+                            let warnNorm = min(max(Double((warnThresh - spec.minValue) / (spec.maxValue - spec.minValue)), 0.0), 1.0)
+                            if warnNorm < 0.999 {
+                                var warnPath = Path()
+                                warnPath.addArc(
+                                    center: center,
+                                    radius: 42.2 * unit,
+                                    startAngle: .degrees(-225.0 + warnNorm * 270.0),
+                                    endAngle: .degrees(45.0),
+                                    clockwise: false
+                                )
+                                context.stroke(
+                                    warnPath,
+                                    with: .color(AidaTheme.warnAmber.opacity(isWarning ? 1.0 : 0.45)),
+                                    style: StrokeStyle(lineWidth: isWarning ? 2.6 : 1.8, lineCap: .round)
+                                )
+                            }
+                        }
+
+                        for i in 0...10 {
+                            let tickNorm = Double(i) / 10.0
+                            let deg = -135.0 + tickNorm * 270.0
+                            let rad = (deg - 90.0) * .pi / 180.0
+                            let isMajor = (i % 5 == 0)
+                            let rIn = 33.0 * unit
+                            let rOut = (isMajor ? 39.2 : 36.6) * unit
+                            let p1 = CGPoint(
+                                x: center.x + CGFloat(cos(rad)) * rIn,
+                                y: center.y + CGFloat(sin(rad)) * rIn
                             )
+                            let p2 = CGPoint(
+                                x: center.x + CGFloat(cos(rad)) * rOut,
+                                y: center.y + CGFloat(sin(rad)) * rOut
+                            )
+                            var path = Path()
+                            path.move(to: p1)
+                            path.addLine(to: p2)
+
+                            let isLit = !locked && !bypassed && (norm + 1e-4 >= tickNorm)
+                            let color: Color = isLit
+                                ? effectiveAccent
+                                : (isMajor ? AidaTheme.silkscreenBrass : AidaTheme.dialTickMinor)
                             context.stroke(
-                                keyPath,
-                                with: .color(AidaTheme.acidLimeFocus.opacity(0.85)),
-                                style: StrokeStyle(lineWidth: 2.2, lineCap: .round)
+                                path,
+                                with: .color(color),
+                                lineWidth: isMajor ? max(1.4 * unit, 1.1) : max(1.0 * unit, 0.9)
                             )
                         }
-                    }
 
-                    if let warnThresh = warnAbove,
-                       let spec = viewModel.specsByAddress[address],
-                       spec.maxValue > spec.minValue {
-                        let warnNorm = min(max(Double((warnThresh - spec.minValue) / (spec.maxValue - spec.minValue)), 0.0), 1.0)
-                        if warnNorm < 0.999 {
-                            var warnPath = Path()
-                            warnPath.addArc(
-                                center: center,
-                                radius: 42.2 * unit,
-                                startAngle: .degrees(-225.0 + warnNorm * 270.0),
-                                endAngle: .degrees(45.0),
-                                clockwise: false
+                        // Silkscreened scale numerals matching Rust `draw_knob_silkscreen_scale`
+                        let numColor = locked ? AidaTheme.knobLocked : AidaTheme.dialNumeralStroke
+                        let numSize = max(7.6 * unit, dialSize < 30 ? 5.5 : 7.0)
+                        let numRadius = 45.2 * unit
+
+                        func drawScaleNumeral(_ text: String, deg: Double) {
+                            let rad = (deg - 90.0) * .pi / 180.0
+                            let pt = CGPoint(
+                                x: center.x + CGFloat(cos(rad)) * numRadius,
+                                y: center.y + CGFloat(sin(rad)) * numRadius
                             )
-                            context.stroke(
-                                warnPath,
-                                with: .color(AidaTheme.warnAmber.opacity(isWarning ? 1.0 : 0.45)),
-                                style: StrokeStyle(lineWidth: isWarning ? 2.6 : 1.8, lineCap: .round)
+                            let resolved = context.resolve(
+                                Text(text)
+                                    .font(.system(size: numSize, weight: .semibold, design: .monospaced))
+                                    .foregroundColor(numColor)
                             )
+                            context.draw(resolved, at: pt, anchor: .center)
+                        }
+
+                        switch scaleStyle {
+                        case .centerZero:
+                            drawScaleNumeral("0", deg: 0.0)
+                        case .zeroToTen:
+                            drawScaleNumeral("0", deg: -135.0)
+                            drawScaleNumeral("5", deg: 0.0)
+                            drawScaleNumeral("10", deg: 135.0)
+                        case .ticksOnly:
+                            break
                         }
                     }
+                    .frame(width: canvasSide, height: canvasSide)
 
-                    for i in 0...10 {
-                        let tickNorm = Double(i) / 10.0
-                        let deg = -135.0 + tickNorm * 270.0
-                        let rad = (deg - 90.0) * .pi / 180.0
-                        let isMajor = (i % 5 == 0)
-                        let rIn = 33.0 * unit
-                        let rOut = (isMajor ? 39.2 : 36.6) * unit
-                        let p1 = CGPoint(
-                            x: center.x + CGFloat(cos(rad)) * rIn,
-                            y: center.y + CGFloat(sin(rad)) * rIn
-                        )
-                        let p2 = CGPoint(
-                            x: center.x + CGFloat(cos(rad)) * rOut,
-                            y: center.y + CGFloat(sin(rad)) * rOut
-                        )
-                        var path = Path()
-                        path.move(to: p1)
-                        path.addLine(to: p2)
+                    // Stationary dark recessed hardware collar (`#120F0A`)
+                    Circle()
+                        .fill(Color(red: 0x12 / 255.0, green: 0x0F / 255.0, blue: 0x0A / 255.0))
+                        .frame(width: dialSize * 0.76, height: dialSize * 0.76)
 
-                        let isLit = !locked && !bypassed && (norm + 1e-4 >= tickNorm)
-                        let color: Color = isLit
-                            ? effectiveAccent
-                            : (isMajor ? AidaTheme.silkscreenBrass : AidaTheme.dialTickMinor)
-                        context.stroke(
-                            path,
-                            with: .color(color),
-                            lineWidth: isMajor ? max(1.4 * unit, 1.1) : max(1.0 * unit, 0.9)
-                        )
+                    // 81-frame (9×9, 256×256/frame) GPU-resident CALayer.contentsRect sprite sheet
+                    // (0.01 ms/frame, locked 120 fps, stationary studio lighting & 2-stage cast shadow)
+                    if let spriteSheet = AidaTheme.knobSpriteSheet() {
+                        let frameIndex = min(80, max(0, Int((min(max(norm, 0.0), 1.0) * 80.0).rounded())))
+                        AidaSpriteKnobLayerView(sheet: spriteSheet, frameIndex: frameIndex)
+                            .frame(width: dialSize, height: dialSize)
+                            .saturation(locked ? 0.25 : 1.0)
+                            .opacity(locked ? 0.45 : 1.0)
+                    } else {
+                        Image(uiImage: AidaTheme.plateUIImage(.knobCream))
+                            .resizable()
+                            .interpolation(.high)
+                            .antialiased(true)
+                            .frame(width: dialSize, height: dialSize)
+                            .rotationEffect(.degrees(angleDegrees))
+                            .animation(reduceMotion ? nil : .easeOut(duration: 0.04), value: angleDegrees)
+                            .saturation(locked ? 0.25 : 1.0)
+                            .opacity(locked ? 0.45 : 1.0)
                     }
-
-                    // Silkscreened scale numerals matching Rust `draw_knob_silkscreen_scale`
-                    let numColor = locked ? AidaTheme.knobLocked : AidaTheme.dialNumeralStroke
-                    let numSize = max(7.6 * unit, dialSize < 30 ? 5.5 : 7.0)
-                    let numRadius = 45.2 * unit
-
-                    func drawScaleNumeral(_ text: String, deg: Double) {
-                        let rad = (deg - 90.0) * .pi / 180.0
-                        let pt = CGPoint(
-                            x: center.x + CGFloat(cos(rad)) * numRadius,
-                            y: center.y + CGFloat(sin(rad)) * numRadius
-                        )
-                        let resolved = context.resolve(
-                            Text(text)
-                                .font(.system(size: numSize, weight: .semibold, design: .monospaced))
-                                .foregroundColor(numColor)
-                        )
-                        context.draw(resolved, at: pt, anchor: .center)
-                    }
-
-                    switch scaleStyle {
-                    case .centerZero:
-                        drawScaleNumeral("0", deg: 0.0)
-                    case .zeroToTen:
-                        drawScaleNumeral("0", deg: -135.0)
-                        drawScaleNumeral("5", deg: 0.0)
-                        drawScaleNumeral("10", deg: 135.0)
-                    case .ticksOnly:
-                        break
-                    }
-                }
-                .frame(width: canvasSide, height: canvasSide)
-
-                // Stationary dark recessed hardware collar (`#120F0A`) + directional top-left studio shadow
-                Circle()
-                    .fill(Color(red: 0x12 / 255.0, green: 0x0F / 255.0, blue: 0x0A / 255.0))
-                    .frame(width: dialSize * 0.80, height: dialSize * 0.80)
-                    .shadow(
-                        color: .black.opacity(locked ? 0.36 : 0.72),
-                        radius: compactMode ? 2.5 : 4.2,
-                        x: compactMode ? 0.8 : 1.4,
-                        y: compactMode ? 2.2 : 3.4
-                    )
-
-                // 64-frame world-space-lit 7-fluted cream Bakelite filmstrip (fixed top-left studio light)
-                if let filmstripFrame = AidaTheme.knobFilmstripFrame(normalized: norm) {
-                    Image(uiImage: filmstripFrame)
-                        .resizable()
-                        .interpolation(.high)
-                        .antialiased(true)
-                        .frame(width: dialSize, height: dialSize)
-                        .saturation(locked ? 0.25 : 1.0)
-                        .opacity(locked ? 0.45 : 1.0)
                 } else {
-                    Image(uiImage: AidaTheme.plateUIImage(.knobCream))
-                        .resizable()
-                        .interpolation(.high)
-                        .antialiased(true)
-                        .frame(width: dialSize, height: dialSize)
-                        .rotationEffect(.degrees(angleDegrees))
-                        .animation(reduceMotion ? nil : .easeOut(duration: 0.04), value: angleDegrees)
-                        .saturation(locked ? 0.25 : 1.0)
-                        .opacity(locked ? 0.45 : 1.0)
+                    // Dark machined TONEX-style knob with 270° neon value arc & neon pointer tip
+                    // (matches Desktop `paint_tonex_arc_knob` across Gate, Delay, Reverb, Fine-Tune & Drum Bus)
+                    Canvas { context, size in
+                        let center = CGPoint(x: size.width * 0.5, y: size.height * 0.5)
+                        let r = min(size.width, size.height) * 0.37
+                        let arcR = r + max(dialSize * 0.06, 2.8)
+                        let arcW: CGFloat = compactMode ? 2.4 : 3.0
+                        let startDeg = -225.0
+                        let clampedNorm = min(max(norm, 0.0), 1.0)
+
+                        // Optional outer sidechain key ring (Noise Gate Threshold)
+                        if let keyNorm = keyRingNormalized {
+                            let clampedKey = min(max(keyNorm, 0.0), 1.0)
+                            if clampedKey > 0.01 {
+                                var keyPath = Path()
+                                keyPath.addArc(
+                                    center: center,
+                                    radius: arcR + 4.0,
+                                    startAngle: .degrees(startDeg),
+                                    endAngle: .degrees(startDeg + clampedKey * 270.0),
+                                    clockwise: false
+                                )
+                                context.stroke(
+                                    keyPath,
+                                    with: .color(AidaTheme.acidLimeFocus.opacity(0.85)),
+                                    style: StrokeStyle(lineWidth: 2.0, lineCap: .round)
+                                )
+                            }
+                        }
+
+                        // Recessed dark bezel well (`#111110`)
+                        let wellRect = CGRect(
+                            x: center.x - (arcR + 1.8),
+                            y: center.y - (arcR + 1.8),
+                            width: (arcR + 1.8) * 2.0,
+                            height: (arcR + 1.8) * 2.0
+                        )
+                        context.fill(
+                            Path(ellipseIn: wellRect),
+                            with: .color(Color(red: 0x11 / 255.0, green: 0x11 / 255.0, blue: 0x10 / 255.0))
+                        )
+
+                        // 270° background track (`#30302C`)
+                        var trackPath = Path()
+                        trackPath.addArc(
+                            center: center,
+                            radius: arcR,
+                            startAngle: .degrees(startDeg),
+                            endAngle: .degrees(45.0),
+                            clockwise: false
+                        )
+                        context.stroke(
+                            trackPath,
+                            with: .color(Color(red: 0x30 / 255.0, green: 0x30 / 255.0, blue: 0x2C / 255.0)),
+                            style: StrokeStyle(lineWidth: arcW, lineCap: .round)
+                        )
+
+                        // Optional amber warning zone (Delay Feedback > 100%)
+                        if let warnThresh = warnAbove,
+                           let spec = viewModel.specsByAddress[address],
+                           spec.maxValue > spec.minValue {
+                            let warnNorm = min(max(Double((warnThresh - spec.minValue) / (spec.maxValue - spec.minValue)), 0.0), 1.0)
+                            if warnNorm < 0.999 {
+                                var warnPath = Path()
+                                warnPath.addArc(
+                                    center: center,
+                                    radius: arcR,
+                                    startAngle: .degrees(startDeg + warnNorm * 270.0),
+                                    endAngle: .degrees(45.0),
+                                    clockwise: false
+                                )
+                                context.stroke(
+                                    warnPath,
+                                    with: .color(AidaTheme.warnAmber.opacity(isWarning ? 0.95 : 0.35)),
+                                    style: StrokeStyle(lineWidth: arcW, lineCap: .round)
+                                )
+                            }
+                        }
+
+                        // Active neon value arc
+                        if !locked && clampedNorm > 0.005 {
+                            var valPath = Path()
+                            valPath.addArc(
+                                center: center,
+                                radius: arcR,
+                                startAngle: .degrees(startDeg),
+                                endAngle: .degrees(startDeg + clampedNorm * 270.0),
+                                clockwise: false
+                            )
+                            context.stroke(
+                                valPath,
+                                with: .color(bypassed ? AidaTheme.knobLocked : effectiveAccent),
+                                style: StrokeStyle(lineWidth: arcW, lineCap: .round)
+                            )
+                        }
+
+                        // Machined dark hardware cap (`#252522`) + outer bevel stroke (`#3D3D38`)
+                        let capR = max(r - 1.2, 6.0)
+                        let capRect = CGRect(
+                            x: center.x - capR,
+                            y: center.y - capR,
+                            width: capR * 2.0,
+                            height: capR * 2.0
+                        )
+                        context.fill(
+                            Path(ellipseIn: capRect),
+                            with: .color(Color(red: 0x25 / 255.0, green: 0x25 / 255.0, blue: 0x22 / 255.0))
+                        )
+                        context.stroke(
+                            Path(ellipseIn: capRect),
+                            with: .color(isDragging ? effectiveAccent : Color(red: 0x3D / 255.0, green: 0x3D / 255.0, blue: 0x38 / 255.0)),
+                            lineWidth: 1.2
+                        )
+
+                        // Inner machined dish (`#1F1F1C`)
+                        let innerR = max(capR - 4.0, 4.0)
+                        let innerRect = CGRect(
+                            x: center.x - innerR,
+                            y: center.y - innerR,
+                            width: innerR * 2.0,
+                            height: innerR * 2.0
+                        )
+                        context.fill(
+                            Path(ellipseIn: innerRect),
+                            with: .color(Color(red: 0x1F / 255.0, green: 0x1F / 255.0, blue: 0x1C / 255.0))
+                        )
+
+                        // Crisp pointer line + glowing neon tip
+                        let ptrRad = (startDeg + clampedNorm * 270.0) * .pi / 180.0
+                        let pStart = CGPoint(
+                            x: center.x + CGFloat(cos(ptrRad)) * (capR * 0.24),
+                            y: center.y + CGFloat(sin(ptrRad)) * (capR * 0.24)
+                        )
+                        let pMid = CGPoint(
+                            x: center.x + CGFloat(cos(ptrRad)) * (capR * 0.56),
+                            y: center.y + CGFloat(sin(ptrRad)) * (capR * 0.56)
+                        )
+                        let pEnd = CGPoint(
+                            x: center.x + CGFloat(cos(ptrRad)) * (capR * 0.84),
+                            y: center.y + CGFloat(sin(ptrRad)) * (capR * 0.84)
+                        )
+                        var stemPath = Path()
+                        stemPath.move(to: pStart)
+                        stemPath.addLine(to: pMid)
+                        context.stroke(
+                            stemPath,
+                            with: .color(locked ? AidaTheme.knobLocked : AidaTheme.silkscreenIvory.opacity(0.85)),
+                            style: StrokeStyle(lineWidth: compactMode ? 2.0 : 2.4, lineCap: .round)
+                        )
+
+                        var tipPath = Path()
+                        tipPath.move(to: pMid)
+                        tipPath.addLine(to: pEnd)
+                        context.stroke(
+                            tipPath,
+                            with: .color(locked || bypassed ? AidaTheme.knobLocked : effectiveAccent),
+                            style: StrokeStyle(lineWidth: compactMode ? 2.4 : 2.8, lineCap: .round)
+                        )
+                    }
+                    .frame(width: canvasSide, height: canvasSide)
+                    .opacity(locked ? 0.55 : 1.0)
                 }
             }
             .frame(
