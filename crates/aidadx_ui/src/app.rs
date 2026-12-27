@@ -24,12 +24,13 @@ use crate::theme::{
     FACEPLATE_HEADERS, HEADER_CHARCOAL, METER_GREEN, PILL_ACTIVE_OLIVE, PILL_SURFACE,
     SILKSCREEN_BRASS,
     SILKSCREEN_IVORY, SILKSCREEN_MUTED, SLOT_BORDER, SLOT_BORDER_HOVER, SLOT_RECESS,
-    STAGE_OBSIDIAN, TUNER_IN_TUNE,
+    STAGE_OBSIDIAN,
 };
 use crate::widgets::{
-    draw_gear_icon, draw_tuning_fork_icon, paint_textured_rect_uv, AidaBatSwitch, AidaDelayBay,
-    AidaDrumBay, AidaFineTuneBar, AidaGateDrawer, AidaHeaderFileSlot, AidaKnob, AidaPowerJewel,
-    AidaReverbBay, AidaSignalChainStrip, AidaStandaloneSettingsModal, AidaTunerOverlay,
+    draw_gear_icon, paint_textured_rect_uv, AidaBatSwitch, AidaCabIrDrawer, AidaDelayBay,
+    AidaDrumBay, AidaFineTuneBar, AidaFineTuneDrawer, AidaGateDrawer, AidaHeaderFileSlot, AidaKnob,
+    AidaPowerJewel, AidaReverbBay, AidaSignalChainStrip, AidaStandaloneSettingsModal,
+    AidaTunerOverlay,
 };
 
 /// Named `egui::FontFamily` key for `Lexend` display lettering.
@@ -278,6 +279,10 @@ impl AidaUiApp {
                     model.delay_bay_open = false;
                 } else if model.reverb_bay_open {
                     model.reverb_bay_open = false;
+                } else if model.fine_tune_bay_open {
+                    model.fine_tune_bay_open = false;
+                } else if model.cab_ir_bay_open {
+                    model.cab_ir_bay_open = false;
                 } else if let Some(audio) = &mut model.standalone_audio {
                     audio.settings_open = false;
                 }
@@ -322,6 +327,8 @@ impl AidaUiApp {
         AidaDelayBay::new(&layout).show(ctx, model, sink);
         AidaReverbBay::new(&layout).show(ctx, model, sink);
         AidaGateDrawer::new(&layout).show(ctx, model, sink);
+        AidaFineTuneDrawer::new(&layout).show(ctx, model, sink);
+        AidaCabIrDrawer::new(&layout).show(ctx, model, sink);
         AidaTunerOverlay::new(&layout).show(ctx, model, sink);
 
         if model.params.drums.play || model.drums.telemetry.playing || model.drum_bay_open {
@@ -426,78 +433,109 @@ fn draw_top_header_bar(
     AidaHeaderFileSlot::new(layout, cab_slot_rect, FileSlotKind::CabinetIr, true)
         .show(ui, model, sink);
 
-    // Comp 3 Chromatic Tuner button (`TICKET-028`) positioned cleanly between CAB slot & DRUMS.
+    // Zone 1 `FINE-TUNE ⌄` and `CAB IR ⌄` top drop-down triggers (replacing TUNER, which now lives inline in Zone 4).
     let compact_header = geom.compact_header;
-    let tuner_rect = geom.tuner_rect.to_egui();
-    let tuner_h = tuner_rect.height();
-    let tuner_active = model.params.tuner.active;
-    let tuner_resp = ui.interact(
-        tuner_rect,
-        Id::new("top_tuner_toggle"),
-        Sense::click().union(Sense::focusable_noninteractive()),
-    );
-    let tuner_fill = if tuner_active {
-        PILL_ACTIVE_OLIVE.to_color32()
-    } else {
-        SLOT_RECESS.to_color32()
-    };
-    let tuner_border = if tuner_active {
-        TUNER_IN_TUNE.to_color32()
-    } else if tuner_resp.hovered() {
-        SLOT_BORDER_HOVER.to_color32()
-    } else {
-        SLOT_BORDER.to_color32()
-    };
-    ui.painter()
-        .rect_filled(tuner_rect, Rounding::same(5.0), tuner_fill);
-    ui.painter().rect_stroke(
-        tuner_rect,
-        Rounding::same(5.0),
-        Stroke::new(if tuner_active { 1.25_f32 } else { 1.0_f32 }, tuner_border),
-    );
-    if tuner_resp.has_focus() {
-        ui.painter().rect_stroke(
-            tuner_rect.expand(1.5),
-            Rounding::same(6.0),
-            Stroke::new(1.5_f32, ACID_LIME_BRIGHT.to_color32()),
+    let draw_header_dropdown_trigger = |ui: &mut Ui,
+                                        rect: Rect,
+                                        id: Id,
+                                        label: &str,
+                                        open: bool,
+                                        has_dot: bool,
+                                        hover: &str|
+     -> bool {
+        let resp = ui.interact(
+            rect,
+            id,
+            Sense::click().union(Sense::focusable_noninteractive()),
         );
-    }
-    let fork_col = if tuner_active {
-        TUNER_IN_TUNE.to_color32()
-    } else if tuner_resp.hovered() {
-        SILKSCREEN_IVORY.to_color32()
-    } else {
-        SILKSCREEN_BRASS.to_color32()
-    };
-    draw_tuning_fork_icon(
-        ui.painter(),
-        Pos2::new(
-            tuner_rect.left() + if compact_header { 10.5 } else { 13.0 },
-            tuner_rect.center().y,
-        ),
-        (tuner_h * 0.25).clamp(5.5, 7.0),
-        fork_col,
-    );
-    ui.painter().text(
-        Pos2::new(
-            tuner_rect.left() + if compact_header { 19.0 } else { 23.0 },
-            tuner_rect.center().y,
-        ),
-        Align2::LEFT_CENTER,
-        "TUNER",
-        font_ui(layout.ui_font_px(0.0074)),
-        if tuner_active || tuner_resp.hovered() {
+        let fill = if open {
+            PILL_ACTIVE_OLIVE.to_color32()
+        } else {
+            SLOT_RECESS.to_color32()
+        };
+        let border = if open {
+            ACID_LIME.to_color32()
+        } else if resp.hovered() {
+            SLOT_BORDER_HOVER.to_color32()
+        } else {
+            SLOT_BORDER.to_color32()
+        };
+        let painter = ui.painter();
+        painter.rect_filled(rect, Rounding::same(5.0), fill);
+        painter.rect_stroke(
+            rect,
+            Rounding::same(5.0),
+            Stroke::new(if open { 1.25_f32 } else { 1.0_f32 }, border),
+        );
+        if resp.has_focus() {
+            painter.rect_stroke(
+                rect.expand(1.5),
+                Rounding::same(6.0),
+                Stroke::new(1.5_f32, ACID_LIME_BRIGHT.to_color32()),
+            );
+        }
+        let txt_col = if open || resp.hovered() {
             SILKSCREEN_IVORY.to_color32()
         } else {
             SILKSCREEN_BRASS.to_color32()
-        },
-    );
-    let tuner_resp = tuner_resp.on_hover_text("Chromatic Tuner (T) — click or press T to toggle");
-    if tuner_resp.clicked()
-        || (tuner_resp.has_focus()
-            && ui.input(|i| i.key_pressed(egui::Key::Space) || i.key_pressed(egui::Key::Enter)))
-    {
-        model.toggle_tuner_active(sink);
+        };
+        let chev_x = rect.right() - if compact_header { 8.5 } else { 10.0 };
+        let cy = rect.center().y;
+        let text_left = rect.left() + if has_dot { 12.0 } else { 6.5 };
+        if has_dot {
+            painter.circle_filled(Pos2::new(rect.left() + 6.5, cy), 2.5, METER_GREEN.to_color32());
+        }
+        painter.text(
+            Pos2::new((text_left + chev_x - 4.0) * 0.5, cy),
+            Align2::CENTER_CENTER,
+            label,
+            font_ui(layout.ui_font_px(0.0072)),
+            txt_col,
+        );
+        // Crisp vector chevron pointing down (closed) or up (open)
+        let dy = if open { -2.0_f32 } else { 2.0_f32 };
+        let chev_stroke = Stroke::new(1.4_f32, txt_col);
+        painter.line_segment(
+            [Pos2::new(chev_x - 3.2, cy - dy * 0.55), Pos2::new(chev_x, cy + dy)],
+            chev_stroke,
+        );
+        painter.line_segment(
+            [Pos2::new(chev_x, cy + dy), Pos2::new(chev_x + 3.2, cy - dy * 0.55)],
+            chev_stroke,
+        );
+
+        let resp = resp.on_hover_text(hover);
+        resp.clicked()
+            || (resp.has_focus()
+                && ui.input(|i| {
+                    i.key_pressed(egui::Key::Space) || i.key_pressed(egui::Key::Enter)
+                }))
+    };
+
+    let ft_label = if compact_header { "TRIM" } else { "FINE-TUNE" };
+    if draw_header_dropdown_trigger(
+        ui,
+        geom.fine_tune_rect.to_egui(),
+        Id::new("top_finetune_toggle"),
+        ft_label,
+        model.fine_tune_bay_open,
+        false,
+        "Open / close Fine-Tune trim drop-down (DC 35 Hz, Tone EQ frequencies, Anti-Alias)",
+    ) {
+        model.set_fine_tune_bay_open(!model.fine_tune_bay_open, sink);
+    }
+
+    let cab_label = if compact_header { "CAB" } else { "CAB IR" };
+    if draw_header_dropdown_trigger(
+        ui,
+        geom.cab_ir_rect.to_egui(),
+        Id::new("top_cab_ir_toggle"),
+        cab_label,
+        model.cab_ir_bay_open,
+        model.is_spatial_ir_active(),
+        "Open / close Spatial Cab IR mic positioning & blend drop-down",
+    ) {
+        model.set_cab_ir_bay_open(!model.cab_ir_bay_open, sink);
     }
 
     // Comp 3 Zone 1 `DRUMS` Split-Button (`TICKET-031`) right beside `TUNER`:
