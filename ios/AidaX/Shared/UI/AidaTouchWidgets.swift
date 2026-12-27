@@ -202,39 +202,37 @@ public struct AidaTouchRotaryKnob: View {
                 }
                 .frame(width: canvasSide, height: canvasSide)
 
-                // Stationary dark recessed hardware collar (`#120F0A`)
+                // Stationary dark recessed hardware collar (`#120F0A`) + directional top-left studio shadow
                 Circle()
                     .fill(Color(red: 0x12 / 255.0, green: 0x0F / 255.0, blue: 0x0A / 255.0))
                     .frame(width: dialSize * 0.80, height: dialSize * 0.80)
-                    .shadow(color: .black.opacity(locked ? 0.40 : 0.65), radius: compactMode ? 2.5 : 4, x: 0, y: compactMode ? 2 : 3)
-
-                // Rotating delit 3D cream fluted Bakelite hardware plate
-                Image(uiImage: AidaTheme.plateUIImage(.knobCream))
-                    .resizable()
-                    .interpolation(.high)
-                    .antialiased(true)
-                    .frame(width: dialSize, height: dialSize)
-                    .rotationEffect(.degrees(angleDegrees))
-                    .animation(reduceMotion ? nil : .easeOut(duration: 0.04), value: angleDegrees)
-                    .saturation(locked ? 0.25 : 1.0)
-                    .opacity(locked ? 0.45 : 1.0)
-
-                // Stationary world-space studio top-left highlight & bottom-right shadow
-                Circle()
-                    .strokeBorder(
-                        LinearGradient(
-                            colors: [
-                                Color.white.opacity(locked ? 0.04 : 0.16),
-                                Color.clear,
-                                Color.black.opacity(0.32)
-                            ],
-                            startPoint: .topLeading,
-                            endPoint: .bottomTrailing
-                        ),
-                        lineWidth: 1.5
+                    .shadow(
+                        color: .black.opacity(locked ? 0.36 : 0.72),
+                        radius: compactMode ? 2.5 : 4.2,
+                        x: compactMode ? 0.8 : 1.4,
+                        y: compactMode ? 2.2 : 3.4
                     )
-                    .frame(width: dialSize * 0.78, height: dialSize * 0.78)
-                    .allowsHitTesting(false)
+
+                // 64-frame world-space-lit 7-fluted cream Bakelite filmstrip (fixed top-left studio light)
+                if let filmstripFrame = AidaTheme.knobFilmstripFrame(normalized: norm) {
+                    Image(uiImage: filmstripFrame)
+                        .resizable()
+                        .interpolation(.high)
+                        .antialiased(true)
+                        .frame(width: dialSize, height: dialSize)
+                        .saturation(locked ? 0.25 : 1.0)
+                        .opacity(locked ? 0.45 : 1.0)
+                } else {
+                    Image(uiImage: AidaTheme.plateUIImage(.knobCream))
+                        .resizable()
+                        .interpolation(.high)
+                        .antialiased(true)
+                        .frame(width: dialSize, height: dialSize)
+                        .rotationEffect(.degrees(angleDegrees))
+                        .animation(reduceMotion ? nil : .easeOut(duration: 0.04), value: angleDegrees)
+                        .saturation(locked ? 0.25 : 1.0)
+                        .opacity(locked ? 0.45 : 1.0)
+                }
             }
             .frame(
                 width: compactMode ? canvasSide : max(canvasSide, 60),

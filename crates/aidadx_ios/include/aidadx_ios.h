@@ -90,6 +90,7 @@ typedef struct AidaIosTelemetrySnapshot {
 
 /* --- Embedded Comp 3 Asset Slice Accessors (TICKET-014) --- */
 bool aidadx_ios_plate_png(uint8_t plate_index, const uint8_t **out_ptr, size_t *out_len);
+bool aidadx_ios_knob_filmstrip_png(const uint8_t **out_ptr, size_t *out_len);
 bool aidadx_ios_font_ttf(uint8_t font_index, const uint8_t **out_ptr, size_t *out_len);
 
 /* --- Single-Source AUParameterTree Introspection & Formatting --- */

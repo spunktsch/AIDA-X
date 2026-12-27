@@ -38,7 +38,7 @@ use egui::{
 };
 
 use crate::app::{font_condensed, font_mono, font_ui, PlateTextureSet};
-use crate::assets::PlateAssetId;
+use crate::assets::{PlateAssetId, KNOB_CREAM_FILMSTRIP};
 use crate::model::{
     advance_delay_beat_phase, advance_tuner_strobe_phase, apply_keyboard_step,
     apply_knob_drag_delta, apply_scroll_delta, delay_led_pulse, delay_tail_glow_norm,
@@ -181,13 +181,19 @@ impl<'a> AidaKnob<'a> {
             model.params.bypass,
         );
 
-        // 2. Stationary dark anodized collar & downward studio drop shadow (NEVER rotates)
+        // 2. Stationary dark anodized collar & directional studio drop shadow (matches top-left key light)
         let body_size = dial_size * 0.84;
         let body_radius = body_size * 0.5;
+        // Soft outer penumbra + tight contact shadow offset toward bottom-right
         ui.painter().circle_filled(
-            dial_center + Vec2::new(0.0, 4.0 * scale),
-            body_radius * 0.96,
-            Color32::from_black_alpha(if locked { 110 } else { 195 }),
+            dial_center + Vec2::new(2.2 * scale, 4.6 * scale),
+            body_radius * 0.99,
+            Color32::from_black_alpha(if locked { 70 } else { 125 }),
+        );
+        ui.painter().circle_filled(
+            dial_center + Vec2::new(1.0 * scale, 2.4 * scale),
+            body_radius * 0.95,
+            Color32::from_black_alpha(if locked { 100 } else { 185 }),
         );
         ui.painter().circle_filled(
             dial_center,
@@ -195,53 +201,57 @@ impl<'a> AidaKnob<'a> {
             Color32::from_rgb(0x12, 0x0F, 0x0A),
         );
 
-        // 3. Rotating 2-tier cream Bakelite plate (`knob-cream.png`) — visually receded when locked
-        let angle = model.knob_angle_radians(self.spec.param);
+        // 3. 64-frame 3D-lit cream Bakelite filmstrip (`knob-cream-filmstrip.png`) with fixed
+        //    world-space top-left studio lighting, raymarched flute shadows, and recessed pointer.
+        //    Falls back to rotated single plate if a custom PlateTextureSet omitted the filmstrip.
         let tint = if locked {
             Color32::from_rgba_unmultiplied(128, 125, 118, 112)
         } else {
             Color32::WHITE
         };
-        paint_rotated_textured_quad(
-            ui.painter(),
-            self.plates.id(PlateAssetId::KnobCream),
-            dial_center,
-            Vec2::splat(body_size),
-            angle,
-            tint,
-        );
+        if let Some(filmstrip_id) = self.plates.knob_filmstrip_id() {
+            let (_frame_idx, [u0, v0, u1, v1]) = KNOB_CREAM_FILMSTRIP.frame_uv(norm);
+            let knob_rect = Rect::from_center_size(dial_center, Vec2::splat(body_size));
+            let uv_rect = Rect::from_min_max(Pos2::new(u0, v0), Pos2::new(u1, v1));
+            paint_textured_rect_uv(ui.painter(), filmstrip_id, knob_rect, uv_rect, tint);
+        } else {
+            let angle = model.knob_angle_radians(self.spec.param);
+            paint_rotated_textured_quad(
+                ui.painter(),
+                self.plates.id(PlateAssetId::KnobCream),
+                dial_center,
+                Vec2::splat(body_size),
+                angle,
+                tint,
+            );
 
-        // 4. Stationary world-space top-left highlight & bottom-right rim-shade arcs
-        if !locked {
-            let rim_r = body_radius * 0.955;
-            draw_arc_stroke(
-                ui.painter(),
-                dial_center,
-                rim_r,
-                -165.0_f32.to_radians(),
-                -25.0_f32.to_radians(),
-                Stroke::new(
-                    (1.2 * scale).max(0.8),
-                    Color32::from_rgba_unmultiplied(255, 252, 240, 36),
-                ),
-            );
-            draw_arc_stroke(
-                ui.painter(),
-                dial_center,
-                rim_r,
-                15.0_f32.to_radians(),
-                155.0_f32.to_radians(),
-                Stroke::new((1.8 * scale).max(1.0), Color32::from_black_alpha(78)),
-            );
+            // 4. Fallback stationary world-space rim arcs when filmstrip is unavailable
+            if !locked {
+                let rim_r = body_radius * 0.955;
+                draw_arc_stroke(
+                    ui.painter(),
+                    dial_center,
+                    rim_r,
+                    -165.0_f32.to_radians(),
+                    -25.0_f32.to_radians(),
+                    Stroke::new(
+                        (1.2 * scale).max(0.8),
+                        Color32::from_rgba_unmultiplied(255, 252, 240, 36),
+                    ),
+                );
+                draw_arc_stroke(
+                    ui.painter(),
+                    dial_center,
+                    rim_r,
+                    15.0_f32.to_radians(),
+                    155.0_f32.to_radians(),
+                    Stroke::new((1.8 * scale).max(1.0), Color32::from_black_alpha(78)),
+                );
+            }
         }
 
-        if resp.has_focus() && !locked {
-            ui.painter().circle_stroke(
-                dial_center,
-                body_radius + 3.0 * scale,
-                Stroke::new(1.5_f32, ACID_LIME_BRIGHT.to_color32()),
-            );
-        }
+        // Note: Active/focused feedback is communicated by the floating Acid-Lime live-value pill
+        // above the knob rather than a circular ring that would overlap the silkscreened dial ticks.
 
         // 5. Crisp single-line uppercase label BELOW the knob (aligned with switch bottom pole labels).
         //    No permanent numeric readout at rest — live value displays as a floating tooltip while adjusting!
@@ -7114,7 +7124,12 @@ impl<'a> AidaDrumBay<'a> {
                     let inner = panel_rect.shrink(pad);
                     let gap = (6.0 * scale).clamp(4.0, 8.0);
                     let row1_h = (32.0 * scale).clamp(28.0, 34.0);
-                    let row2_h = (28.0 * scale).clamp(26.0, 32.0);
+                    let show_row2 = model.drums.view != DrumBayView::Grid;
+                    let row2_h = if show_row2 {
+                        (28.0 * scale).clamp(26.0, 32.0)
+                    } else {
+                        0.0
+                    };
                     let footer_h = (60.0 * scale).clamp(54.0, 64.0);
 
                     let row1_rect =
@@ -7127,7 +7142,11 @@ impl<'a> AidaDrumBay<'a> {
                         Pos2::new(inner.left(), inner.bottom() - footer_h),
                         Vec2::new(inner.width(), footer_h),
                     );
-                    let canvas_top = row2_rect.bottom() + gap;
+                    let canvas_top = if show_row2 {
+                        row2_rect.bottom() + gap
+                    } else {
+                        row1_rect.bottom() + gap
+                    };
                     let canvas_bottom = (footer_rect.top() - gap).max(canvas_top + 120.0);
                     let canvas_rect = Rect::from_min_max(
                         Pos2::new(inner.left(), canvas_top),
@@ -7139,10 +7158,17 @@ impl<'a> AidaDrumBay<'a> {
                         Pos2::new(canvas_rect.right() - 6.0, canvas_rect.bottom() - 2.0),
                     );
 
-                    // Comp 3 #1C1C1A header band behind Row 1 + Row 2
+                    // Comp 3 #1C1C1A header band behind Row 1 (+ Row 2 when shown)
                     let header_band = Rect::from_min_max(
                         Pos2::new(inner.left() - 3.0, row1_rect.top() - 3.0),
-                        Pos2::new(inner.right() + 3.0, row2_rect.bottom() + 3.0),
+                        Pos2::new(
+                            inner.right() + 3.0,
+                            if show_row2 {
+                                row2_rect.bottom() + 3.0
+                            } else {
+                                row1_rect.bottom() + 3.0
+                            },
+                        ),
                     );
                     ui.painter().rect_filled(
                         header_band,
@@ -7155,15 +7181,17 @@ impl<'a> AidaDrumBay<'a> {
                         Stroke::new(1.0_f32, BAR_BORDER.to_color32()),
                     );
 
-                    // Capture popup state before Row 2 header runs so an outside-popup dismiss
+                    // Capture popup state before headers/toolbars run so an outside-popup dismiss
                     // click in the same frame cannot click through into the Step Grid.
                     let popup_open_at_frame_start = ui.memory(|m| m.any_popup_open());
 
                     // --- Row 1: Transport & View Header ---
                     draw_drum_bay_row1_header(ui, self.layout, row1_rect, model, sink);
 
-                    // --- Row 2: Mode-Scoped Groove & Context Header ---
-                    draw_drum_bay_row2_header(ui, self.layout, row2_rect, model, sink);
+                    // --- Row 2: Mode-Scoped Header (MIDI & MIXER only; GRID uses its unified Concept 1 toolbar) ---
+                    if show_row2 {
+                        draw_drum_bay_row2_header(ui, self.layout, row2_rect, model, sink);
+                    }
 
                     // --- Center Canvas (GRID | MIDI | MIXER) ---
                     ui.painter().rect_filled(
@@ -7592,11 +7620,11 @@ fn draw_drum_bay_row1_header(
     let mut x = rect.left();
     let h = rect.height();
 
-    // 1. Elevated PLAY / STOP primary CTA
+    // 1. Elevated PLAY / STOP primary CTA with crisp vector icon (zero missing Unicode `?` glyphs)
     let playing = model.params.drums.play || model.drums.telemetry.playing;
-    let play_w = if compact { 68.0 } else { 78.0 };
+    let play_w = if compact { 72.0 } else { 84.0 };
     let play_rect = Rect::from_min_size(Pos2::new(x, rect.top()), Vec2::new(play_w, h));
-    let play_label = if playing { "■ STOP" } else { "▶ PLAY" };
+    let play_label = if playing { "STOP" } else { "PLAY" };
     let play_resp = ui
         .interact(
             play_rect,
@@ -7605,41 +7633,63 @@ fn draw_drum_bay_row1_header(
         )
         .on_hover_text("Play / Stop Drum Machine (Space when unlocked)");
     let play_fill = if playing {
-        PILL_ACTIVE_OLIVE.to_color32()
+        ACID_LIME.to_color32()
     } else if play_resp.hovered() {
         Color32::from_rgb(0x2D, 0x2E, 0x29)
     } else {
         Color32::from_rgb(0x27, 0x27, 0x24)
     };
-    let play_border = if playing || play_resp.hovered() {
+    let play_border = if playing {
+        ACID_LIME_BRIGHT.to_color32()
+    } else if play_resp.hovered() {
         ACID_LIME.to_color32()
     } else {
         SLOT_BORDER_HOVER.to_color32()
     };
+    let play_ink = if playing {
+        theme::BAFFLE_INK.to_color32()
+    } else {
+        SILKSCREEN_IVORY.to_color32()
+    };
     ui.painter()
-        .rect_filled(play_rect, Rounding::same(4.0), play_fill);
+        .rect_filled(play_rect, Rounding::same(5.0), play_fill);
     ui.painter().rect_stroke(
         play_rect,
-        Rounding::same(4.0),
+        Rounding::same(5.0),
         Stroke::new(1.3_f32, play_border),
     );
     if play_resp.has_focus() {
         ui.painter().rect_stroke(
             play_rect.expand(1.5),
-            Rounding::same(5.0),
+            Rounding::same(6.0),
             Stroke::new(1.5_f32, ACID_LIME_BRIGHT.to_color32()),
         );
     }
+    let icon_cx = play_rect.left() + 16.0;
+    let icon_cy = play_rect.center().y;
+    if playing {
+        ui.painter().rect_filled(
+            Rect::from_center_size(Pos2::new(icon_cx, icon_cy), Vec2::splat(8.0)),
+            Rounding::same(1.5),
+            play_ink,
+        );
+    } else {
+        ui.painter().add(Shape::convex_polygon(
+            vec![
+                Pos2::new(icon_cx - 3.5, icon_cy - 4.5),
+                Pos2::new(icon_cx + 4.5, icon_cy),
+                Pos2::new(icon_cx - 3.5, icon_cy + 4.5),
+            ],
+            play_ink,
+            Stroke::NONE,
+        ));
+    }
     ui.painter().text(
-        play_rect.center(),
-        Align2::CENTER_CENTER,
+        Pos2::new(icon_cx + 10.0, icon_cy),
+        Align2::LEFT_CENTER,
         play_label,
-        font_ui(11.0),
-        if playing {
-            ACID_LIME.to_color32()
-        } else {
-            SILKSCREEN_IVORY.to_color32()
-        },
+        font_ui(11.5),
+        play_ink,
     );
     if drum_btn_activated(ui, &play_resp) {
         model.toggle_drum_play(sink);
@@ -8010,19 +8060,16 @@ fn draw_drum_bay_row2_header(
     let h = rect.height();
     let mut x = rect.left();
 
-    // 1. Preset Selector Popup (always visible)
-    let preset_w = if compact { 144.0 } else { 184.0 };
+    // 1. Preset Selector Popup (always visible, crisp vector dropdown chevron — no `?` glyph)
+    let preset_w = if compact { 138.0 } else { 166.0 };
     let preset_rect = Rect::from_min_size(Pos2::new(x, rect.top()), Vec2::new(preset_w, h));
     let base_preset_name = factory_preset_name(model.drums.last_factory_preset_idx as usize);
     let preset_label = if model.drums.is_custom
         || model.params.drums.pattern_idx == DRUM_CUSTOM_PATTERN_IDX
     {
-        "Custom* ▾".to_owned()
+        "Custom*".to_owned()
     } else {
-        format!(
-            "{} ▾",
-            factory_preset_name(model.params.drums.pattern_idx as usize)
-        )
+        factory_preset_name(model.params.drums.pattern_idx as usize).to_owned()
     };
     let preset_tip = if model.drums.is_custom {
         format!(
@@ -8031,22 +8078,65 @@ fn draw_drum_bay_row2_header(
     } else {
         "Select Rock & Metal factory groove preset (0–9)".to_owned()
     };
-    let preset_resp = draw_drum_pill_btn(
-        ui,
+    let preset_resp = ui
+        .interact(
+            preset_rect,
+            Id::new("drum_preset_selector"),
+            Sense::click().union(Sense::focusable_noninteractive()),
+        )
+        .on_hover_text(&preset_tip);
+    let preset_fg = if model.drums.is_custom {
+        DRUM_SOLO_AMBER.to_color32()
+    } else {
+        SILKSCREEN_IVORY.to_color32()
+    };
+    ui.painter()
+        .rect_filled(preset_rect, Rounding::same(4.0), SLOT_RECESS.to_color32());
+    ui.painter().rect_stroke(
         preset_rect,
-        Id::new("drum_preset_selector"),
-        &preset_label,
-        model.drums.is_custom,
-        if model.drums.is_custom {
-            DRUM_SOLO_AMBER.to_color32()
-        } else {
-            SILKSCREEN_IVORY.to_color32()
-        },
-        SLOT_RECESS.to_color32(),
-        false,
-        false,
-        &preset_tip,
+        Rounding::same(4.0),
+        Stroke::new(
+            1.0_f32,
+            if model.drums.is_custom {
+                DRUM_SOLO_AMBER.to_color32()
+            } else if preset_resp.hovered() {
+                SLOT_BORDER_HOVER.to_color32()
+            } else {
+                SLOT_BORDER.to_color32()
+            },
+        ),
     );
+    if preset_resp.has_focus() {
+        ui.painter().rect_stroke(
+            preset_rect.expand(1.5),
+            Rounding::same(5.0),
+            Stroke::new(1.5_f32, ACID_LIME_BRIGHT.to_color32()),
+        );
+    }
+    let preset_text_clip = Rect::from_min_max(
+        Pos2::new(preset_rect.left() + 6.0, preset_rect.top()),
+        Pos2::new(preset_rect.right() - 18.0, preset_rect.bottom()),
+    );
+    paint_clipped_text(
+        ui,
+        preset_text_clip,
+        Pos2::new(preset_rect.left() + 8.0, preset_rect.center().y),
+        Align2::LEFT_CENTER,
+        &preset_label,
+        font_ui(11.0),
+        preset_fg,
+    );
+    // Vector down-chevron
+    let chev_x = preset_rect.right() - 10.0;
+    let chev_y = preset_rect.center().y;
+    ui.painter().add(Shape::Path(PathShape::line(
+        vec![
+            Pos2::new(chev_x - 3.5, chev_y - 1.5),
+            Pos2::new(chev_x, chev_y + 2.0),
+            Pos2::new(chev_x + 3.5, chev_y - 1.5),
+        ],
+        Stroke::new(1.4_f32, preset_fg),
+    )));
     let preset_popup_id = Id::new("drum_preset_popup");
     if drum_btn_activated(ui, &preset_resp) {
         ui.memory_mut(|m| m.toggle_popup(preset_popup_id));
@@ -8124,21 +8214,47 @@ fn draw_drum_bay_row2_header(
     // 3. Mode-scoped context controls
     match model.drums.view {
         DrumBayView::Grid => {
-            // Meter selector popup
-            let meter_w = 46.0;
+            // Meter selector popup (vector down-chevron, no `?` glyph)
+            let meter_w = 48.0;
             let meter_rect = Rect::from_min_size(Pos2::new(x, rect.top()), Vec2::new(meter_w, h));
-            let meter_resp = draw_drum_pill_btn(
-                ui,
+            let meter_resp = ui
+                .interact(
+                    meter_rect,
+                    Id::new("drum_meter_btn"),
+                    Sense::click().union(Sense::focusable_noninteractive()),
+                )
+                .on_hover_text("Time Signature (4/4, 3/4, 6/8, 5/4, 7/8)");
+            ui.painter()
+                .rect_filled(meter_rect, Rounding::same(4.0), SLOT_RECESS.to_color32());
+            ui.painter().rect_stroke(
                 meter_rect,
-                Id::new("drum_meter_btn"),
-                &format!("{} ▾", model.drums.pattern.meter.label()),
-                false,
-                SILKSCREEN_IVORY.to_color32(),
-                SLOT_RECESS.to_color32(),
-                false,
-                true,
-                "Time Signature (4/4, 3/4, 6/8, 5/4, 7/8)",
+                Rounding::same(4.0),
+                Stroke::new(
+                    1.0_f32,
+                    if meter_resp.hovered() {
+                        SLOT_BORDER_HOVER.to_color32()
+                    } else {
+                        SLOT_BORDER.to_color32()
+                    },
+                ),
             );
+            ui.painter().text(
+                Pos2::new(meter_rect.left() + 8.0, meter_rect.center().y),
+                Align2::LEFT_CENTER,
+                model.drums.pattern.meter.label(),
+                font_mono(11.0),
+                SILKSCREEN_IVORY.to_color32(),
+            );
+            let mc_x = meter_rect.right() - 9.0;
+            let mc_y = meter_rect.center().y;
+            ui.painter().add(Shape::Path(PathShape::line(
+                vec![
+                    Pos2::new(mc_x - 3.0, mc_y - 1.5),
+                    Pos2::new(mc_x, mc_y + 1.8),
+                    Pos2::new(mc_x + 3.0, mc_y - 1.5),
+                ],
+                Stroke::new(1.3_f32, SILKSCREEN_MUTED.to_color32()),
+            )));
             let meter_popup = Id::new("drum_meter_popup");
             if drum_btn_activated(ui, &meter_resp) {
                 ui.memory_mut(|m| m.toggle_popup(meter_popup));
@@ -8228,9 +8344,9 @@ fn draw_drum_bay_row2_header(
             }
             x += flw_w + 3.0;
 
-            // Copy -> next bar (explicit Copy -> B1 when on Bar 4)
+            // Copy -> next bar (explicit Copy > B1 when on Bar 4; ASCII `>` avoids missing `?` glyph)
             let on_bar4 = model.drums.active_bar >= 3 && bars >= 4;
-            let cpy_lbl = if on_bar4 { "Copy → B1" } else { "Copy →" };
+            let cpy_lbl = if on_bar4 { "Copy > B1" } else { "Copy >" };
             let cpy_tip = if on_bar4 {
                 "Copy Bar 4 into Bar 1 (overwrites Bar 1)"
             } else {
@@ -8305,7 +8421,7 @@ fn draw_drum_bay_row2_header(
                 ui,
                 quant_rect,
                 Id::new("drum_midi_to_grid"),
-                "→ To Grid",
+                "To Grid >",
                 has_midi,
                 ACID_LIME.to_color32(),
                 PILL_ACTIVE_OLIVE.to_color32(),
@@ -8436,20 +8552,442 @@ fn draw_drum_grid_canvas(
         .min(model.drums.pattern.bars.saturating_sub(1) as usize);
     let meter = model.drums.pattern.meter;
 
+    // Concept 1 Unified Jam-First Toolbar (replaces old Row 2 in GRID mode):
+    // [BRUSH: Accent | Normal | Ghost]  [GROOVE chips + All Presets v]  [B1|B2.. + N BAR + Copy >]  [Clear] [Core 8 | All 12]
+    let toolbar_h = 28.0;
+    let toolbar_rect = Rect::from_min_size(inner.min, Vec2::new(inner.width(), toolbar_h));
+    {
+        let compact = toolbar_rect.width() < 920.0;
+        let mut tx = toolbar_rect.left() + 2.0;
+        let ty = toolbar_rect.top();
+        let ctrl_h = toolbar_h - 2.0;
+
+        // 1. Paint Brush segmented selector
+        let bw = if compact { 56.0 } else { 60.0 };
+        let brush_bg = Rect::from_min_size(Pos2::new(tx, ty + 1.0), Vec2::new(bw * 3.0, ctrl_h));
+        ui.painter()
+            .rect_filled(brush_bg, Rounding::same(5.0), STAGE_OBSIDIAN.to_color32());
+        ui.painter().rect_stroke(
+            brush_bg,
+            Rounding::same(5.0),
+            Stroke::new(1.0_f32, SLOT_BORDER.to_color32()),
+        );
+        let brush_specs: [(&str, u8, Color32, Color32, &str); 3] = [
+            (
+                "Accent",
+                127,
+                DRUM_STEP_ACCENT.to_color32(),
+                PILL_ACTIVE_OLIVE.to_color32(),
+                "Paint Accent hits (Vel 127 — bright Acid-Lime)",
+            ),
+            (
+                "Normal",
+                115,
+                DRUM_STEP_NORMAL.to_color32(),
+                Color32::from_rgb(0x35, 0x27, 0x10),
+                "Paint Normal hits (Vel 115 — warm Amber)",
+            ),
+            (
+                "Ghost",
+                60,
+                DRUM_STEP_GHOST.to_color32(),
+                Color32::from_rgb(0x22, 0x2D, 0x11),
+                "Paint Ghost hits (Vel 60 — subtle low velocity)",
+            ),
+        ];
+        for (idx, (lbl, vel, dot_col, active_fill, tip)) in brush_specs.into_iter().enumerate() {
+            let b_rect = Rect::from_min_size(
+                Pos2::new(brush_bg.left() + idx as f32 * bw + 1.5, brush_bg.top() + 1.5),
+                Vec2::new(bw - 3.0, brush_bg.height() - 3.0),
+            );
+            let is_active = match idx {
+                0 => model.drums.paint_velocity >= 120,
+                2 => model.drums.paint_velocity < 70,
+                _ => (70..120).contains(&model.drums.paint_velocity),
+            };
+            let b_resp = ui
+                .interact(
+                    b_rect,
+                    Id::new(("drum_brush_btn", idx)),
+                    Sense::click().union(Sense::focusable_noninteractive()),
+                )
+                .on_hover_text(tip);
+            if is_active {
+                ui.painter()
+                    .rect_filled(b_rect, Rounding::same(3.5), active_fill);
+                ui.painter().rect_stroke(
+                    b_rect,
+                    Rounding::same(3.5),
+                    Stroke::new(1.0_f32, dot_col),
+                );
+            } else if b_resp.hovered() {
+                ui.painter().rect_filled(
+                    b_rect,
+                    Rounding::same(3.5),
+                    Color32::from_rgba_unmultiplied(255, 255, 255, 14),
+                );
+            }
+            ui.painter().circle_filled(
+                Pos2::new(b_rect.left() + 8.0, b_rect.center().y),
+                3.0,
+                dot_col,
+            );
+            ui.painter().text(
+                Pos2::new(b_rect.left() + 14.5, b_rect.center().y),
+                Align2::LEFT_CENTER,
+                lbl,
+                font_ui(10.5),
+                if is_active {
+                    SILKSCREEN_IVORY.to_color32()
+                } else {
+                    SILKSCREEN_MUTED.to_color32()
+                },
+            );
+            if drum_btn_activated(ui, &b_resp) {
+                model.drums.paint_velocity = vel;
+            }
+        }
+        tx += bw * 3.0 + 8.0;
+        draw_hdr_sep(ui.painter(), tx, ty, toolbar_rect.bottom());
+        tx += 9.0;
+
+        // 2. Right-aligned controls (reserved first so center Groove chips never collide):
+        //    [B1|B2..] [N BAR] [Copy >] | [Clear] [Core 8 | All 12]
+        let mut rx = toolbar_rect.right();
+
+        // Core 8 | All 12 scope toggle
+        let scope_btn_w = if compact { 44.0 } else { 48.0 };
+        let scope_rect = Rect::from_min_size(
+            Pos2::new(rx - scope_btn_w * 2.0, ty + 1.0),
+            Vec2::new(scope_btn_w * 2.0, ctrl_h),
+        );
+        let is_all12 = model.drums.pad_scope == DrumPadScope::All12;
+        let hidden_hits = !is_all12 && model.drums.hidden_pads_have_active_hits();
+        let scope_items = [
+            DrumSegItem {
+                id: Id::new("drum_pad_scope_core8"),
+                label: "Core 8",
+                active: !is_all12,
+                tooltip: "Core 8 compact view",
+                amber_dot: false,
+            },
+            DrumSegItem {
+                id: Id::new("drum_pad_scope_all12"),
+                label: "All 12",
+                active: is_all12,
+                tooltip: if hidden_hits {
+                    "Hidden pads have active hits — switch to All 12"
+                } else {
+                    "All 12 full GM kit view"
+                },
+                amber_dot: hidden_hits,
+            },
+        ];
+        if let Some(idx) = draw_drum_seg_group(ui, scope_rect, &scope_items, false) {
+            model.drums.pad_scope = if idx == 0 {
+                DrumPadScope::Core8
+            } else {
+                DrumPadScope::All12
+            };
+        }
+        rx = scope_rect.left() - 6.0;
+
+        // Clear Bar button
+        let clear_w = 48.0;
+        let clear_rect = Rect::from_min_size(
+            Pos2::new(rx - clear_w, ty + 1.0),
+            Vec2::new(clear_w, ctrl_h),
+        );
+        let clear_resp = draw_drum_pill_btn(
+            ui,
+            clear_rect,
+            Id::new("drum_clear_bar"),
+            "Clear",
+            false,
+            SILKSCREEN_IVORY.to_color32(),
+            SLOT_RECESS.to_color32(),
+            false,
+            false,
+            "Clear all steps on the currently displayed bar",
+        );
+        if drum_btn_activated(ui, &clear_resp) {
+            model.drum_clear_active_bar(sink);
+        }
+        rx = clear_rect.left() - 6.0;
+        draw_hdr_sep(ui.painter(), rx, ty, toolbar_rect.bottom());
+        rx -= 7.0;
+
+        // Copy > button (kept per user request!)
+        let bars = model.drums.pattern.bars.clamp(1, 4);
+        let on_bar4 = model.drums.active_bar >= 3 && bars >= 4;
+        let cpy_lbl = if on_bar4 { "Copy > B1" } else { "Copy >" };
+        let cpy_w = if on_bar4 { 66.0 } else { 54.0 };
+        let cpy_rect = Rect::from_min_size(
+            Pos2::new(rx - cpy_w, ty + 1.0),
+            Vec2::new(cpy_w, ctrl_h),
+        );
+        let cpy_resp = draw_drum_pill_btn(
+            ui,
+            cpy_rect,
+            Id::new("drum_copy_bar"),
+            cpy_lbl,
+            false,
+            SILKSCREEN_IVORY.to_color32(),
+            SLOT_RECESS.to_color32(),
+            false,
+            false,
+            if on_bar4 {
+                "Copy Bar 4 into Bar 1"
+            } else {
+                "Copy current bar to next bar (extends pattern length if needed)"
+            },
+        );
+        if drum_btn_activated(ui, &cpy_resp) {
+            model.drum_copy_bar_to_next(sink);
+        }
+        rx = cpy_rect.left() - 4.0;
+
+        // N BAR length cycle button (1 BAR / 2 BAR / 4 BAR)
+        let len_w = 44.0;
+        let len_rect = Rect::from_min_size(
+            Pos2::new(rx - len_w, ty + 1.0),
+            Vec2::new(len_w, ctrl_h),
+        );
+        let len_resp = draw_drum_pill_btn(
+            ui,
+            len_rect,
+            Id::new("drum_bars_len"),
+            &format!("{bars} BAR"),
+            false,
+            SILKSCREEN_BRASS.to_color32(),
+            SLOT_RECESS.to_color32(),
+            false,
+            true,
+            "Cycle pattern length (1 BAR / 2 BAR / 4 BAR)",
+        );
+        if drum_btn_activated(ui, &len_resp) {
+            let next_bars = match bars {
+                1 => 2,
+                2 => 4,
+                _ => 1,
+            };
+            model.drum_set_bars(next_bars, sink);
+        }
+        rx = len_rect.left() - 4.0;
+
+        // Segmented Bar selector (B1 | B2 | B3 | B4)
+        let bar_btn_w = if compact { 26.0 } else { 30.0 };
+        let bar_labels = ["B1", "B2", "B3", "B4"];
+        let mut bar_items = Vec::with_capacity(usize::from(bars));
+        for b in 0..bars {
+            bar_items.push(DrumSegItem {
+                id: Id::new(("drum_bar_page", b)),
+                label: bar_labels[b as usize],
+                active: model.drums.active_bar == b,
+                tooltip: "Switch displayed Bar page",
+                amber_dot: false,
+            });
+        }
+        let bar_group_w = bar_btn_w * f32::from(bars);
+        let bar_group_rect = Rect::from_min_size(
+            Pos2::new(rx - bar_group_w, ty + 1.0),
+            Vec2::new(bar_group_w, ctrl_h),
+        );
+        if let Some(b_idx) = draw_drum_seg_group(ui, bar_group_rect, &bar_items, true) {
+            model.drums.active_bar = b_idx as u8;
+            model.drums.follow_playhead = false;
+        }
+        rx = bar_group_rect.left() - 8.0;
+        draw_hdr_sep(ui.painter(), rx, ty, toolbar_rect.bottom());
+        rx -= 8.0;
+
+        // 3. Center: 1-Click Groove Chips + compact Preset dropdown (`All v` / `Custom* v`)
+        let preset_btn_w = if model.drums.is_custom { 72.0 } else { 54.0 };
+        let chips_limit = rx - preset_btn_w - 6.0;
+        if chips_limit - tx >= 150.0 {
+            let quick_grooves: [(&str, u8, f32); 5] = [
+                ("Rock", 0, 44.0),
+                ("Hard Rock", 1, 68.0),
+                ("Punk", 2, 44.0),
+                ("Thrash", 3, 52.0),
+                ("Metal", 4, 48.0),
+            ];
+            for (chip_lbl, preset_idx, chip_w) in quick_grooves {
+                if tx + chip_w > chips_limit {
+                    break;
+                }
+                let chip_rect = Rect::from_min_size(
+                    Pos2::new(tx, ty + 2.0),
+                    Vec2::new(chip_w, toolbar_h - 4.0),
+                );
+                let is_sel = !model.drums.is_custom && model.params.drums.pattern_idx == preset_idx;
+                let chip_resp = ui
+                    .interact(
+                        chip_rect,
+                        Id::new(("drum_quick_groove", preset_idx)),
+                        Sense::click().union(Sense::focusable_noninteractive()),
+                    )
+                    .on_hover_text(format!(
+                        "{} ({:.0} BPM) — 1-click groove switch",
+                        factory_preset_name(preset_idx as usize),
+                        factory_preset_bpm(preset_idx as usize)
+                    ));
+                ui.painter().rect_filled(
+                    chip_rect,
+                    Rounding::same(11.0),
+                    if is_sel {
+                        PILL_ACTIVE_OLIVE.to_color32()
+                    } else if chip_resp.hovered() {
+                        Color32::from_rgb(0x28, 0x29, 0x24)
+                    } else {
+                        PILL_SURFACE.to_color32()
+                    },
+                );
+                ui.painter().rect_stroke(
+                    chip_rect,
+                    Rounding::same(11.0),
+                    Stroke::new(
+                        1.0_f32,
+                        if is_sel {
+                            ACID_LIME.to_color32()
+                        } else if chip_resp.hovered() {
+                            SLOT_BORDER_HOVER.to_color32()
+                        } else {
+                            SLOT_BORDER.to_color32()
+                        },
+                    ),
+                );
+                ui.painter().text(
+                    chip_rect.center(),
+                    Align2::CENTER_CENTER,
+                    chip_lbl,
+                    font_ui(10.5),
+                    if is_sel {
+                        ACID_LIME_BRIGHT.to_color32()
+                    } else {
+                        SILKSCREEN_BRASS.to_color32()
+                    },
+                );
+                if drum_btn_activated(ui, &chip_resp) {
+                    model.select_drum_preset(preset_idx, sink);
+                }
+                tx += chip_w + 4.0;
+            }
+        }
+
+        // Compact Preset dropdown (`More v` or `Custom* v`) for all 10 factory presets & Reset
+        let preset_rect = Rect::from_min_size(
+            Pos2::new(tx.min(rx - preset_btn_w), ty + 1.0),
+            Vec2::new(preset_btn_w, ctrl_h),
+        );
+        let preset_lbl = if model.drums.is_custom { "Custom*" } else { "More" };
+        let preset_fg = if model.drums.is_custom {
+            DRUM_SOLO_AMBER.to_color32()
+        } else {
+            SILKSCREEN_IVORY.to_color32()
+        };
+        let preset_resp = ui
+            .interact(
+                preset_rect,
+                Id::new("drum_preset_selector"),
+                Sense::click().union(Sense::focusable_noninteractive()),
+            )
+            .on_hover_text("All 10 Rock & Metal factory presets (or Reset Custom)");
+        ui.painter()
+            .rect_filled(preset_rect, Rounding::same(4.0), SLOT_RECESS.to_color32());
+        ui.painter().rect_stroke(
+            preset_rect,
+            Rounding::same(4.0),
+            Stroke::new(
+                1.0_f32,
+                if model.drums.is_custom {
+                    DRUM_SOLO_AMBER.to_color32()
+                } else if preset_resp.hovered() {
+                    SLOT_BORDER_HOVER.to_color32()
+                } else {
+                    SLOT_BORDER.to_color32()
+                },
+            ),
+        );
+        ui.painter().text(
+            Pos2::new(preset_rect.left() + 7.0, preset_rect.center().y),
+            Align2::LEFT_CENTER,
+            preset_lbl,
+            font_ui(10.5),
+            preset_fg,
+        );
+        let pc_x = preset_rect.right() - 8.5;
+        let pc_y = preset_rect.center().y;
+        ui.painter().add(Shape::Path(PathShape::line(
+            vec![
+                Pos2::new(pc_x - 3.0, pc_y - 1.5),
+                Pos2::new(pc_x, pc_y + 1.8),
+                Pos2::new(pc_x + 3.0, pc_y - 1.5),
+            ],
+            Stroke::new(1.3_f32, preset_fg),
+        )));
+        let preset_popup_id = Id::new("drum_preset_popup");
+        if drum_btn_activated(ui, &preset_resp) {
+            ui.memory_mut(|m| m.toggle_popup(preset_popup_id));
+        }
+        egui::popup_below_widget(
+            ui,
+            preset_popup_id,
+            &preset_resp,
+            egui::PopupCloseBehavior::CloseOnClick,
+            |menu_ui| {
+                menu_ui.set_min_width(210.0);
+                if model.drums.is_custom {
+                    let base_name =
+                        factory_preset_name(model.drums.last_factory_preset_idx as usize);
+                    if menu_ui
+                        .button(format!("Reset to {base_name}"))
+                        .clicked()
+                    {
+                        model.reset_drum_to_factory_preset(sink);
+                    }
+                    menu_ui.separator();
+                }
+                for idx in 0..FACTORY_PRESET_COUNT {
+                    let is_sel =
+                        !model.drums.is_custom && model.params.drums.pattern_idx as usize == idx;
+                    let item_lbl = format!(
+                        "{}  ({:.0} BPM)",
+                        factory_preset_name(idx),
+                        factory_preset_bpm(idx)
+                    );
+                    if menu_ui.selectable_label(is_sel, item_lbl).clicked() {
+                        model.select_drum_preset(idx as u8, sink);
+                    }
+                }
+            },
+        );
+    }
+
+    // Subtle hairline separating Jam-First Toolbar from the Beat Ruler
+    let div_y = toolbar_rect.bottom() + 4.0;
+    ui.painter().line_segment(
+        [
+            Pos2::new(inner.left(), div_y),
+            Pos2::new(inner.right(), div_y),
+        ],
+        Stroke::new(1.0_f32, BAR_BORDER.to_color32()),
+    );
+
+    let ruler_top = div_y + 4.0;
     let ruler_h = 16.0;
-    let legend_h = 16.0;
-    let grid_avail_h = (inner.height() - ruler_h - 2.0 - legend_h - 4.0).max(96.0);
-    let min_row_h = 24.0;
+    let grid_avail_h = (inner.bottom() - (ruler_top + ruler_h + 4.0)).max(96.0);
+    let min_row_h = 22.0;
     let fitted_row_h = (grid_avail_h / (visible_pads.len() as f32)).max(min_row_h);
     let needs_scroll = visible_pads.len() > 8
         && (fitted_row_h * visible_pads.len() as f32) > (grid_avail_h + 1.0);
     let row_h = if needs_scroll { 25.0 } else { fitted_row_h };
     let scroll_pad = if needs_scroll { 12.0 } else { 0.0 };
 
-    let gutter_w = if inner.width() < 860.0 { 142.0 } else { 160.0 };
+    let gutter_w = if inner.width() < 860.0 { 146.0 } else { 166.0 };
     let step_area_w = (inner.width() - gutter_w - 6.0 - scroll_pad).max(200.0);
-    let step_gap = 2.0;
-    let group_gap = 3.0;
+    let step_gap = 2.5;
+    let group_gap = 6.0;
     let total_group_gaps = drum_step_total_group_gaps(meter);
     let cell_w = ((step_area_w
         - step_gap * (steps_per_bar.saturating_sub(1) as f32)
@@ -8468,7 +9006,7 @@ fn draw_drum_grid_canvas(
     };
 
     // Gutter header ("PAD" / "M" "S" "+") + musical beat number ruler at top of grid
-    let ruler_y = inner.top() + ruler_h * 0.5;
+    let ruler_y = ruler_top + ruler_h * 0.5;
     let name_w = gutter_w - 70.0;
     ui.painter().text(
         Pos2::new(inner.left() + 4.0, ruler_y),
@@ -8496,7 +9034,7 @@ fn draw_drum_grid_canvas(
         let is_ph = playhead_step == Some(s);
         if is_ph {
             let ph_rect = Rect::from_min_size(
-                Pos2::new(sx, inner.top()),
+                Pos2::new(sx, ruler_top),
                 Vec2::new(cell_w, ruler_h),
             );
             ui.painter()
@@ -8508,11 +9046,16 @@ fn draw_drum_grid_canvas(
             );
         }
         if let Some(beat_num) = drum_beat_ruler_label(meter, s) {
+            let beat_txt = if meter == TimeSignature::FourFour && cell_w >= 40.0 {
+                format!("BEAT {beat_num}")
+            } else {
+                format!("{beat_num}")
+            };
             ui.painter().text(
                 Pos2::new(sx + cell_w * 0.5, ruler_y),
                 Align2::CENTER_CENTER,
-                format!("{beat_num}"),
-                font_mono(11.0),
+                beat_txt,
+                font_mono(10.5),
                 if is_ph {
                     ACID_LIME_BRIGHT.to_color32()
                 } else {
@@ -8520,29 +9063,29 @@ fn draw_drum_grid_canvas(
                 },
             );
         } else {
-            ui.painter().text(
+            ui.painter().circle_filled(
                 Pos2::new(sx + cell_w * 0.5, ruler_y),
-                Align2::CENTER_CENTER,
-                "·",
-                font_mono(11.0),
+                1.3,
                 if is_ph {
                     ACID_LIME.to_color32()
                 } else {
-                    Color32::from_rgb(0x52, 0x51, 0x4A)
+                    Color32::from_rgb(0x4E, 0x4D, 0x46)
                 },
             );
         }
     }
 
     let rows_rect = Rect::from_min_max(
-        Pos2::new(inner.left(), inner.top() + ruler_h + 2.0),
-        Pos2::new(inner.right(), inner.bottom() - legend_h - 4.0),
+        Pos2::new(inner.left(), ruler_top + ruler_h + 4.0),
+        Pos2::new(inner.right(), inner.bottom()),
     );
     let row_alloc_w = (rows_rect.width() - scroll_pad).max(320.0);
     let mut hovered_pad: Option<usize> = None;
     let popup_open = popup_open_at_frame_start || ui.memory(|m| m.any_popup_open());
 
     ui.allocate_new_ui(egui::UiBuilder::new().max_rect(rows_rect), |ui| {
+        // Zero vertical item spacing so 8 rows fit exact `rows_rect` height with zero overflow!
+        ui.spacing_mut().item_spacing.y = 0.0;
         let mut draw_rows = |ui: &mut Ui, hovered_pad: &mut Option<usize>| {
             for &pad in visible_pads {
                 let (row_rect, _) =
@@ -8599,8 +9142,20 @@ fn draw_drum_grid_canvas(
                         Stroke::new(1.5_f32, ACID_LIME_BRIGHT.to_color32()),
                     );
                 }
+                // Live hit LED dot + Pad Name + inline mini volume bar along bottom edge
+                ui.painter().circle_filled(
+                    Pos2::new(name_rect.left() + 8.0, name_rect.center().y),
+                    2.6,
+                    if flash > 0.25 {
+                        ACID_LIME_BRIGHT.to_color32()
+                    } else if is_muted_eff {
+                        Color32::from_rgb(0x3A, 0x3A, 0x35)
+                    } else {
+                        Color32::from_rgb(0x55, 0x54, 0x4C)
+                    },
+                );
                 ui.painter().text(
-                    Pos2::new(name_rect.left() + 6.0, name_rect.center().y),
+                    Pos2::new(name_rect.left() + 15.0, name_rect.center().y - 1.0),
                     Align2::LEFT_CENTER,
                     pad.short_name(),
                     font_ui(11.0),
@@ -8612,6 +9167,22 @@ fn draw_drum_grid_canvas(
                         SILKSCREEN_IVORY.to_color32()
                     },
                 );
+                let vol_norm = ((pad_cfg.vol_db + 24.0) / 30.0).clamp(0.0, 1.0);
+                let vol_w = (name_rect.width() - 8.0) * vol_norm;
+                if vol_w > 1.0 {
+                    ui.painter().rect_filled(
+                        Rect::from_min_size(
+                            Pos2::new(name_rect.left() + 4.0, name_rect.bottom() - 3.0),
+                            Vec2::new(vol_w, 2.0),
+                        ),
+                        Rounding::same(1.0),
+                        if is_muted_eff {
+                            Color32::from_rgb(0x45, 0x44, 0x3E)
+                        } else {
+                            Color32::from_rgba_unmultiplied(0x9E, 0xF9, 0x02, 145)
+                        },
+                    );
+                }
                 if drum_btn_activated(ui, &name_resp) {
                     model.drum_audition_pad(pad, 115, sink);
                 }
@@ -8902,42 +9473,6 @@ fn draw_drum_grid_canvas(
             draw_rows(ui, &mut hovered_pad);
         }
     });
-
-    // Compact 1-line gesture/color legend strip at bottom of GRID
-    let legend_y = inner.bottom() - legend_h * 0.5;
-    let mut lx = inner.left() + 4.0;
-    for (col, lbl) in [
-        (DRUM_STEP_ACCENT.to_color32(), "Accent"),
-        (DRUM_STEP_NORMAL.to_color32(), "Normal"),
-        (DRUM_STEP_GHOST.to_color32(), "Ghost"),
-    ] {
-        ui.painter().rect_filled(
-            Rect::from_center_size(Pos2::new(lx + 4.0, legend_y), Vec2::new(8.0, 8.0)),
-            Rounding::same(2.0),
-            col,
-        );
-        ui.painter().text(
-            Pos2::new(lx + 11.0, legend_y),
-            Align2::LEFT_CENTER,
-            lbl,
-            font_ui(11.0),
-            SILKSCREEN_MUTED.to_color32(),
-        );
-        lx += 58.0;
-    }
-    let hint_clip = Rect::from_min_max(
-        Pos2::new(lx, inner.bottom() - legend_h),
-        Pos2::new(inner.right() - 2.0, inner.bottom()),
-    );
-    paint_clipped_text(
-        ui,
-        hint_clip,
-        Pos2::new(inner.right() - 4.0, legend_y),
-        Align2::RIGHT_CENTER,
-        "L-Click/Drag: Paint  ·  R-Click: Vel  ·  R/Shift-Drag: Fine Vel  ·  Alt-Click: 2x",
-        font_ui(11.0),
-        SILKSCREEN_MUTED.to_color32(),
-    );
 
     hovered_pad
 }

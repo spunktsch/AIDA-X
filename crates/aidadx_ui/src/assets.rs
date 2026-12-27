@@ -160,6 +160,70 @@ pub static PLATES: [PlateDescriptor; 7] = [
     },
 ];
 
+/// Static metadata and embedded PNG bytes for a pre-rendered world-space-lit rotary filmstrip.
+#[derive(Debug, Clone, Copy)]
+pub struct FilmstripDescriptor {
+    /// Asset catalog stem (used for `wgpu` texture debug labels).
+    pub name: &'static str,
+    /// Repository-relative source path.
+    pub relative_path: &'static str,
+    /// Full sprite-sheet pixel width.
+    pub sheet_width: u32,
+    /// Full sprite-sheet pixel height.
+    pub sheet_height: u32,
+    /// Grid columns in the sprite-sheet.
+    pub cols: u32,
+    /// Grid rows in the sprite-sheet.
+    pub rows: u32,
+    /// Total discrete rotation frames (`cols * rows`), spanning `-135°..+135°`.
+    pub frame_count: u32,
+    /// Width and height of each square frame in pixels.
+    pub frame_size: u32,
+    /// Raw embedded PNG file bytes.
+    pub png_bytes: &'static [u8],
+}
+
+impl FilmstripDescriptor {
+    /// Maps a normalized parameter value (`0.0..=1.0`) to `(frame_index, [u0, v0, u1, v1])`.
+    ///
+    /// Applies a half-texel UV inset so bilinear and trilinear mipmap sampling never bleeds
+    /// across neighboring cells in the sprite-sheet grid.
+    pub fn frame_uv(&self, normalized: f32) -> (u32, [f32; 4]) {
+        let clamped = normalized.clamp(0.0, 1.0);
+        let max_idx = self.frame_count.saturating_sub(1);
+        let idx = (clamped * max_idx as f32).round() as u32;
+        let idx = idx.min(max_idx);
+        let col = idx % self.cols;
+        let row = idx / self.cols;
+
+        let du = 1.0 / (self.cols as f32);
+        let dv = 1.0 / (self.rows as f32);
+        let pad_u = 0.5 / (self.sheet_width as f32);
+        let pad_v = 0.5 / (self.sheet_height as f32);
+
+        let u0 = col as f32 * du + pad_u;
+        let v0 = row as f32 * dv + pad_v;
+        let u1 = (col + 1) as f32 * du - pad_u;
+        let v1 = (row + 1) as f32 * dv - pad_v;
+        (idx, [u0, v0, u1, v1])
+    }
+}
+
+/// 64-frame (8×8 grid, 128×128 px/frame -> 1024×1024 RGBA) 3D-lit cream-ivory Bakelite
+/// rotary knob filmstrip with fixed top-left studio lighting, raymarched flute shadows,
+/// cavity AO, and 3D recessed pointer groove/triangle.
+pub static KNOB_CREAM_FILMSTRIP: FilmstripDescriptor = FilmstripDescriptor {
+    name: "knob-cream-filmstrip",
+    relative_path: "docs/ui-preview/plates/knob-cream-filmstrip.png",
+    sheet_width: 1024,
+    sheet_height: 1024,
+    cols: 8,
+    rows: 8,
+    frame_count: 64,
+    frame_size: 128,
+    png_bytes: include_bytes!("../../../docs/ui-preview/plates/knob-cream-filmstrip.png"),
+};
+
 /// Identifier for canonical vector brand SVG assets in `graphics/`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[repr(u8)]
@@ -557,26 +621,45 @@ pub fn bundle_stats() -> AssetBundleStats {
 /// Decodes an embedded Comp 3 PNG plate into straight-alpha RGBA8 pixels.
 pub fn decode_plate(id: PlateAssetId) -> Result<DecodedRgbaImage, AssetError> {
     let desc = id.descriptor();
-    let mut decoder = png::Decoder::new(Cursor::new(desc.png_bytes));
+    decode_png_bytes(desc.name, desc.png_bytes, desc.width, desc.height)
+}
+
+/// Decodes the embedded 64-frame 3D-lit cream Bakelite knob filmstrip into straight-alpha RGBA8 pixels.
+pub fn decode_knob_cream_filmstrip() -> Result<DecodedRgbaImage, AssetError> {
+    decode_png_bytes(
+        KNOB_CREAM_FILMSTRIP.name,
+        KNOB_CREAM_FILMSTRIP.png_bytes,
+        KNOB_CREAM_FILMSTRIP.sheet_width,
+        KNOB_CREAM_FILMSTRIP.sheet_height,
+    )
+}
+
+fn decode_png_bytes(
+    name: &'static str,
+    png_bytes: &[u8],
+    expected_width: u32,
+    expected_height: u32,
+) -> Result<DecodedRgbaImage, AssetError> {
+    let mut decoder = png::Decoder::new(Cursor::new(png_bytes));
     decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
     let mut reader = decoder.read_info().map_err(|e| AssetError::Png {
-        asset: desc.name,
+        asset: name,
         detail: e.to_string(),
     })?;
 
     let mut buf = vec![0u8; reader.output_buffer_size()];
     let info = reader.next_frame(&mut buf).map_err(|e| AssetError::Png {
-        asset: desc.name,
+        asset: name,
         detail: e.to_string(),
     })?;
     let frame = &buf[..info.buffer_size()];
 
-    if info.width != desc.width || info.height != desc.height {
+    if info.width != expected_width || info.height != expected_height {
         return Err(AssetError::Png {
-            asset: desc.name,
+            asset: name,
             detail: format!(
                 "expected {}x{}, decoded {}x{}",
-                desc.width, desc.height, info.width, info.height
+                expected_width, expected_height, info.width, info.height
             ),
         });
     }
@@ -607,7 +690,7 @@ pub fn decode_plate(id: PlateAssetId) -> Result<DecodedRgbaImage, AssetError> {
         }
         other => {
             return Err(AssetError::Png {
-                asset: desc.name,
+                asset: name,
                 detail: format!("unsupported PNG color type {other:?}"),
             });
         }
@@ -615,7 +698,7 @@ pub fn decode_plate(id: PlateAssetId) -> Result<DecodedRgbaImage, AssetError> {
 
     if pixels.len() != pixel_count * 4 {
         return Err(AssetError::Png {
-            asset: desc.name,
+            asset: name,
             detail: format!(
                 "unexpected RGBA buffer size {} (expected {})",
                 pixels.len(),

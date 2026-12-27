@@ -13,8 +13,9 @@ pub mod ffi;
 pub mod train_ffi;
 
 pub use aidadx_ui::assets::{
-    self, AssetBundleStats, AssetError, FontAssetId, FontDescriptor, PlateAssetId, PlateDescriptor,
-    SvgAssetId, SvgDescriptor, FONTS, PLATES, SVGS,
+    self, AssetBundleStats, AssetError, FilmstripDescriptor, FontAssetId, FontDescriptor,
+    PlateAssetId, PlateDescriptor, SvgAssetId, SvgDescriptor, FONTS, KNOB_CREAM_FILMSTRIP, PLATES,
+    SVGS,
 };
 pub use ffi::*;
 pub use train_ffi::*;
@@ -65,6 +66,20 @@ pub fn export_swiftui_bundle(output_root: &Path) -> io::Result<SwiftUiExportRepo
         fs::write(imageset_dir.join("Contents.json"), contents_json)?;
     }
 
+    // Export 64-frame world-space-lit cream Bakelite knob filmstrip alongside the 7 plates.
+    {
+        let imageset_dir = xcassets_dir.join(format!("{}.imageset", KNOB_CREAM_FILMSTRIP.name));
+        fs::create_dir_all(&imageset_dir)?;
+        let filename = format!("{}.png", KNOB_CREAM_FILMSTRIP.name);
+        fs::write(imageset_dir.join(&filename), KNOB_CREAM_FILMSTRIP.png_bytes)?;
+        payload_bytes_written += KNOB_CREAM_FILMSTRIP.png_bytes.len();
+
+        let contents_json = format!(
+            "{{\n  \"images\" : [\n    {{\n      \"filename\" : \"{filename}\",\n      \"idiom\" : \"universal\"\n    }}\n  ],\n  \"info\" : {{\n    \"author\" : \"xcode\",\n    \"version\" : 1\n  }}\n}}\n"
+        );
+        fs::write(imageset_dir.join("Contents.json"), contents_json)?;
+    }
+
     for font in &FONTS {
         let filename = format!("{}.ttf", font.file_stem);
         fs::write(fonts_dir.join(filename), font.ttf_bytes)?;
@@ -104,6 +119,27 @@ pub unsafe extern "C" fn aidadx_ios_plate_png(
         return false;
     }
     let bytes = id.descriptor().png_bytes;
+    unsafe {
+        *out_ptr = bytes.as_ptr();
+        *out_len = bytes.len();
+    }
+    true
+}
+
+/// C-ABI accessor returning a pointer and byte length for the embedded 64-frame world-space-lit
+/// cream Bakelite rotary knob filmstrip (`knob-cream-filmstrip.png`, 8×8 grid of 128×128 frames).
+///
+/// # Safety
+/// If non-null, `out_ptr` and `out_len` must point to valid writable memory locations.
+#[no_mangle]
+pub unsafe extern "C" fn aidadx_ios_knob_filmstrip_png(
+    out_ptr: *mut *const u8,
+    out_len: *mut usize,
+) -> bool {
+    if out_ptr.is_null() || out_len.is_null() {
+        return false;
+    }
+    let bytes = KNOB_CREAM_FILMSTRIP.png_bytes;
     unsafe {
         *out_ptr = bytes.as_ptr();
         *out_len = bytes.len();

@@ -11,7 +11,10 @@ use egui::{Color32, Context, Pos2, RawInput, Rect, TextureId, Vec2};
 use egui_wgpu::{Renderer, ScreenDescriptor};
 
 use crate::app::{AidaUiApp, PlateTextureSet};
-use crate::assets::{decode_plate, AssetError, DecodedRgbaImage, PlateAssetId};
+use crate::assets::{
+    decode_knob_cream_filmstrip, decode_plate, AssetError, DecodedRgbaImage, PlateAssetId,
+    KNOB_CREAM_FILMSTRIP,
+};
 use crate::model::{ParamEditSink, UiModel};
 use crate::theme::STAGE_OBSIDIAN;
 
@@ -52,10 +55,12 @@ impl From<AssetError> for BackendError {
     }
 }
 
-/// Retains the underlying `wgpu::Texture` objects for all 7 mipmapped hardware plates.
+/// Retains the underlying `wgpu::Texture` objects for all 7 mipmapped hardware plates
+/// plus the 64-frame world-space-lit cream Bakelite knob filmstrip.
 struct MipmappedPlateGpuTextures {
     _textures: Vec<wgpu::Texture>,
     ids: [TextureId; 7],
+    knob_filmstrip_id: TextureId,
 }
 
 /// Complete `wgpu` + `egui-wgpu` rendering backend owning the `egui::Context`,
@@ -120,7 +125,8 @@ impl WgpuUiBackend {
     ) -> Result<Self, BackendError> {
         let mut renderer = Renderer::new(&device, target_format, None, 1, true);
         let gpu_plates = upload_mipmapped_plates(&device, &queue, &mut renderer)?;
-        let plate_set = PlateTextureSet::from_native_ids(gpu_plates.ids);
+        let plate_set = PlateTextureSet::from_native_ids(gpu_plates.ids)
+            .with_knob_filmstrip(gpu_plates.knob_filmstrip_id);
 
         let ctx = Context::default();
         crate::app::install_aida_fonts(&ctx);
@@ -351,89 +357,114 @@ impl WgpuUiBackend {
     }
 }
 
-/// Uploads all 7 Comp 3 HiDPI hardware plates to `wgpu` with full premultiplied-alpha
-/// mipmap chains and registers them on `egui_wgpu::Renderer` with trilinear mipmap filtering.
+/// Uploads a decoded straight-alpha RGBA8 image as a premultiplied-alpha mipmapped
+/// `wgpu::Texture` (`Rgba8UnormSrgb`) and registers it on `egui_wgpu::Renderer`.
+fn upload_single_mipmapped_texture(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    renderer: &mut Renderer,
+    label: &str,
+    base: &DecodedRgbaImage,
+) -> (wgpu::Texture, TextureId) {
+    let mips = base.generate_mipmaps();
+    let mip_count = mips.len() as u32;
+
+    let tex = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some(label),
+        size: wgpu::Extent3d {
+            width: base.width,
+            height: base.height,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: mip_count,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba8UnormSrgb,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[wgpu::TextureFormat::Rgba8UnormSrgb],
+    });
+
+    for (level, mip) in mips.iter().enumerate() {
+        // `egui-wgpu` blends with `SrcFactor::One, DstFactor::OneMinusSrcAlpha`, so every
+        // texel in custom `Rgba8UnormSrgb` textures must be gamma-premultiplied (`Color32`).
+        let mut premul = Vec::with_capacity(mip.pixels.len());
+        for px in mip.pixels.chunks_exact(4) {
+            let c = Color32::from_rgba_unmultiplied(px[0], px[1], px[2], px[3]);
+            premul.extend_from_slice(&c.to_array());
+        }
+
+        queue.write_texture(
+            wgpu::ImageCopyTexture {
+                texture: &tex,
+                mip_level: level as u32,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            &premul,
+            wgpu::ImageDataLayout {
+                offset: 0,
+                bytes_per_row: Some(mip.width * 4),
+                rows_per_image: Some(mip.height),
+            },
+            wgpu::Extent3d {
+                width: mip.width,
+                height: mip.height,
+                depth_or_array_layers: 1,
+            },
+        );
+    }
+
+    let view = tex.create_view(&wgpu::TextureViewDescriptor::default());
+    let tex_id = renderer.register_native_texture_with_sampler_options(
+        device,
+        &view,
+        wgpu::SamplerDescriptor {
+            label: Some(label),
+            address_mode_u: wgpu::AddressMode::ClampToEdge,
+            address_mode_v: wgpu::AddressMode::ClampToEdge,
+            address_mode_w: wgpu::AddressMode::ClampToEdge,
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            mipmap_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
+        },
+    );
+
+    (tex, tex_id)
+}
+
+/// Uploads all 7 Comp 3 HiDPI hardware plates and the 64-frame world-space-lit knob filmstrip
+/// to `wgpu` with full premultiplied-alpha mipmap chains and trilinear mipmap filtering.
 fn upload_mipmapped_plates(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
     renderer: &mut Renderer,
 ) -> Result<MipmappedPlateGpuTextures, AssetError> {
-    let mut textures = Vec::with_capacity(7);
+    let mut textures = Vec::with_capacity(8);
     let mut ids = [TextureId::default(); 7];
 
     for (idx, plate_id) in PlateAssetId::ALL.into_iter().enumerate() {
         let desc = plate_id.descriptor();
         let base = decode_plate(plate_id)?;
-        let mips = base.generate_mipmaps();
-        let mip_count = mips.len() as u32;
-
-        let tex = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some(desc.name),
-            size: wgpu::Extent3d {
-                width: base.width,
-                height: base.height,
-                depth_or_array_layers: 1,
-            },
-            mip_level_count: mip_count,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Rgba8UnormSrgb,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-            view_formats: &[wgpu::TextureFormat::Rgba8UnormSrgb],
-        });
-
-        for (level, mip) in mips.iter().enumerate() {
-            // `egui-wgpu` blends with `SrcFactor::One, DstFactor::OneMinusSrcAlpha`, so every
-            // texel in custom `Rgba8UnormSrgb` textures must be gamma-premultiplied (`Color32`).
-            let mut premul = Vec::with_capacity(mip.pixels.len());
-            for px in mip.pixels.chunks_exact(4) {
-                let c = Color32::from_rgba_unmultiplied(px[0], px[1], px[2], px[3]);
-                premul.extend_from_slice(&c.to_array());
-            }
-
-            queue.write_texture(
-                wgpu::ImageCopyTexture {
-                    texture: &tex,
-                    mip_level: level as u32,
-                    origin: wgpu::Origin3d::ZERO,
-                    aspect: wgpu::TextureAspect::All,
-                },
-                &premul,
-                wgpu::ImageDataLayout {
-                    offset: 0,
-                    bytes_per_row: Some(mip.width * 4),
-                    rows_per_image: Some(mip.height),
-                },
-                wgpu::Extent3d {
-                    width: mip.width,
-                    height: mip.height,
-                    depth_or_array_layers: 1,
-                },
-            );
-        }
-
-        let view = tex.create_view(&wgpu::TextureViewDescriptor::default());
-        let tex_id = renderer.register_native_texture_with_sampler_options(
-            device,
-            &view,
-            wgpu::SamplerDescriptor {
-                label: Some(desc.name),
-                address_mode_u: wgpu::AddressMode::ClampToEdge,
-                address_mode_v: wgpu::AddressMode::ClampToEdge,
-                address_mode_w: wgpu::AddressMode::ClampToEdge,
-                mag_filter: wgpu::FilterMode::Linear,
-                min_filter: wgpu::FilterMode::Linear,
-                mipmap_filter: wgpu::FilterMode::Linear,
-                ..Default::default()
-            },
-        );
-
+        let (tex, tex_id) =
+            upload_single_mipmapped_texture(device, queue, renderer, desc.name, &base);
         ids[idx] = tex_id;
         textures.push(tex);
     }
 
+    let filmstrip = decode_knob_cream_filmstrip()?;
+    let (filmstrip_tex, knob_filmstrip_id) = upload_single_mipmapped_texture(
+        device,
+        queue,
+        renderer,
+        KNOB_CREAM_FILMSTRIP.name,
+        &filmstrip,
+    );
+    textures.push(filmstrip_tex);
+
     Ok(MipmappedPlateGpuTextures {
         _textures: textures,
         ids,
+        knob_filmstrip_id,
     })
 }
