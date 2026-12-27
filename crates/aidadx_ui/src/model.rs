@@ -257,68 +257,68 @@ pub struct FaceplateKnobSpec {
 }
 
 /// Canonical 9 faceplate rotary dials in left-to-right Comp 3 signal-flow order,
-/// symmetrically centered inside each bronze faceplate bay.
+/// spaced with a uniform `0.068` (~83 px at 1280p) center-to-center rhythm across all bays.
 pub const FACEPLATE_KNOBS: [FaceplateKnobSpec; 9] = [
     FaceplateKnobSpec {
         param: ParameterIndex::INLEVEL,
         label: "INPUT",
-        x_frac: 0.2016,
+        x_frac: 0.2020,
         scale: DialScaleStyle::CenterZero,
         min_model_input_dim: None,
     },
     FaceplateKnobSpec {
         param: ParameterIndex::PARAM1,
         label: "PARAM 1",
-        x_frac: 0.2955,
+        x_frac: 0.2890,
         scale: DialScaleStyle::TicksOnly,
         min_model_input_dim: Some(2),
     },
     FaceplateKnobSpec {
         param: ParameterIndex::PARAM2,
         label: "PARAM 2",
-        x_frac: 0.3755,
+        x_frac: 0.3570,
         scale: DialScaleStyle::TicksOnly,
         min_model_input_dim: Some(3),
     },
     FaceplateKnobSpec {
         param: ParameterIndex::BASSGAIN,
         label: "BASS",
-        x_frac: 0.4980,
+        x_frac: 0.5380,
         scale: DialScaleStyle::CenterZero,
         min_model_input_dim: None,
     },
     FaceplateKnobSpec {
         param: ParameterIndex::MIDGAIN,
         label: "MID",
-        x_frac: 0.5515,
+        x_frac: 0.6060,
         scale: DialScaleStyle::CenterZero,
         min_model_input_dim: None,
     },
     FaceplateKnobSpec {
         param: ParameterIndex::TREBLEGAIN,
         label: "TREBLE",
-        x_frac: 0.6395,
+        x_frac: 0.6740,
         scale: DialScaleStyle::CenterZero,
         min_model_input_dim: None,
     },
     FaceplateKnobSpec {
         param: ParameterIndex::DEPTH,
         label: "DEPTH",
-        x_frac: 0.7100,
+        x_frac: 0.7550,
         scale: DialScaleStyle::TicksOnly,
         min_model_input_dim: None,
     },
     FaceplateKnobSpec {
         param: ParameterIndex::PRESENCE,
         label: "PRESENCE",
-        x_frac: 0.7800,
+        x_frac: 0.8230,
         scale: DialScaleStyle::TicksOnly,
         min_model_input_dim: None,
     },
     FaceplateKnobSpec {
         param: ParameterIndex::OUTLEVEL,
         label: "OUTPUT",
-        x_frac: 0.8870,
+        x_frac: 0.9110,
         scale: DialScaleStyle::CenterZero,
         min_model_input_dim: None,
     },
@@ -337,7 +337,8 @@ pub struct FaceplateSwitchSpec {
     pub x_frac: f32,
 }
 
-/// Canonical 3 faceplate 3D chrome hex-nut bat switches.
+/// Canonical 3 faceplate 3D Acid-Lime pill toggle switches (`ON/BYP` in POWER & INPUT,
+/// `PRE/POST` + `PEAK/BP` as a paired 2-switch bank on the left of TONE STACK).
 pub const FACEPLATE_SWITCHES: [FaceplateSwitchSpec; 3] = [
     FaceplateSwitchSpec {
         param: ParameterIndex::GLOBALBYPASS,
@@ -349,13 +350,13 @@ pub const FACEPLATE_SWITCHES: [FaceplateSwitchSpec; 3] = [
         param: ParameterIndex::EQPOS,
         top_pole_label: "PRE",
         bottom_pole_label: "POST",
-        x_frac: 0.4600,
+        x_frac: 0.4360,
     },
     FaceplateSwitchSpec {
         param: ParameterIndex::MTYPE,
         top_pole_label: "PEAK",
         bottom_pole_label: "BP",
-        x_frac: 0.5955,
+        x_frac: 0.4800,
     },
 ];
 

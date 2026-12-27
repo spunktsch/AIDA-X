@@ -291,13 +291,23 @@ impl LogicalRect {
     }
 }
 
-/// Five silkscreened faceplate section headers registered onto `amp-head-chassis.png` (`y = 66.43%`).
+/// Five silkscreened faceplate section bays `(title, left_frac, right_frac)` rendered dynamically
+/// onto the clean brushed bronze faceplate so dividers & hairlines match knob spacing pixel-for-pixel.
+pub const FACEPLATE_BAYS: [(&str, f32, f32); 5] = [
+    ("POWER & INPUT", 0.048, 0.244),
+    ("NEURAL", 0.244, 0.402),
+    ("TONE STACK", 0.402, 0.710),
+    ("POWER AMP", 0.710, 0.868),
+    ("MASTER", 0.868, 0.952),
+];
+
+/// Five silkscreened faceplate section header centers (`y = 66.43%`).
 pub const FACEPLATE_HEADERS: [(&str, f32); 5] = [
     ("POWER & INPUT", 0.1450),
-    ("NEURAL", 0.3355),
-    ("TONE STACK", 0.5485),
-    ("POWER AMP", 0.7450),
-    ("MASTER", 0.8870),
+    ("NEURAL", 0.3230),
+    ("TONE STACK", 0.5560),
+    ("POWER AMP", 0.7890),
+    ("MASTER", 0.9110),
 ];
 
 /// Original `amp-head-chassis.png` vertical UV split where the recessed baffle begins.
@@ -371,11 +381,14 @@ impl StageLayout {
         };
         let map_h = |orig_h: f32| (orig_h / orig_span) * faceplate_band.h;
 
+        let jewel_w = amp_head_unit.w * 0.0480;
+        let jewel_h = map_h(0.1080);
+        let control_cy = map_y(0.7660);
         let pilot_jewel = LogicalRect::new(
-            amp_head_unit.x + amp_head_unit.w * 0.06719,
-            map_y(0.7220),
-            amp_head_unit.w * 0.04375,
-            map_h(0.09756),
+            amp_head_unit.x + amp_head_unit.w * 0.0880 - jewel_w * 0.5,
+            control_cy - jewel_h * 0.5,
+            jewel_w,
+            jewel_h,
         );
         let bottom_bar = stage.sub_rect(0.0, 1.0 - 0.09444, 1.0, 0.09444);
 

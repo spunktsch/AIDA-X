@@ -19,7 +19,7 @@ use crate::theme::{
     compute_top_bar_drum_geometry, StageLayout, ACID_LIME, ACID_LIME_BRIGHT,
     BAFFLE_BOT_BEVEL_START_UV, BAFFLE_INK, BAFFLE_INNER_BOT_UV, BAFFLE_INNER_TOP_UV,
     BAFFLE_SUB_INK, BAFFLE_TOP_BEVEL_END_UV, BAFFLE_TOP_BEVEL_START_UV, BAR_BORDER,
-    CHASSIS_BAFFLE_TOP_UV, CHASSIS_FACEPLATE_TOP_UV, FACEPLATE_HEADERS, HEADER_CHARCOAL,
+    CHASSIS_BAFFLE_TOP_UV, CHASSIS_FACEPLATE_TOP_UV, FACEPLATE_BAYS, HEADER_CHARCOAL,
     METER_GREEN, PILL_ACTIVE_OLIVE, PILL_SURFACE, SILKSCREEN_BRASS,
     SILKSCREEN_IVORY, SILKSCREEN_MUTED, SLOT_BORDER, SLOT_BORDER_HOVER, SLOT_RECESS,
     STAGE_OBSIDIAN,
@@ -763,6 +763,25 @@ fn draw_amp_head_cabinet(
         ),
         Color32::WHITE,
     );
+    // Seamlessly mask the blank serial-number badge plate under MASTER with matching black tolex
+    // sampled from the clean center rail of `amp-head-chassis.png` at identical vertical UVs.
+    let plate_mask_rect = Rect::from_min_max(
+        Pos2::new(
+            cab_rect.left() + cab_rect.width() * 0.818,
+            layout.faceplate_y(0.898),
+        ),
+        Pos2::new(
+            cab_rect.left() + cab_rect.width() * 0.934,
+            layout.faceplate_y(0.974),
+        ),
+    );
+    paint_textured_rect_uv(
+        ui.painter(),
+        chassis_tex,
+        plate_mask_rect,
+        Rect::from_min_max(Pos2::new(0.450, 0.898), Pos2::new(0.566, 0.974)),
+        Color32::WHITE,
+    );
 
     let baffle_tint = if model.params.bypass {
         Color32::from_rgb(174, 178, 165)
@@ -834,16 +853,87 @@ fn draw_amp_head_cabinet(
         BAFFLE_SUB_INK.to_color32(),
     );
 
+    // Clean brushed dark-bronze inner faceplate surface (masks static PNG divider hairlines so
+    // dynamic section bays & dividers align pixel-for-pixel with our uniform 83px knob rhythm).
+    let bronze_rect = Rect::from_min_max(
+        Pos2::new(
+            cab_rect.left() + cab_rect.width() * 0.043,
+            layout.faceplate_y(0.642),
+        ),
+        Pos2::new(
+            cab_rect.left() + cab_rect.width() * 0.957,
+            layout.faceplate_y(0.896),
+        ),
+    );
+    let painter = ui.painter();
+    painter.rect_filled(bronze_rect, Rounding::same(2.0), Color32::from_rgb(0x1D, 0x18, 0x11));
+    // Subtle vertical studio top-sheen & bottom vignette across the brushed bronze plate
+    let bands = 12usize;
+    let band_h = bronze_rect.height() / bands as f32;
+    for i in 0..bands {
+        let t = i as f32 / (bands - 1) as f32;
+        let r = (0x25 as f32 * (1.0 - t) + 0x14 as f32 * t) as u8;
+        let g = (0x1E as f32 * (1.0 - t) + 0x10 as f32 * t) as u8;
+        let b = (0x15 as f32 * (1.0 - t) + 0x0B as f32 * t) as u8;
+        let br = Rect::from_min_size(
+            Pos2::new(bronze_rect.left(), bronze_rect.top() + (i as f32) * band_h),
+            Vec2::new(bronze_rect.width(), band_h + 0.5),
+        );
+        painter.rect_filled(br, Rounding::ZERO, Color32::from_rgb(r, g, b));
+    }
+    painter.rect_stroke(
+        bronze_rect,
+        Rounding::same(2.0),
+        Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(0x52, 0x47, 0x35, 95)),
+    );
+
+    // Dynamic silkscreen section headers, flanking horizontal hairlines, and 4 vertical bay dividers
     let hdr_y = layout.faceplate_y(0.6643);
     let hdr_font = font_ui(layout.ui_font_px(0.0080));
-    for &(title, x_frac) in &FACEPLATE_HEADERS {
-        ui.painter().text(
-            Pos2::new(cab_rect.left() + cab_rect.width() * x_frac, hdr_y),
-            Align2::CENTER_CENTER,
-            title,
-            hdr_font.clone(),
+    let hairline_col = Color32::from_rgba_unmultiplied(0x88, 0x7A, 0x62, 130);
+    let div_top = layout.faceplate_y(0.662);
+    let div_bot = layout.faceplate_y(0.876);
+    let bay_inset = cab_rect.width() * 0.014;
+    let text_gap = 8.0 * layout.scale;
+
+    for (idx, &(title, left_f, right_f)) in FACEPLATE_BAYS.iter().enumerate() {
+        let bay_l = cab_rect.left() + cab_rect.width() * left_f;
+        let bay_r = cab_rect.left() + cab_rect.width() * right_f;
+        let bay_cx = (bay_l + bay_r) * 0.5;
+        let galley =
+            painter.layout_no_wrap(title.to_owned(), hdr_font.clone(), SILKSCREEN_BRASS.to_color32());
+        let tw = galley.size().x;
+        let th = galley.size().y;
+        painter.galley(
+            Pos2::new(bay_cx - tw * 0.5, hdr_y - th * 0.5),
+            galley,
             SILKSCREEN_BRASS.to_color32(),
         );
+
+        let hl_l0 = bay_l + bay_inset;
+        let hl_l1 = bay_cx - tw * 0.5 - text_gap;
+        if hl_l1 > hl_l0 + 4.0 {
+            painter.line_segment(
+                [Pos2::new(hl_l0, hdr_y), Pos2::new(hl_l1, hdr_y)],
+                Stroke::new(1.0_f32, hairline_col),
+            );
+        }
+        let hl_r0 = bay_cx + tw * 0.5 + text_gap;
+        let hl_r1 = bay_r - bay_inset;
+        if hl_r1 > hl_r0 + 4.0 {
+            painter.line_segment(
+                [Pos2::new(hl_r0, hdr_y), Pos2::new(hl_r1, hdr_y)],
+                Stroke::new(1.0_f32, hairline_col),
+            );
+        }
+
+        // Vertical bay divider on the right boundary of bays 0..=3
+        if idx < FACEPLATE_BAYS.len() - 1 {
+            painter.line_segment(
+                [Pos2::new(bay_r, div_top), Pos2::new(bay_r, div_bot)],
+                Stroke::new(1.0_f32, hairline_col),
+            );
+        }
     }
 
     // Power jewel is strictly indicator-only (F2); the ON/BYP bat switch next to it is the sole control.
