@@ -898,6 +898,8 @@ pub struct DrumUiState {
     pub selected_pad: usize,
     /// Active horizontal drag-to-paint/erase latch (cleared when pointer released).
     pub drag_paint: Option<DragPaintMode>,
+    /// Active Concept 1 Paint Brush velocity (`127` Accent, `115` Normal, `60` Ghost).
+    pub paint_velocity: u8,
     /// Active kit display name (`"AIDA-X Metal Starter"` or loaded `.aidax-kit.json` name).
     pub kit_name: String,
     /// Approximate loaded kit RAM footprint in bytes.
@@ -936,6 +938,7 @@ impl DrumUiState {
             pad_flash: [0.0; NUM_DRUM_PADS],
             selected_pad: DrumPad::Kick.index(),
             drag_paint: None,
+            paint_velocity: 115,
             kit_name: "AIDA-X Metal Starter".to_owned(),
             kit_ram_bytes: 16 * 1024 * 1024,
             kit_ram_warning: false,
@@ -2247,7 +2250,8 @@ impl UiModel {
             && step_in_bar < self.drums.pattern.meter.steps_per_bar()
     }
 
-    /// Left-click toggle on `(pad, bar, step_in_bar)`: `0 -> 115`, `>0 -> 0`.
+    /// Left-click toggle on `(pad, bar, step_in_bar)`: `0 -> paint_velocity`, `>0 -> 0`
+    /// (or updates velocity if clicked with a different brush tier).
     /// Returns the [`DragPaintMode`] latch for subsequent drag-over cells.
     pub fn drum_toggle_step(
         &mut self,
@@ -2259,11 +2263,12 @@ impl UiModel {
         if !self.is_valid_drum_step(pad, bar, step_in_bar) {
             return DragPaintMode::Paint;
         }
+        let brush_vel = self.drums.paint_velocity.clamp(1, 127);
         let cur = self.drums.pattern.cell(pad, bar, step_in_bar);
         let (mode, next_cell) = if cur.is_active() {
             (DragPaintMode::Erase, StepCell::OFF)
         } else {
-            (DragPaintMode::Paint, StepCell::hit(115))
+            (DragPaintMode::Paint, StepCell::hit(brush_vel))
         };
         self.drums.pattern.set_cell(pad, bar, step_in_bar, next_cell);
         self.drums.drag_paint = Some(mode);
@@ -2283,13 +2288,14 @@ impl UiModel {
         if !self.is_valid_drum_step(pad, bar, step_in_bar) {
             return;
         }
+        let brush_vel = self.drums.paint_velocity.clamp(1, 127);
         let cur = self.drums.pattern.cell(pad, bar, step_in_bar);
         let next_cell = match mode {
             DragPaintMode::Paint => {
                 if cur.is_active() {
                     return;
                 }
-                StepCell::hit(115)
+                StepCell::hit(brush_vel)
             }
             DragPaintMode::Erase => {
                 if !cur.is_active() {
@@ -2300,6 +2306,25 @@ impl UiModel {
         };
         self.drums.pattern.set_cell(pad, bar, step_in_bar, next_cell);
         self.commit_drum_pattern_edit(sink);
+    }
+
+    /// Clears all steps on the currently displayed bar across all 12 pads.
+    pub fn drum_clear_active_bar(&mut self, sink: &mut dyn ParamEditSink) {
+        let bar = (self.drums.active_bar as usize)
+            .min(self.drums.pattern.bars.saturating_sub(1) as usize);
+        let steps = self.drums.pattern.steps_per_bar();
+        let mut changed = false;
+        for pad in DrumPad::ALL {
+            for s in 0..steps {
+                if self.drums.pattern.cell(pad, bar, s).is_active() {
+                    self.drums.pattern.set_cell(pad, bar, s, StepCell::OFF);
+                    changed = true;
+                }
+            }
+        }
+        if changed {
+            self.commit_drum_pattern_edit(sink);
+        }
     }
 
     /// Right-click velocity cycle: `Normal (115) -> Accent (127) -> Ghost (60) -> Normal (115)`.

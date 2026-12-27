@@ -113,10 +113,12 @@ pub(crate) fn font_mono(size: f32) -> FontId {
     FontId::new(size, FontFamily::Name(FONT_FAMILY_MONO.into()))
 }
 
-/// GPU texture bindings for the 7 Comp 3 HiDPI hardware plates.
+/// GPU texture bindings for the 7 Comp 3 HiDPI hardware plates plus the 64-frame
+/// world-space-lit cream Bakelite knob filmstrip.
 #[derive(Clone)]
 pub struct PlateTextureSet {
     ids: [TextureId; 7],
+    knob_filmstrip_id: Option<TextureId>,
     _handles: Vec<TextureHandle>,
 }
 
@@ -125,13 +127,20 @@ impl PlateTextureSet {
     pub const fn from_native_ids(ids: [TextureId; 7]) -> Self {
         Self {
             ids,
+            knob_filmstrip_id: None,
             _handles: Vec::new(),
         }
     }
 
-    /// Uploads all 7 decoded PNG plates through `egui::Context::load_texture`.
+    /// Attaches the native `wgpu` `TextureId` for the 64-frame world-space-lit knob filmstrip.
+    pub const fn with_knob_filmstrip(mut self, filmstrip_id: TextureId) -> Self {
+        self.knob_filmstrip_id = Some(filmstrip_id);
+        self
+    }
+
+    /// Uploads all 7 decoded PNG plates and the 64-frame knob filmstrip through `egui::Context::load_texture`.
     pub fn upload_to_egui_context(ctx: &Context) -> Result<Self, crate::assets::AssetError> {
-        let mut handles = Vec::with_capacity(7);
+        let mut handles = Vec::with_capacity(8);
         let mut ids = [TextureId::default(); 7];
         for (idx, plate_id) in PlateAssetId::ALL.into_iter().enumerate() {
             let decoded = decode_plate(plate_id)?;
@@ -147,8 +156,23 @@ impl PlateTextureSet {
             ids[idx] = handle.id();
             handles.push(handle);
         }
+
+        let filmstrip = crate::assets::decode_knob_cream_filmstrip()?;
+        let filmstrip_img = ColorImage::from_rgba_unmultiplied(
+            [filmstrip.width as usize, filmstrip.height as usize],
+            &filmstrip.pixels,
+        );
+        let filmstrip_handle = ctx.load_texture(
+            crate::assets::KNOB_CREAM_FILMSTRIP.name,
+            filmstrip_img,
+            TextureOptions::LINEAR,
+        );
+        let knob_filmstrip_id = Some(filmstrip_handle.id());
+        handles.push(filmstrip_handle);
+
         Ok(Self {
             ids,
+            knob_filmstrip_id,
             _handles: handles,
         })
     }
@@ -156,6 +180,11 @@ impl PlateTextureSet {
     /// Returns the `egui::TextureId` for `plate`.
     pub const fn id(&self, plate: PlateAssetId) -> TextureId {
         self.ids[plate as usize]
+    }
+
+    /// Returns the `egui::TextureId` for the 64-frame world-space-lit cream Bakelite knob filmstrip.
+    pub const fn knob_filmstrip_id(&self) -> Option<TextureId> {
+        self.knob_filmstrip_id
     }
 }
 

@@ -143,24 +143,15 @@
     }
     stage.appendChild(scaleSvg);
 
-    // 2. Photorealistic 2-tier cream-ivory Bakelite HiDPI plate + stationary world-space lighting overlay
+    // 2. Photorealistic 64-frame world-space-lit 7-fluted cream Bakelite filmstrip sprite
     const wrap = document.createElement("div");
     wrap.className = "knob-body-wrap";
 
-    const knobImg = document.createElement("img");
-    knobImg.className = "knob-plate-img";
-    knobImg.src = "plates/knob-cream.png";
-    knobImg.alt = "";
-    knobImg.width = 256;
-    knobImg.height = 256;
-    knobImg.draggable = false;
+    const knobSprite = document.createElement("span");
+    knobSprite.className = "knob-plate-sprite";
+    knobSprite.setAttribute("aria-hidden", "true");
 
-    const lightOverlay = document.createElement("span");
-    lightOverlay.className = "knob-light-overlay";
-    lightOverlay.setAttribute("aria-hidden", "true");
-
-    wrap.appendChild(knobImg);
-    wrap.appendChild(lightOverlay);
+    wrap.appendChild(knobSprite);
     stage.appendChild(wrap);
   }
 
@@ -226,8 +217,14 @@
       const textVal = formatKnobValue(id, val, locked);
       el.setAttribute("aria-valuetext", textVal);
 
-      const rotor = el.querySelector(".knob-plate-img");
-      if (rotor) rotor.style.setProperty("--angle", `${angle.toFixed(1)}deg`);
+      const sprite = el.querySelector(".knob-plate-sprite");
+      if (sprite) {
+        const frameIdx = Math.round(clamp(norm, 0, 1) * 63);
+        const col = frameIdx % 8;
+        const row = Math.floor(frameIdx / 8);
+        sprite.style.setProperty("--fx", `${((col / 7) * 100).toFixed(4)}%`);
+        sprite.style.setProperty("--fy", `${((row / 7) * 100).toFixed(4)}%`);
+      }
 
       const readout = el.querySelector(".knob-readout");
       if (readout) readout.textContent = textVal;
@@ -239,7 +236,7 @@
     jewelOff: "plates/pilot-jewel-off.png",
     swUp: "plates/bat-switch-up.png",
     swDown: "plates/bat-switch-down.png",
-    knob: "plates/knob-cream.png"
+    knob: "plates/knob-cream-filmstrip.png"
   };
 
   Object.values(PLATE_PATHS).forEach((src) => {
