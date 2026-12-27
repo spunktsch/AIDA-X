@@ -377,7 +377,7 @@ impl StageLayout {
             amp_head_unit.w * 0.04375,
             map_h(0.09756),
         );
-        let bottom_bar = stage.sub_rect(0.0, 1.0 - 0.11389, 1.0, 0.11389);
+        let bottom_bar = stage.sub_rect(0.0, 1.0 - 0.09444, 1.0, 0.09444);
 
         Self {
             viewport,
@@ -430,7 +430,8 @@ pub struct TopBarDrumGeometry {
     pub show_drums_bpm: bool,
     pub model_slot: LogicalRect,
     pub cab_slot: LogicalRect,
-    pub tuner_rect: LogicalRect,
+    pub fine_tune_rect: LogicalRect,
+    pub cab_ir_rect: LogicalRect,
     pub drums_rect: LogicalRect,
     pub drums_play_rect: LogicalRect,
     pub drums_bay_rect: LogicalRect,
@@ -442,8 +443,8 @@ pub struct TopBarDrumGeometry {
     pub use_full_host_status: bool,
 }
 
-/// Computes non-overlapping Zone 1 `top_bar` rects for `AMP`, `CAB`, `TUNER`, `DRUMS` split-button,
-/// host audio status readout, `CPU` bar, and gear/reset button.
+/// Computes non-overlapping Zone 1 `top_bar` rects for `AMP`, `CAB`, `FINE-TUNE ⌄`, `CAB IR ⌄`,
+/// `DRUMS` split-button, host audio status readout, `OS 1x`, `CPU` bar, and gear/reset button.
 pub fn compute_top_bar_drum_geometry(
     top_bar: LogicalRect,
     cpu_label_w: f32,
@@ -459,17 +460,17 @@ pub fn compute_top_bar_drum_geometry(
     let slot_h = (h * 0.72).max(24.0);
     let slot_y = cy - slot_h * 0.5;
 
-    // At compact (<1080px) the "NEURAL GUITAR AMP" subtitle is hidden, freeing space for AMP `<`
-    // and the Zone 1 Oversampling (`OS 1x/2x/4x`) pill without any text collisions.
+    // At compact (<1080px) the "NEURAL GUITAR AMP" subtitle is hidden, freeing space for AMP, CAB,
+    // FINE-TUNE, CAB IR, DRUMS, and the Zone 1 Oversampling (`OS 1x/2x/4x`) pill with zero collisions.
     let (model_slot, cab_slot) = if compact_header {
-        let slot_w = w * 0.200;
+        let slot_w = w * 0.180;
         let m = LogicalRect::new(top_bar.x + w * 0.145, slot_y, slot_w, slot_h);
-        let c = LogicalRect::new(m.right() + 36.0, slot_y, slot_w, slot_h);
+        let c = LogicalRect::new(m.right() + 34.0, slot_y, slot_w, slot_h);
         (m, c)
     } else {
-        let slot_w = w * 0.190;
-        let cab_gap = if w < 1200.0 { 40.0 } else { 44.0 };
-        let m = LogicalRect::new(top_bar.x + w * 0.184, slot_y, slot_w, slot_h);
+        let slot_w = w * 0.166;
+        let cab_gap = if w < 1200.0 { 36.0 } else { 40.0 };
+        let m = LogicalRect::new(top_bar.x + w * 0.178, slot_y, slot_w, slot_h);
         let c = LogicalRect::new(m.right() + cab_gap, slot_y, slot_w, slot_h);
         (m, c)
     };
@@ -477,35 +478,37 @@ pub fn compute_top_bar_drum_geometry(
     let btn_h = (slot_h * 0.88).max(24.0);
     let btn_y = cy - btn_h * 0.5;
 
-    let tuner_w = if compact_header {
-        64.0
+    let ft_w = if compact_header {
+        56.0
     } else if w < 1200.0 {
-        72.0
+        74.0
     } else {
-        (w * 0.064).clamp(72.0, 84.0)
+        (w * 0.064).clamp(76.0, 88.0)
     };
-    let tuner_gap = if compact_header {
-        4.0
+    let cab_ir_w = if compact_header {
+        50.0
     } else if w < 1200.0 {
-        6.0
+        58.0
     } else {
-        (w * 0.007).clamp(6.0, 9.0)
+        (w * 0.052).clamp(62.0, 72.0)
     };
-    let tuner_rect = LogicalRect::new(cab_slot.right() + tuner_gap, btn_y, tuner_w, btn_h);
+    let btn_gap = if compact_header { 4.0 } else { 5.0 };
+    let fine_tune_rect = LogicalRect::new(cab_slot.right() + btn_gap + 1.0, btn_y, ft_w, btn_h);
+    let cab_ir_rect = LogicalRect::new(fine_tune_rect.right() + btn_gap, btn_y, cab_ir_w, btn_h);
 
     let drums_gap = if compact_header { 4.0 } else { 5.0 };
     let drums_w = if !show_drums_bpm {
         // 960px compact: [Play+LED 26px | DRUMS 62px] = 88px (BPM shown in hover tooltip)
         88.0
     } else if w < 1200.0 {
-        // 1120px compact-BPM: [Play+LED 26px | DRUMS 135 90px] = 116px (>= 11px clearance to 192k/2048)
+        // 1120px compact-BPM: [Play+LED 26px | DRUMS 135 90px] = 116px
         116.0
     } else {
         // 1280px+ standard: [Play+LED 28px | DRUMS 135 108px] = 136px
         (w * 0.106).clamp(132.0, 148.0)
     };
     let drums_play_w = if w < 1200.0 { 26.0 } else { 28.0 };
-    let drums_rect = LogicalRect::new(tuner_rect.right() + drums_gap, btn_y, drums_w, btn_h);
+    let drums_rect = LogicalRect::new(cab_ir_rect.right() + drums_gap, btn_y, drums_w, btn_h);
     let drums_play_rect = LogicalRect::new(drums_rect.x, drums_rect.y, drums_play_w, btn_h);
     let drums_bay_rect = LogicalRect::new(
         drums_rect.x + drums_play_w,
@@ -563,7 +566,8 @@ pub fn compute_top_bar_drum_geometry(
         show_drums_bpm,
         model_slot,
         cab_slot,
-        tuner_rect,
+        fine_tune_rect,
+        cab_ir_rect,
         drums_rect,
         drums_play_rect,
         drums_bay_rect,

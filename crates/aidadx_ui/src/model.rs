@@ -1058,8 +1058,12 @@ pub struct UiModel {
     pub reverb_tail_level: f32,
     /// Whether the Comp 3 Valhalla-style 3-zone `AidaReverbBay` overlay is currently open (`TICKET-030`).
     pub reverb_bay_open: bool,
+    /// Whether the expanded secondary Deep-Edit row inside `AidaReverbBay` is open.
+    pub reverb_advanced_open: bool,
     /// Whether the Comp 3 Key-Input Noise Gate drawer (`AidaGateDrawer`) is currently open (`TICKET-027`).
     pub gate_bay_open: bool,
+    /// Whether the expanded secondary Deep-Edit row inside `AidaGateDrawer` is open.
+    pub gate_advanced_open: bool,
     /// Latest lock-free Noise Gate gain reduction in dB (`-80.0..=0.0`, `TICKET-027`).
     pub gate_gr_db: f32,
     /// Latest lock-free post-SC-HPF sidechain key detector level in dBFS (`-120.0..=0.0`, `TICKET-027`).
@@ -1068,6 +1072,8 @@ pub struct UiModel {
     pub gate_state: GateState,
     /// Whether the Comp 3 `AidaDelayBay` overlay is currently open (`TICKET-029`).
     pub delay_bay_open: bool,
+    /// Whether the expanded secondary Deep-Edit row inside `AidaDelayBay` is open.
+    pub delay_advanced_open: bool,
     /// Current `[0.0..1.0)` tempo beat phase driving the pulsing Acid-Lime LED on the `DELAY` pill.
     pub delay_beat_phase: f32,
     /// Latest lock-free stereo delay tail energy level polled from [`EngineOutputs::delay_tail_level`] (`TICKET-029`).
@@ -1096,6 +1102,10 @@ pub struct UiModel {
     pub capture: crate::capture::CaptureStudioState,
     /// Whether the Comp 3 Rock & Metal Drum Sequencer overlay (`AidaDrumBay`) is open (`TICKET-031`).
     pub drum_bay_open: bool,
+    /// Whether the Zone 1 `FINE-TUNE` top drop-down drawer is open.
+    pub fine_tune_bay_open: bool,
+    /// Whether the Zone 1 `CAB IR` top drop-down drawer is open.
+    pub cab_ir_bay_open: bool,
     /// Headless view-model state for `AidaDrumBay` and Zone 1 `DRUMS` split-button (`TICKET-031`).
     pub drums: DrumUiState,
 }
@@ -1148,11 +1158,14 @@ impl UiModel {
             tuner_strobe_phase: 0.0,
             reverb_tail_level: 0.0,
             reverb_bay_open: false,
+            reverb_advanced_open: false,
             gate_bay_open: false,
+            gate_advanced_open: false,
             gate_gr_db: 0.0,
             gate_key_level_db: -120.0,
             gate_state: GateState::Closed,
             delay_bay_open: false,
+            delay_advanced_open: false,
             delay_beat_phase: 0.0,
             delay_tail_level: 0.0,
             delay_effective_bpm: 120.0,
@@ -1167,6 +1180,8 @@ impl UiModel {
             ir2_axes: 0,
             capture: crate::capture::CaptureStudioState::default(),
             drum_bay_open: false,
+            fine_tune_bay_open: false,
+            cab_ir_bay_open: false,
             drums: DrumUiState::new(),
         }
     }
@@ -1628,6 +1643,8 @@ impl UiModel {
             self.delay_bay_open = false;
             self.reverb_bay_open = false;
             self.drum_bay_open = false;
+            self.fine_tune_bay_open = false;
+            self.cab_ir_bay_open = false;
             if let Some(audio) = &mut self.standalone_audio {
                 audio.settings_open = false;
             }
@@ -1707,6 +1724,8 @@ impl UiModel {
             self.delay_bay_open = false;
             self.reverb_bay_open = false;
             self.drum_bay_open = false;
+            self.fine_tune_bay_open = false;
+            self.cab_ir_bay_open = false;
             if self.params.tuner.active {
                 self.set_tuner_active(false, sink);
             }
@@ -1882,6 +1901,8 @@ impl UiModel {
             self.gate_bay_open = false;
             self.reverb_bay_open = false;
             self.drum_bay_open = false;
+            self.fine_tune_bay_open = false;
+            self.cab_ir_bay_open = false;
             if self.params.tuner.active {
                 self.set_tuner_active(false, sink);
             }
@@ -1891,17 +1912,39 @@ impl UiModel {
         }
     }
 
-    /// Closes all mutually exclusive overlays (Tuner, Gate, Delay, Reverb, Drums, Standalone Settings).
+    /// Closes all mutually exclusive overlays (Tuner, Gate, Delay, Reverb, Drums, Fine-Tune, Cab IR, Standalone Settings).
     pub fn close_all_overlays(&mut self, sink: &mut dyn ParamEditSink) {
         self.gate_bay_open = false;
         self.delay_bay_open = false;
         self.reverb_bay_open = false;
         self.drum_bay_open = false;
+        self.fine_tune_bay_open = false;
+        self.cab_ir_bay_open = false;
         if self.params.tuner.active {
             self.set_tuner_active(false, sink);
         }
         if let Some(audio) = &mut self.standalone_audio {
             audio.settings_open = false;
+        }
+    }
+
+    /// Opens or closes the `FINE-TUNE` top drop-down drawer.
+    pub fn set_fine_tune_bay_open(&mut self, open: bool, sink: &mut dyn ParamEditSink) {
+        if open {
+            self.close_all_overlays(sink);
+            self.fine_tune_bay_open = true;
+        } else {
+            self.fine_tune_bay_open = false;
+        }
+    }
+
+    /// Opens or closes the `CAB IR` Spatial IR top drop-down drawer.
+    pub fn set_cab_ir_bay_open(&mut self, open: bool, sink: &mut dyn ParamEditSink) {
+        if open {
+            self.close_all_overlays(sink);
+            self.cab_ir_bay_open = true;
+        } else {
+            self.cab_ir_bay_open = false;
         }
     }
 

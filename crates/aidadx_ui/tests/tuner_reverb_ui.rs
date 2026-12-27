@@ -579,7 +579,11 @@ mod headless_egui_tests {
             .expect("REVERB pill must appear in signal chain strip");
 
         // Click left side of REVERB pill (power LED hit target) -> toggles REVERB_BYPASS (ID 56)
-        let power_pos = Pos2::new(reverb_text_rect.left() - 28.0, reverb_text_rect.center().y);
+        let layout = aidadx_ui::theme::StageLayout::compute(1280.0, 720.0);
+        let reverb_pill = aidadx_ui::widgets::compute_signal_chain_geometry(&layout, false)
+            .pill_rects[5]
+            .to_egui();
+        let power_pos = Pos2::new(reverb_pill.left() + 10.0, reverb_pill.center().y);
         for pressed in [true, false] {
             let _ = run_frame_sized(
                 &ctx,
@@ -623,7 +627,8 @@ mod headless_egui_tests {
         }
         assert!(model.reverb_bay_open);
 
-        // Render across all 3 eras and all 8 modes at both 1280x720 and 960x540
+        // Render across all 3 eras and all 8 modes at both 1280x720 and 960x540 (with MORE expanded)
+        model.reverb_advanced_open = true;
         for size in [(1280.0, 720.0), (960.0, 540.0)] {
             let stage_rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(size.0, size.1));
             for era in ReverbColor::ALL {
@@ -636,9 +641,10 @@ mod headless_egui_tests {
                         "MIX",
                         "PRE-DELAY",
                         "DECAY",
-                        "DAMPING",
-                        "SHAPE & DIFF",
-                        "MOD & EQ",
+                        "SIZE",
+                        "HIGH FREQ",
+                        "MOD RATE",
+                        "LOW CUT",
                         "1970s",
                         "1980s",
                         "NOW",
@@ -827,10 +833,10 @@ mod headless_egui_tests {
             );
 
             let texts = collect_texts(&out);
-            let (_, tuner_text_rect) = texts
+            let (_, drums_text_rect) = texts
                 .iter()
-                .find(|(t, _)| t == "TUNER")
-                .expect("TUNER button label missing at 960x540");
+                .find(|(t, _)| t == "DRUMS")
+                .expect("DRUMS button label missing at 960x540");
             let (_, host_rect) = texts
                 .iter()
                 .find(|(t, _)| t == expected_text)
@@ -838,21 +844,21 @@ mod headless_egui_tests {
                     panic!("expected compact host status '{expected_text}' at 960x540")
                 });
 
-            // Locate the enclosing TUNER button rect (filled/stroked Rect containing the label).
-            let mut tuner_btn_right = tuner_text_rect.right();
+            // Locate the enclosing DRUMS split-button rect (filled/stroked Rect containing the label).
+            let mut drums_btn_right = drums_text_rect.right();
             for clipped in &out.shapes {
                 if let egui::Shape::Rect(r) = &clipped.shape {
-                    if r.rect.contains_rect(*tuner_text_rect) && r.rect.width() < 120.0 {
-                        tuner_btn_right = tuner_btn_right.max(r.rect.right());
+                    if r.rect.contains_rect(*drums_text_rect) && r.rect.width() < 160.0 {
+                        drums_btn_right = drums_btn_right.max(r.rect.right());
                     }
                 }
             }
 
-            let gap = host_rect.left() - tuner_btn_right;
+            let gap = host_rect.left() - drums_btn_right;
             assert!(
                 gap >= 6.0,
                 "header overlap/cramp for '{expected_text}' at 960x540: \
-                 tuner_btn_right={tuner_btn_right:.1}, host_left={:.1}, gap={gap:.1}px",
+                 drums_btn_right={drums_btn_right:.1}, host_left={:.1}, gap={gap:.1}px",
                 host_rect.left()
             );
         }

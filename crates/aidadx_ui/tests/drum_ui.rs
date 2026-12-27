@@ -445,10 +445,11 @@ fn zone1_top_bar_drum_geometry_non_overlapping_at_960_1120_1280() {
 
         assert_eq!(g.show_drums_bpm, expect_bpm, "viewport {vw}x{vh}");
         // Strict left-to-right non-overlap chain:
-        // AMP < CAB < TUNER < DRUMS (Play | Bay) < host_status < CPU < cpu_bar < gear
+        // AMP < CAB < FINE-TUNE < CAB IR < DRUMS (Play | Bay) < host_status < OS < CPU < cpu_bar < gear
         assert!(g.model_slot.right() + 30.0 < g.cab_slot.x, "CAB label room at {vw}");
-        assert!(g.cab_slot.right() < g.tuner_rect.x, "CAB->TUNER at {vw}");
-        assert!(g.tuner_rect.right() < g.drums_rect.x, "TUNER->DRUMS at {vw}");
+        assert!(g.cab_slot.right() < g.fine_tune_rect.x, "CAB->FINE-TUNE at {vw}");
+        assert!(g.fine_tune_rect.right() < g.cab_ir_rect.x, "FINE-TUNE->CAB_IR at {vw}");
+        assert!(g.cab_ir_rect.right() < g.drums_rect.x, "CAB_IR->DRUMS at {vw}");
         assert!((g.drums_play_rect.right() - g.drums_bay_rect.x).abs() < 1e-3);
         assert!(
             g.drums_play_rect.w >= 24.0 && g.drums_bay_rect.w >= 56.0,
