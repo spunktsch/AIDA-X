@@ -18,6 +18,8 @@ public struct AidaTouchRotaryKnob: View {
     var warnAbove: Float? = nil
     var keyRingNormalized: Double? = nil
     var compactMode: Bool = false
+    var tooltipOnlyReadout: Bool = false
+    var hideBottomLabel: Bool = false
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var dragStartNormalized: Double?
@@ -32,7 +34,9 @@ public struct AidaTouchRotaryKnob: View {
         accentColor: Color = AidaTheme.meterGreen,
         warnAbove: Float? = nil,
         keyRingNormalized: Double? = nil,
-        compactMode: Bool = false
+        compactMode: Bool = false,
+        tooltipOnlyReadout: Bool = false,
+        hideBottomLabel: Bool = false
     ) {
         self.viewModel = viewModel
         self.address = addr.rawValue
@@ -43,6 +47,8 @@ public struct AidaTouchRotaryKnob: View {
         self.warnAbove = warnAbove
         self.keyRingNormalized = keyRingNormalized
         self.compactMode = compactMode
+        self.tooltipOnlyReadout = tooltipOnlyReadout
+        self.hideBottomLabel = hideBottomLabel
     }
 
     public init(
@@ -54,7 +60,9 @@ public struct AidaTouchRotaryKnob: View {
         accentColor: Color = AidaTheme.meterGreen,
         warnAbove: Float? = nil,
         keyRingNormalized: Double? = nil,
-        compactMode: Bool = false
+        compactMode: Bool = false,
+        tooltipOnlyReadout: Bool = false,
+        hideBottomLabel: Bool = false
     ) {
         self.viewModel = viewModel
         self.address = address
@@ -65,6 +73,8 @@ public struct AidaTouchRotaryKnob: View {
         self.warnAbove = warnAbove
         self.keyRingNormalized = keyRingNormalized
         self.compactMode = compactMode
+        self.tooltipOnlyReadout = tooltipOnlyReadout
+        self.hideBottomLabel = hideBottomLabel
     }
 
     public var body: some View {
@@ -230,32 +240,53 @@ public struct AidaTouchRotaryKnob: View {
                 width: compactMode ? canvasSide : max(canvasSide, 60),
                 height: compactMode ? dialSize * 1.18 : max(dialSize * 1.24, 58)
             )
+            .overlay(alignment: .top) {
+                if tooltipOnlyReadout && isDragging && !locked {
+                    Text(viewModel.formattedReadout(address: address))
+                        .font(AidaTheme.compactMonoFont(10.5, weight: .bold))
+                        .foregroundStyle(AidaTheme.acidLimeBright)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 3)
+                        .background(Color(red: 0x12 / 255.0, green: 0x12 / 255.0, blue: 0x10 / 255.0), in: Capsule())
+                        .overlay(Capsule().strokeBorder(AidaTheme.acidLimeFocus, lineWidth: 1.1))
+                        .shadow(color: .black.opacity(0.65), radius: 4, x: 0, y: 2)
+                        .fixedSize()
+                        .offset(y: -22)
+                        .allowsHitTesting(false)
+                }
+            }
 
-            Text(label)
-                .font(compactMode
-                    ? AidaTheme.compactSilkscreenFont(labelFontSize, weight: .bold)
-                    : AidaTheme.silkscreenFont(labelFontSize, weight: .bold))
-                .foregroundStyle(locked ? AidaTheme.knobLocked : AidaTheme.silkscreenIvory)
-                .lineLimit(1)
-                .minimumScaleFactor(0.8)
+            if !hideBottomLabel {
+                Text(label)
+                    .font(compactMode
+                        ? AidaTheme.compactSilkscreenFont(labelFontSize, weight: .bold)
+                        : AidaTheme.silkscreenFont(labelFontSize, weight: .bold))
+                    .foregroundStyle(locked ? AidaTheme.knobLocked : AidaTheme.silkscreenIvory)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+            }
 
-            Text(viewModel.formattedReadout(address: address))
-                .font(compactMode
-                    ? AidaTheme.compactMonoFont(readoutFontSize)
-                    : AidaTheme.monoReadoutFont(readoutFontSize))
-                .foregroundStyle(
-                    locked
-                        ? AidaTheme.knobLocked
-                        : (isWarning
-                            ? AidaTheme.warnAmber
-                            : (isDragging ? AidaTheme.acidLimeBright : AidaTheme.silkscreenBrass))
-                )
-                .lineLimit(1)
-                .minimumScaleFactor(0.8)
+            if !tooltipOnlyReadout {
+                Text(viewModel.formattedReadout(address: address))
+                    .font(compactMode
+                        ? AidaTheme.compactMonoFont(readoutFontSize)
+                        : AidaTheme.monoReadoutFont(readoutFontSize))
+                    .foregroundStyle(
+                        locked
+                            ? AidaTheme.knobLocked
+                            : (isWarning
+                                ? AidaTheme.warnAmber
+                                : (isDragging ? AidaTheme.acidLimeBright : AidaTheme.silkscreenBrass))
+                    )
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+            }
         }
         .frame(
             minWidth: compactMode ? (dialSize < 30 ? max(dialSize * 0.95, 34) : max(dialSize * 1.05, 42)) : 64,
-            minHeight: compactMode ? (dialSize < 30 ? max(dialSize * 1.35, 44) : max(dialSize * 1.45, 58)) : 92
+            minHeight: hideBottomLabel
+                ? max(dialSize * 1.15, 38)
+                : (compactMode ? (dialSize < 30 ? max(dialSize * 1.35, 44) : max(dialSize * 1.45, 58)) : 92)
         )
         .contentShape(Rectangle())
         .gesture(
@@ -403,18 +434,20 @@ public struct AidaComp3ThreeSlicePlate: View {
     }
 }
 
-/// Comp 3 Landscape 3D chrome hex-nut bat toggle switch (`ON/BYP`, `PRE/POST`, `PEAK/BP`)
-/// scaling proportionally inside `AidaStageLayout` (`bat-switch-up` <-> `bat-switch-down`).
+/// Comp 3 Landscape 3D Acid-Lime vertical pill toggle switch (`ON/BYP`, `PRE/POST`, `PEAK/BP`)
+/// matching the Desktop sculpted 3D green rocker pill (recessed dark bezel, glossy Acid-Lime
+/// track, 3D dark-emerald dome thumb cap; dimmed olive when bypassed).
 public struct AidaComp3BatSwitch: View {
     @ObservedObject var viewModel: AidaViewModel
     let address: UInt32
     let topPoleLabel: String
     let bottomPoleLabel: String
     var invertUpPole: Bool = false
-    var switchSize: CGFloat = 36.0
+    var switchSize: CGFloat = 46.0
     var fontSize: CGFloat = 10.5
     var minHitWidth: CGFloat = 36.0
     var minHitHeight: CGFloat = 56.0
+    var showPoleLabels: Bool = true
 
     public init(
         viewModel: AidaViewModel,
@@ -422,10 +455,11 @@ public struct AidaComp3BatSwitch: View {
         topPoleLabel: String,
         bottomPoleLabel: String,
         invertUpPole: Bool = false,
-        switchSize: CGFloat = 36.0,
+        switchSize: CGFloat = 46.0,
         fontSize: CGFloat = 10.5,
         minHitWidth: CGFloat = 36.0,
-        minHitHeight: CGFloat = 56.0
+        minHitHeight: CGFloat = 56.0,
+        showPoleLabels: Bool = true
     ) {
         self.viewModel = viewModel
         self.address = address
@@ -436,32 +470,126 @@ public struct AidaComp3BatSwitch: View {
         self.fontSize = fontSize
         self.minHitWidth = minHitWidth
         self.minHitHeight = minHitHeight
+        self.showPoleLabels = showPoleLabels
     }
 
     public var body: some View {
         let rawHigh = viewModel.plainValue(address: address) > 0.5
         let isUp = invertUpPole ? rawHigh : !rawHigh
+        let isPowerBypassSwitch = (address == AidaParamAddr.globalBypass.rawValue)
+        let trackLit = !isPowerBypassSwitch || isUp
+
+        let pillH = max(switchSize, 28.0)
+        let pillW = max(pillH * 0.46, 15.0)
+        let innerW = max(pillW - 5.0, 10.0)
+        let innerH = max(pillH - 5.0, 20.0)
+        let thumbD = max(innerW - 2.0, 8.0)
+        let travelY = (innerH - thumbD) * 0.5 - 1.5
 
         Button {
             AidaHaptics.lightTap()
             viewModel.toggleSwitch(address: address)
         } label: {
-            VStack(spacing: 1.5) {
-                Text(topPoleLabel)
-                    .font(AidaTheme.compactSilkscreenFont(fontSize, weight: .bold))
-                    .foregroundStyle(isUp ? AidaTheme.silkscreenIvory : AidaTheme.silkscreenMuted)
-                    .lineLimit(1)
+            VStack(spacing: 3) {
+                if showPoleLabels {
+                    Text(topPoleLabel)
+                        .font(AidaTheme.compactSilkscreenFont(fontSize, weight: .bold))
+                        .foregroundStyle(isUp ? (isPowerBypassSwitch ? AidaTheme.acidLimeFocus : AidaTheme.silkscreenIvory) : AidaTheme.silkscreenMuted)
+                        .lineLimit(1)
+                }
 
-                Image(uiImage: AidaTheme.plateUIImage(isUp ? .batSwitchUp : .batSwitchDown))
-                    .resizable()
-                    .interpolation(.high)
-                    .frame(width: switchSize, height: switchSize)
-                    .shadow(color: .black.opacity(0.60), radius: 2.5, x: 0, y: 2)
+                // 3D Recessed Bezel + Glossy Acid-Lime Track + Sculpted Dark-Emerald Dome Thumb
+                ZStack {
+                    // Outer recessed dark metallic housing
+                    Capsule()
+                        .fill(
+                            LinearGradient(
+                                colors: [
+                                    Color(red: 0x0A / 255.0, green: 0x0B / 255.0, blue: 0x09 / 255.0),
+                                    Color(red: 0x1D / 255.0, green: 0x1F / 255.0, blue: 0x1A / 255.0)
+                                ],
+                                startPoint: .top,
+                                endPoint: .bottom
+                            )
+                        )
+                        .overlay(
+                            Capsule()
+                                .strokeBorder(
+                                    LinearGradient(
+                                        colors: [Color.black.opacity(0.85), Color.white.opacity(0.18)],
+                                        startPoint: .top,
+                                        endPoint: .bottom
+                                    ),
+                                    lineWidth: 1.2
+                                )
+                        )
+                        .frame(width: pillW, height: pillH)
+                        .shadow(color: .black.opacity(0.75), radius: 3, x: 0, y: 2)
 
-                Text(bottomPoleLabel)
-                    .font(AidaTheme.compactSilkscreenFont(fontSize, weight: .bold))
-                    .foregroundStyle(!isUp ? AidaTheme.silkscreenIvory : AidaTheme.silkscreenMuted)
-                    .lineLimit(1)
+                    // Glossy Acid-Lime vertical track (or dimmed olive when BYP)
+                    Capsule()
+                        .fill(
+                            LinearGradient(
+                                colors: trackLit
+                                    ? [
+                                        Color(red: 0xB8 / 255.0, green: 0xFF / 255.0, blue: 0x14 / 255.0),
+                                        Color(red: 0x7A / 255.0, green: 0xC8 / 255.0, blue: 0x02 / 255.0),
+                                        Color(red: 0x4E / 255.0, green: 0x86 / 255.0, blue: 0x00 / 255.0)
+                                    ]
+                                    : [
+                                        Color(red: 0x3D / 255.0, green: 0x4E / 255.0, blue: 0x1B / 255.0),
+                                        Color(red: 0x26 / 255.0, green: 0x31 / 255.0, blue: 0x10 / 255.0)
+                                    ],
+                                startPoint: .leading,
+                                endPoint: .trailing
+                            )
+                        )
+                        .overlay(
+                            Capsule()
+                                .strokeBorder(
+                                    trackLit ? Color.white.opacity(0.32) : Color.black.opacity(0.45),
+                                    lineWidth: 0.8
+                                )
+                        )
+                        .frame(width: innerW, height: innerH)
+                        .shadow(color: trackLit ? AidaTheme.acidLimeFocus.opacity(0.28) : .clear, radius: 4, x: 0, y: 0)
+
+                    // Sculpted 3D Dark-Emerald Dome Thumb Cap
+                    Circle()
+                        .fill(
+                            RadialGradient(
+                                colors: [
+                                    Color(red: 0x3F / 255.0, green: 0x5E / 255.0, blue: 0x1D / 255.0),
+                                    Color(red: 0x16 / 255.0, green: 0x23 / 255.0, blue: 0x0B / 255.0),
+                                    Color(red: 0x0A / 255.0, green: 0x10 / 255.0, blue: 0x05 / 255.0)
+                                ],
+                                center: .init(x: 0.35, y: 0.28),
+                                startRadius: 0.5,
+                                endRadius: thumbD * 0.65
+                            )
+                        )
+                        .overlay(
+                            Circle()
+                                .strokeBorder(
+                                    LinearGradient(
+                                        colors: [Color.white.opacity(0.42), Color.black.opacity(0.65)],
+                                        startPoint: .topLeading,
+                                        endPoint: .bottomTrailing
+                                    ),
+                                    lineWidth: 1.0
+                                )
+                        )
+                        .frame(width: thumbD, height: thumbD)
+                        .shadow(color: .black.opacity(0.65), radius: 2, x: 0, y: 1.5)
+                        .offset(y: isUp ? -travelY : travelY)
+                }
+
+                if showPoleLabels {
+                    Text(bottomPoleLabel)
+                        .font(AidaTheme.compactSilkscreenFont(fontSize, weight: .bold))
+                        .foregroundStyle(!isUp ? AidaTheme.silkscreenIvory : AidaTheme.silkscreenMuted)
+                        .lineLimit(1)
+                }
             }
             .frame(minWidth: minHitWidth, minHeight: minHitHeight)
             .contentShape(Rectangle())
@@ -1023,33 +1151,18 @@ public struct AidaChromeBatSwitch: View {
     }
 
     public var body: some View {
-        let rawHigh = viewModel.plainValue(addr) > 0.5
-        let isUp = invertUpPole ? rawHigh : !rawHigh
-
-        Button {
-            UIImpactFeedbackGenerator(style: .light).impactOccurred()
-            viewModel.toggleSwitch(addr)
-        } label: {
-            VStack(spacing: 2) {
-                Text(topLabel)
-                    .font(AidaTheme.silkscreenFont(11, weight: .bold))
-                    .foregroundStyle(isUp ? AidaTheme.silkscreenIvory : AidaTheme.silkscreenMuted)
-
-                Image(uiImage: AidaTheme.plateUIImage(isUp ? .batSwitchUp : .batSwitchDown))
-                    .resizable()
-                    .interpolation(.high)
-                    .frame(width: plateSize, height: plateSize)
-
-                Text(bottomLabel)
-                    .font(AidaTheme.silkscreenFont(11, weight: .bold))
-                    .foregroundStyle(!isUp ? AidaTheme.silkscreenIvory : AidaTheme.silkscreenMuted)
-            }
-            .frame(minWidth: 48, minHeight: 74)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel("\(topLabel) / \(bottomLabel) Switch")
-        .accessibilityValue(isUp ? topLabel : bottomLabel)
+        AidaComp3BatSwitch(
+            viewModel: viewModel,
+            address: addr.rawValue,
+            topPoleLabel: topLabel,
+            bottomPoleLabel: bottomLabel,
+            invertUpPole: invertUpPole,
+            switchSize: max(plateSize, 44.0),
+            fontSize: 11.0,
+            minHitWidth: 48.0,
+            minHitHeight: 74.0,
+            showPoleLabels: true
+        )
     }
 }
 
@@ -1427,5 +1540,410 @@ public struct AidaFineTunePanel: View {
                 .foregroundStyle(AidaTheme.silkscreenIvory)
                 .frame(width: 66, alignment: .trailing)
         }
+    }
+}
+
+// MARK: - TONEX-Style Drop-Down & Bottom Utility Bar Widgets
+
+/// Unified TONEX-style hardware arc knob for top drop-down panels (`Gate`, `Delay`, `Reverb`,
+/// `Fine-Tune`, `Cab IR`) with label and value cleanly below the dial.
+public struct AidaTonexArcKnob: View {
+    @ObservedObject var viewModel: AidaViewModel
+    let address: UInt32
+    let label: String
+    var dialSize: CGFloat = 42.0
+    var accentColor: Color = AidaTheme.acidLimeFocus
+    var warnAbove: Float? = nil
+
+    @State private var dragStartNorm: Double?
+    @State private var isDragging: Bool = false
+
+    public init(
+        viewModel: AidaViewModel,
+        address: UInt32,
+        label: String,
+        dialSize: CGFloat = 42.0,
+        accentColor: Color = AidaTheme.acidLimeFocus,
+        warnAbove: Float? = nil
+    ) {
+        self.viewModel = viewModel
+        self.address = address
+        self.label = label
+        self.dialSize = dialSize
+        self.accentColor = accentColor
+        self.warnAbove = warnAbove
+    }
+
+    public var body: some View {
+        let locked = viewModel.isLocked(address: address)
+        let norm = min(max(viewModel.normalizedValue(address: address), 0.0), 1.0)
+        let plain = viewModel.plainValue(address: address)
+        let isWarn = warnAbove.map { plain > $0 } ?? false
+        let ringColor = isWarn ? AidaTheme.warnAmber : accentColor
+        let angleDeg = -135.0 + norm * 270.0
+
+        VStack(spacing: 3) {
+            ZStack {
+                Canvas { ctx, size in
+                    let c = CGPoint(x: size.width * 0.5, y: size.height * 0.5)
+                    let r = min(size.width, size.height) * 0.44
+
+                    var bgArc = Path()
+                    bgArc.addArc(center: c, radius: r, startAngle: .degrees(135), endAngle: .degrees(405), clockwise: false)
+                    ctx.stroke(bgArc, with: .color(Color.white.opacity(0.10)), style: StrokeStyle(lineWidth: 3.0, lineCap: .round))
+
+                    if norm > 0.005 {
+                        var fgArc = Path()
+                        fgArc.addArc(center: c, radius: r, startAngle: .degrees(135), endAngle: .degrees(135 + norm * 270.0), clockwise: false)
+                        ctx.stroke(fgArc, with: .color(ringColor), style: StrokeStyle(lineWidth: 3.2, lineCap: .round))
+                    }
+                }
+                .frame(width: dialSize, height: dialSize)
+
+                Circle()
+                    .fill(
+                        RadialGradient(
+                            colors: [
+                                Color(red: 0x2F / 255.0, green: 0x30 / 255.0, blue: 0x2C / 255.0),
+                                Color(red: 0x16 / 255.0, green: 0x17 / 255.0, blue: 0x14 / 255.0)
+                            ],
+                            center: .init(x: 0.35, y: 0.3),
+                            startRadius: 1,
+                            endRadius: dialSize * 0.45
+                        )
+                    )
+                    .overlay(Circle().strokeBorder(Color.white.opacity(0.12), lineWidth: 1))
+                    .frame(width: dialSize * 0.72, height: dialSize * 0.72)
+
+                Rectangle()
+                    .fill(isDragging ? AidaTheme.acidLimeBright : ringColor)
+                    .frame(width: 2.2, height: dialSize * 0.24)
+                    .offset(y: -dialSize * 0.16)
+                    .rotationEffect(.degrees(angleDeg))
+            }
+            .frame(width: dialSize, height: dialSize)
+
+            Text(label)
+                .font(AidaTheme.compactSilkscreenFont(9.5, weight: .bold))
+                .foregroundStyle(locked ? AidaTheme.knobLocked : AidaTheme.silkscreenIvory)
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+
+            Text(viewModel.formattedReadout(address: address))
+                .font(AidaTheme.compactMonoFont(9.5))
+                .foregroundStyle(isDragging ? AidaTheme.acidLimeBright : (isWarn ? AidaTheme.warnAmber : AidaTheme.silkscreenBrass))
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+        }
+        .frame(minWidth: max(dialSize + 10, 50))
+        .contentShape(Rectangle())
+        .gesture(
+            DragGesture(minimumDistance: 1)
+                .onChanged { value in
+                    guard !locked else { return }
+                    isDragging = true
+                    let base = dragStartNorm ?? viewModel.normalizedValue(address: address)
+                    if dragStartNorm == nil { dragStartNorm = base }
+                    let fine = abs(value.translation.width) > 28.0 ? 0.30 : 1.0
+                    viewModel.setNormalizedValue(address: address, normalized: base + Double(-value.translation.height / 140.0) * fine)
+                }
+                .onEnded { _ in
+                    dragStartNorm = nil
+                    isDragging = false
+                }
+        )
+        .onTapGesture(count: 2) {
+            guard !locked else { return }
+            viewModel.resetToDefault(address: address)
+        }
+    }
+}
+
+/// Compact TONEX-style bottom-bar rotary knob (`INPUT` / `OUTPUT`) synced 1:1 with the amp faceplate.
+public struct AidaBottomBarRotaryKnob: View {
+    @ObservedObject var viewModel: AidaViewModel
+    let address: UInt32
+    var size: CGFloat = 30.0
+
+    @State private var dragStartNorm: Double?
+    @State private var isDragging: Bool = false
+
+    public init(viewModel: AidaViewModel, address: UInt32, size: CGFloat = 30.0) {
+        self.viewModel = viewModel
+        self.address = address
+        self.size = size
+    }
+
+    public var body: some View {
+        let norm = min(max(viewModel.normalizedValue(address: address), 0.0), 1.0)
+        let angleDeg = -135.0 + norm * 270.0
+
+        ZStack {
+            Circle()
+                .fill(
+                    RadialGradient(
+                        colors: [
+                            Color(red: 0x35 / 255.0, green: 0x36 / 255.0, blue: 0x32 / 255.0),
+                            Color(red: 0x1A / 255.0, green: 0x1B / 255.0, blue: 0x18 / 255.0)
+                        ],
+                        center: .init(x: 0.35, y: 0.28),
+                        startRadius: 1,
+                        endRadius: size * 0.6
+                    )
+                )
+                .overlay(
+                    Circle()
+                        .strokeBorder(isDragging ? AidaTheme.acidLimeFocus : AidaTheme.slotBorder, lineWidth: 1.2)
+                )
+                .frame(width: size, height: size)
+
+            Rectangle()
+                .fill(isDragging ? AidaTheme.acidLimeBright : AidaTheme.silkscreenIvory)
+                .frame(width: 2.0, height: size * 0.34)
+                .offset(y: -size * 0.24)
+                .rotationEffect(.degrees(angleDeg))
+        }
+        .overlay(alignment: .top) {
+            if isDragging {
+                Text(viewModel.formattedReadout(address: address))
+                    .font(AidaTheme.compactMonoFont(10.0, weight: .bold))
+                    .foregroundStyle(AidaTheme.acidLimeBright)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(AidaTheme.stageObsidian, in: Capsule())
+                    .overlay(Capsule().strokeBorder(AidaTheme.acidLimeFocus, lineWidth: 1))
+                    .fixedSize()
+                    .offset(y: -24)
+                    .allowsHitTesting(false)
+            }
+        }
+        .frame(width: max(size, 32), height: max(size, 32))
+        .contentShape(Rectangle())
+        .gesture(
+            DragGesture(minimumDistance: 1)
+                .onChanged { value in
+                    isDragging = true
+                    let base = dragStartNorm ?? viewModel.normalizedValue(address: address)
+                    if dragStartNorm == nil { dragStartNorm = base }
+                    viewModel.setNormalizedValue(address: address, normalized: base + Double(-value.translation.height / 130.0))
+                }
+                .onEnded { _ in
+                    dragStartNorm = nil
+                    isDragging = false
+                }
+        )
+        .onTapGesture(count: 2) {
+            viewModel.resetToDefault(address: address)
+        }
+    }
+}
+
+/// Compact TONEX-style horizontal LED meter strip for Zone 4 (`INPUT` / `OUTPUT`).
+public struct AidaBottomBarHorizontalMeter: View {
+    let label: String
+    let normalizedLevel: Float
+    let colorCode: UInt8
+    var compact: Bool = false
+
+    public init(label: String, normalizedLevel: Float, colorCode: UInt8 = 0, compact: Bool = false) {
+        self.label = label
+        self.normalizedLevel = normalizedLevel
+        self.colorCode = colorCode
+        self.compact = compact
+    }
+
+    public var body: some View {
+        let clamped = min(max(normalizedLevel, 0.0), 1.0)
+        let segCount = 14
+        let lit = Int((clamped * Float(segCount)).rounded())
+
+        VStack(alignment: .leading, spacing: 3) {
+            Text(label)
+                .font(AidaTheme.compactSilkscreenFont(compact ? 8.5 : 9.5, weight: .bold))
+                .foregroundStyle(AidaTheme.silkscreenBrass)
+                .lineLimit(1)
+
+            HStack(spacing: 1.5) {
+                ForEach(0..<segCount, id: \.self) { idx in
+                    let isLit = idx < lit
+                    let col: Color = if !isLit {
+                        AidaTheme.meterUnlit
+                    } else if idx >= segCount - 2 || colorCode == 2 {
+                        AidaTheme.meterRed
+                    } else if idx >= segCount - 5 {
+                        AidaTheme.meterYellow
+                    } else {
+                        AidaTheme.meterGreen
+                    }
+                    RoundedRectangle(cornerRadius: 1)
+                        .fill(col)
+                        .frame(width: compact ? 3.5 : 5.0, height: compact ? 5 : 6)
+                }
+            }
+            .padding(2)
+            .background(AidaTheme.meterWell, in: RoundedRectangle(cornerRadius: 3))
+            .overlay(RoundedRectangle(cornerRadius: 3).strokeBorder(AidaTheme.barBorder, lineWidth: 0.8))
+        }
+    }
+}
+
+/// Always-visible TONEX-style inline chromatic tuner display for Zone 4 (`||||||||  E2  ||||||||`).
+public struct AidaInlineTunerStrip: View {
+    @ObservedObject var viewModel: AidaViewModel
+    var compact: Bool = false
+
+    public init(viewModel: AidaViewModel, compact: Bool = false) {
+        self.viewModel = viewModel
+        self.compact = compact
+    }
+
+    public var body: some View {
+        let tel = viewModel.telemetrySnapshot
+        let hasNote = tel.tuner_midi_note >= 0 && tel.tuner_midi_note <= 127
+        let isLocked = tel.tuner_locked && hasNote
+        let cents = Double(tel.tuner_cents)
+        let inTune = isLocked && cents.isFinite && abs(cents) <= 2.5
+        let useFlat = viewModel.plainValue(address: AidaExtParamAddr.tunerAccidentals) > 0.5
+        let noteText = hasNote ? Self.noteLabel(midi: Int(tel.tuner_midi_note), flat: useFlat) : "—"
+        let bayOpen = viewModel.activeBay == .tuner
+
+        HStack(spacing: compact ? 4 : 6) {
+            // Left tuning-fork trigger button
+            Button {
+                viewModel.toggleBay(.tuner)
+            } label: {
+                Image(systemName: "tuningfork")
+                    .font(.system(size: compact ? 11 : 13, weight: .semibold))
+                    .foregroundStyle((bayOpen || inTune) ? AidaTheme.tunerInTune : AidaTheme.silkscreenBrass)
+                    .frame(width: compact ? 26 : 32, height: compact ? 26 : 30)
+                    .background(bayOpen ? AidaTheme.pillActiveOlive : AidaTheme.slotRecess, in: RoundedRectangle(cornerRadius: 5))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 5)
+                            .strokeBorder(bayOpen ? AidaTheme.acidLimeFocus : AidaTheme.slotBorder, lineWidth: 1)
+                    )
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Toggle Chromatic Tuner Panel")
+
+            // Inline LED tuning bar + center note readout
+            Button {
+                viewModel.toggleBay(.tuner)
+            } label: {
+                HStack(spacing: compact ? 4 : 7) {
+                    tunerBarHalf(isRight: false, hasNote: hasNote, cents: cents, inTune: inTune, compact: compact)
+
+                    Text(noteText)
+                        .font(AidaTheme.compactMonoFont(compact ? 11.5 : 13.5, weight: .bold))
+                        .foregroundStyle(inTune ? AidaTheme.tunerInTune : (hasNote ? AidaTheme.silkscreenIvory : AidaTheme.silkscreenMuted))
+                        .frame(minWidth: compact ? 22 : 28)
+
+                    tunerBarHalf(isRight: true, hasNote: hasNote, cents: cents, inTune: inTune, compact: compact)
+                }
+                .padding(.horizontal, compact ? 6 : 10)
+                .frame(height: compact ? 26 : 30)
+                .background(AidaTheme.meterWell, in: RoundedRectangle(cornerRadius: 5))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 5)
+                        .strokeBorder(inTune ? AidaTheme.tunerInTune : (bayOpen ? AidaTheme.acidLimeFocus : AidaTheme.slotBorder), lineWidth: 1)
+                )
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Inline Chromatic Tuner \(noteText)")
+        }
+    }
+
+    private func tunerBarHalf(isRight: Bool, hasNote: Bool, cents: Double, inTune: Bool, compact: Bool) -> some View {
+        let count = 7
+        return HStack(spacing: compact ? 1.5 : 2.2) {
+            ForEach(0..<count, id: \.self) { idx in
+                let distFromCenter = isRight ? (idx + 1) : (count - idx)
+                let thresh = Double(distFromCenter) * (50.0 / Double(count))
+                let lit: Bool = if !hasNote {
+                    false
+                } else if inTune {
+                    distFromCenter == 1
+                } else if isRight {
+                    cents > 2.0 && cents >= thresh - 6.0
+                } else {
+                    cents < -2.0 && (-cents) >= thresh - 6.0
+                }
+                let col: Color = if !lit {
+                    AidaTheme.meterUnlit
+                } else if inTune {
+                    AidaTheme.tunerInTune
+                } else if distFromCenter <= 3 {
+                    AidaTheme.tunerAmber
+                } else {
+                    AidaTheme.tunerCrimson
+                }
+                RoundedRectangle(cornerRadius: 1)
+                    .fill(col)
+                    .frame(width: compact ? 2.0 : 2.5, height: compact ? 11 : 14)
+            }
+        }
+    }
+
+    private static func noteLabel(midi: Int, flat: Bool) -> String {
+        let sharp = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"]
+        let fl = ["C", "Db", "D", "Eb", "E", "F", "Gb", "G", "Ab", "A", "Bb", "B"]
+        let names = flat ? fl : sharp
+        let pc = ((midi % 12) + 12) % 12
+        let oct = (midi / 12) - 1
+        return "\(names[pc])\(oct)"
+    }
+}
+
+/// Shared compact TONEX drop-down header power button (`⏻`) and close button (`×`).
+public struct AidaTonexPowerButton: View {
+    let active: Bool
+    var accent: Color = AidaTheme.acidLimeFocus
+    let action: () -> Void
+
+    public init(active: Bool, accent: Color = AidaTheme.acidLimeFocus, action: @escaping () -> Void) {
+        self.active = active
+        self.accent = accent
+        self.action = action
+    }
+
+    public var body: some View {
+        Button {
+            action()
+            AidaHaptics.mediumImpact()
+        } label: {
+            Image(systemName: "power")
+                .font(.system(size: 12.5, weight: .bold))
+                .foregroundStyle(active ? accent : AidaTheme.silkscreenMuted)
+                .frame(width: 28, height: 24)
+                .background(active ? AidaTheme.pillActiveOlive : AidaTheme.slotRecess, in: RoundedRectangle(cornerRadius: 5))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 5)
+                        .strokeBorder(active ? accent : AidaTheme.slotBorder, lineWidth: 1.1)
+                )
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+public struct AidaTonexCloseButton: View {
+    let action: () -> Void
+
+    public init(action: @escaping () -> Void) {
+        self.action = action
+    }
+
+    public var body: some View {
+        Button {
+            action()
+            AidaHaptics.lightTap()
+        } label: {
+            Image(systemName: "xmark")
+                .font(.system(size: 11, weight: .bold))
+                .foregroundStyle(AidaTheme.silkscreenIvory)
+                .frame(width: 26, height: 24)
+                .background(AidaTheme.slotRecess, in: RoundedRectangle(cornerRadius: 5))
+                .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(AidaTheme.slotBorder, lineWidth: 1))
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Close panel")
     }
 }

@@ -86,6 +86,8 @@ public enum AidaActiveBay: String, Equatable, Hashable, Identifiable {
     case gate
     case delay
     case reverb
+    case fineTune
+    case cabIR
     case drums
     case tuner
     case standaloneSettings
@@ -979,6 +981,9 @@ public final class AidaViewModel: ObservableObject {
     @Published public var focusedBlock: AidaSignalBlock = .amp
     @Published public var activeBay: AidaActiveBay?
     @Published public var manualBpm: Double = 120.0
+    @Published public var gateAdvancedOpen: Bool = false
+    @Published public var delayAdvancedOpen: Bool = false
+    @Published public var reverbAdvancedOpen: Bool = false
 
     @Published public private(set) var cpuLoadNorm: Float = 0.0
     @Published public private(set) var activeBlockSize: UInt32 = 128
@@ -1140,6 +1145,10 @@ public final class AidaViewModel: ObservableObject {
                 focusedBlock = .delay
             case .reverb:
                 focusedBlock = .reverb
+            case .fineTune:
+                showFineTuneSheet = true
+            case .cabIR:
+                focusedBlock = .cab
             case .drums:
                 showDrumsSheet = true
             case .rigs:
@@ -1569,6 +1578,16 @@ public final class AidaViewModel: ObservableObject {
 
     public func toggleDrumPlay() {
         toggleSwitch(address: AidaExtParamAddr.drumPlay)
+        AidaHaptics.mediumImpact()
+        scheduleStandaloneSessionSave(immediate: true)
+    }
+
+    public func stopDrumPlayback() {
+        setPlainValue(address: AidaExtParamAddr.drumPlay, plain: 0.0)
+        drumUi.drumPlaying = false
+        drumUi.activeBar = 0
+        drumUi.currentBar = 0
+        drumUi.currentStep = 0
         AidaHaptics.mediumImpact()
         scheduleStandaloneSessionSave(immediate: true)
     }

@@ -592,6 +592,24 @@ final class AidaXParityTests: XCTestCase {
             view: AidaAmpHeadView(viewModel: standaloneVM, standaloneAudio: standalone)
         )
 
+        // 11b. Fine-Tune Top Drop-Down 1280x720
+        standaloneVM.openBay(.fineTune)
+        try capture(
+            filename: "ios_landscape_finetune_1280x720.png",
+            size: CGSize(width: 1280, height: 720),
+            sizeClass: .regular,
+            view: AidaAmpHeadView(viewModel: standaloneVM, standaloneAudio: standalone)
+        )
+
+        // 11c. Cab IR Top Drop-Down 1280x720
+        standaloneVM.openBay(.cabIR)
+        try capture(
+            filename: "ios_landscape_cab_ir_1280x720.png",
+            size: CGSize(width: 1280, height: 720),
+            sizeClass: .regular,
+            view: AidaAmpHeadView(viewModel: standaloneVM, standaloneAudio: standalone)
+        )
+
         // 12. Portrait Standalone 390x844 (.compact)
         standaloneVM.closeAllBays()
         standaloneVM.selectBlock(.amp)

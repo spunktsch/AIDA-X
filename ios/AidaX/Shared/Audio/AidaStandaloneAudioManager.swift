@@ -58,10 +58,12 @@ public final class AidaStandaloneAudioManager: ObservableObject {
     private var inputMixer = AVAudioMixerNode()
     private var avAudioUnitNode: AVAudioUnit?
     private var preferredInputUID: String?
+    private let autoEnableInput: Bool
     nonisolated(unsafe) private var observers: [NSObjectProtocol] = []
     private var lastConfigureTimestamp: Date = .distantPast
 
-    public init() {
+    public init(autoEnableInput: Bool = true) {
+        self.autoEnableInput = autoEnableInput
         _ = Self.registerStandaloneSubclassOnce
         loadPersistedAudioPreferences()
         refreshPermissionStatus()
@@ -254,7 +256,12 @@ public final class AidaStandaloneAudioManager: ObservableObject {
                 self.avAudioUnitNode = avUnit
                 self.audioUnit = aidaAU
                 self.restoreSessionState()
-                self.configureAndStartEngine(withInput: false)
+                let isRunningTests = ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
+                if self.autoEnableInput && !isRunningTests {
+                    self.enableAudioInput()
+                } else {
+                    self.configureAndStartEngine(withInput: false)
+                }
             }
         }
     }
