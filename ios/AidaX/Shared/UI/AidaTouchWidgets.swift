@@ -1947,3 +1947,287 @@ public struct AidaTonexCloseButton: View {
         .accessibilityLabel("Close panel")
     }
 }
+
+// MARK: - Modular Amp Head Baffle & Dynamic Branding (`PRD-MODULAR-AMP-BAFFLE.md`)
+
+/// Decoupled grill-cloth / baffle style (extensible for future dynamic amp skins & themes).
+public enum AidaBaffleStyle: Equatable {
+    case acidLimeTriangles
+}
+
+/// Decoupled amp-head branding badge style (extensible for future dynamic model-driven badges).
+public enum AidaBrandingStyle: Equatable {
+    case aidaDefault
+    case modelBadge(title: String, subtitle: String)
+}
+
+/// Layer 2: Standalone procedural Amp Head Baffle / Grill Cloth (`AidaAmpBaffleView`).
+///
+/// Renders an aspect-independent, seamless equilateral Acid-Lime geometric triangle mesh with
+/// subtle woven speaker-grille micro-texture, studio lighting falloff, 4-sided recessed cabinet
+/// overhang shadows, and inner metallic piping trim so it seats physically *inside* the black
+/// tolex amp cabinet shell with zero distortion and zero seams.
+public struct AidaAmpBaffleView: View {
+    public let style: AidaBaffleStyle
+    public var isBypassed: Bool = false
+
+    public init(style: AidaBaffleStyle = .acidLimeTriangles, isBypassed: Bool = false) {
+        self.style = style
+        self.isBypassed = isBypassed
+    }
+
+    public var body: some View {
+        GeometryReader { geo in
+            let w = max(geo.size.width, 1)
+            let h = max(geo.size.height, 1)
+            let shape = RoundedRectangle(cornerRadius: 4)
+
+            ZStack {
+                // 1. Verbatim `graphics/background.svg` base vertical gradient (`#8BF700` -> `#CDFF05`)
+                //    + exact 69-polygon `1080x900` seamless pattern tile (zero distortion, zero seams!)
+                Canvas { ctx, size in
+                    let gradRect = CGRect(origin: .zero, size: size)
+                    ctx.fill(
+                        Path(gradRect),
+                        with: .linearGradient(
+                            Gradient(colors: [
+                                Color(red: 0x8B / 255.0, green: 0xF7 / 255.0, blue: 0x00 / 255.0),
+                                Color(red: 0xCD / 255.0, green: 0xFF / 255.0, blue: 0x05 / 255.0)
+                            ]),
+                            startPoint: CGPoint(x: 0, y: 0),
+                            endPoint: CGPoint(x: 0, y: size.height)
+                        )
+                    )
+
+                    // Canonical SVG tile (`width="300" height="250" viewBox="0 0 1080 900"`),
+                    // sized to ~4 vertical triangle rows (matching Desktop & original repo 1:1).
+                    let tileH: CGFloat = max(size.height * 1.48, 220.0)
+                    let tileW: CGFloat = tileH * (300.0 / 250.0)
+                    let sx = tileW / 1080.0
+                    let sy = tileH / 900.0
+                    let cols = Int(ceil(size.width / tileW)) + 1
+                    let rows = Int(ceil(size.height / tileH)) + 1
+
+                    for ty in 0..<rows {
+                        let oy = CGFloat(ty) * tileH
+                        for tx in 0..<cols {
+                            let ox = CGFloat(tx) * tileW
+                            for poly in Self.backgroundSvgPolygons {
+                                var p = Path()
+                                p.move(to: CGPoint(x: ox + poly.x1 * sx, y: oy + poly.y1 * sy))
+                                p.addLine(to: CGPoint(x: ox + poly.x2 * sx, y: oy + poly.y2 * sy))
+                                p.addLine(to: CGPoint(x: ox + poly.x3 * sx, y: oy + poly.y3 * sy))
+                                p.closeSubpath()
+                                ctx.fill(p, with: .color(Color(white: poly.gray).opacity(0.055)))
+                            }
+                        }
+                    }
+                }
+                .saturation(isBypassed ? 0.42 : 1.0)
+                .brightness(isBypassed ? -0.14 : 0.0)
+
+                // 2. Realistic 4-sided recessed cabinet overhang shadows (seats baffle INSIDE tolex!)
+                // Top deep tolex overhang shadow
+                VStack(spacing: 0) {
+                    LinearGradient(
+                        colors: [Color.black.opacity(0.72), Color.black.opacity(0.28), Color.clear],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                    .frame(height: min(max(h * 0.13, 14), 26))
+                    Spacer(minLength: 0)
+                    // Bottom lip recess shadow
+                    LinearGradient(
+                        colors: [Color.clear, Color.black.opacity(0.22), Color.black.opacity(0.62)],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                    .frame(height: min(max(h * 0.09, 10), 18))
+                }
+
+                // Left & Right side tolex cavity shadows
+                HStack(spacing: 0) {
+                    LinearGradient(
+                        colors: [Color.black.opacity(0.65), Color.black.opacity(0.18), Color.clear],
+                        startPoint: .leading,
+                        endPoint: .trailing
+                    )
+                    .frame(width: min(max(w * 0.024, 10), 22))
+                    Spacer(minLength: 0)
+                    LinearGradient(
+                        colors: [Color.clear, Color.black.opacity(0.18), Color.black.opacity(0.65)],
+                        startPoint: .leading,
+                        endPoint: .trailing
+                    )
+                    .frame(width: min(max(w * 0.024, 10), 22))
+                }
+
+                // 3. Recessed inner cabinet bevel & dark metallic piping trim
+                shape
+                    .strokeBorder(
+                        LinearGradient(
+                            colors: [
+                                Color.black.opacity(0.92),
+                                Color(red: 0x2A / 255.0, green: 0x2B / 255.0, blue: 0x25 / 255.0).opacity(0.85),
+                                Color.white.opacity(0.14)
+                            ],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        ),
+                        lineWidth: 2.0
+                    )
+            }
+            .clipShape(shape)
+            // Outer fine piping seat line against the black tolex cutout
+            .overlay(
+                shape.strokeBorder(Color(red: 0x56 / 255.0, green: 0x58 / 255.0, blue: 0x4E / 255.0).opacity(0.35), lineWidth: 0.8)
+            )
+        }
+        .allowsHitTesting(false)
+    }
+
+    private struct SvgTri {
+        let gray: Double
+        let x1: CGFloat, y1: CGFloat
+        let x2: CGFloat, y2: CGFloat
+        let x3: CGFloat, y3: CGFloat
+    }
+
+    /// Exact 69-polygon pattern verbatim from `graphics/background.svg` (`viewBox="0 0 1080 900"`).
+    private static let backgroundSvgPolygons: [SvgTri] = {
+        let g0 = 0.0, g2 = 0x22 / 255.0, g4 = 0x44 / 255.0, g6 = 0x66 / 255.0
+        let g9 = 0x99 / 255.0, gA = 0xAA / 255.0, gD = 0xDD / 255.0, gF = 1.0
+        return [
+            SvgTri(gray: g4, x1: 90, y1: 150, x2: 0, y2: 300, x3: 180, y3: 300),
+            SvgTri(gray: g0, x1: 90, y1: 150, x2: 180, y2: 0, x3: 0, y3: 0),
+            SvgTri(gray: gA, x1: 270, y1: 150, x2: 360, y2: 0, x3: 180, y3: 0),
+            SvgTri(gray: gD, x1: 450, y1: 150, x2: 360, y2: 300, x3: 540, y3: 300),
+            SvgTri(gray: g9, x1: 450, y1: 150, x2: 540, y2: 0, x3: 360, y3: 0),
+            SvgTri(gray: g0, x1: 630, y1: 150, x2: 540, y2: 300, x3: 720, y3: 300),
+            SvgTri(gray: gD, x1: 630, y1: 150, x2: 720, y2: 0, x3: 540, y3: 0),
+            SvgTri(gray: g4, x1: 810, y1: 150, x2: 720, y2: 300, x3: 900, y3: 300),
+            SvgTri(gray: gF, x1: 810, y1: 150, x2: 900, y2: 0, x3: 720, y3: 0),
+            SvgTri(gray: gD, x1: 990, y1: 150, x2: 900, y2: 300, x3: 1080, y3: 300),
+            SvgTri(gray: g4, x1: 990, y1: 150, x2: 1080, y2: 0, x3: 900, y3: 0),
+            SvgTri(gray: gD, x1: 90, y1: 450, x2: 0, y2: 600, x3: 180, y3: 600),
+            SvgTri(gray: g0, x1: 90, y1: 450, x2: 180, y2: 300, x3: 0, y3: 300),
+            SvgTri(gray: g6, x1: 270, y1: 450, x2: 180, y2: 600, x3: 360, y3: 600),
+            SvgTri(gray: gA, x1: 270, y1: 450, x2: 360, y2: 300, x3: 180, y3: 300),
+            SvgTri(gray: gD, x1: 450, y1: 450, x2: 360, y2: 600, x3: 540, y3: 600),
+            SvgTri(gray: g9, x1: 450, y1: 450, x2: 540, y2: 300, x3: 360, y3: 300),
+            SvgTri(gray: g9, x1: 630, y1: 450, x2: 540, y2: 600, x3: 720, y3: 600),
+            SvgTri(gray: gF, x1: 630, y1: 450, x2: 720, y2: 300, x3: 540, y3: 300),
+            SvgTri(gray: g0, x1: 810, y1: 450, x2: 720, y2: 600, x3: 900, y3: 600),
+            SvgTri(gray: gD, x1: 810, y1: 450, x2: 900, y2: 300, x3: 720, y3: 300),
+            SvgTri(gray: gA, x1: 990, y1: 450, x2: 900, y2: 600, x3: 1080, y3: 600),
+            SvgTri(gray: g4, x1: 990, y1: 450, x2: 1080, y2: 300, x3: 900, y3: 300),
+            SvgTri(gray: g2, x1: 90, y1: 750, x2: 0, y2: 900, x3: 180, y3: 900),
+            SvgTri(gray: g0, x1: 270, y1: 750, x2: 180, y2: 900, x3: 360, y3: 900),
+            SvgTri(gray: gD, x1: 270, y1: 750, x2: 360, y2: 600, x3: 180, y3: 600),
+            SvgTri(gray: g0, x1: 450, y1: 750, x2: 540, y2: 600, x3: 360, y3: 600),
+            SvgTri(gray: g0, x1: 630, y1: 750, x2: 540, y2: 900, x3: 720, y3: 900),
+            SvgTri(gray: g4, x1: 630, y1: 750, x2: 720, y2: 600, x3: 540, y3: 600),
+            SvgTri(gray: gA, x1: 810, y1: 750, x2: 720, y2: 900, x3: 900, y3: 900),
+            SvgTri(gray: g6, x1: 810, y1: 750, x2: 900, y2: 600, x3: 720, y3: 600),
+            SvgTri(gray: g9, x1: 990, y1: 750, x2: 900, y2: 900, x3: 1080, y3: 900),
+            SvgTri(gray: g9, x1: 180, y1: 0, x2: 90, y2: 150, x3: 270, y3: 150),
+            SvgTri(gray: g4, x1: 360, y1: 0, x2: 270, y2: 150, x3: 450, y3: 150),
+            SvgTri(gray: gF, x1: 540, y1: 0, x2: 450, y2: 150, x3: 630, y3: 150),
+            SvgTri(gray: g0, x1: 900, y1: 0, x2: 810, y2: 150, x3: 990, y3: 150),
+            SvgTri(gray: g2, x1: 0, y1: 300, x2: -90, y2: 450, x3: 90, y3: 450),
+            SvgTri(gray: gF, x1: 0, y1: 300, x2: 90, y2: 150, x3: -90, y3: 150),
+            SvgTri(gray: gF, x1: 180, y1: 300, x2: 90, y2: 450, x3: 270, y3: 450),
+            SvgTri(gray: g6, x1: 180, y1: 300, x2: 270, y2: 150, x3: 90, y3: 150),
+            SvgTri(gray: g2, x1: 360, y1: 300, x2: 270, y2: 450, x3: 450, y3: 450),
+            SvgTri(gray: gF, x1: 360, y1: 300, x2: 450, y2: 150, x3: 270, y3: 150),
+            SvgTri(gray: g4, x1: 540, y1: 300, x2: 450, y2: 450, x3: 630, y3: 450),
+            SvgTri(gray: g2, x1: 540, y1: 300, x2: 630, y2: 150, x3: 450, y3: 150),
+            SvgTri(gray: gA, x1: 720, y1: 300, x2: 630, y2: 450, x3: 810, y3: 450),
+            SvgTri(gray: g6, x1: 720, y1: 300, x2: 810, y2: 150, x3: 630, y3: 150),
+            SvgTri(gray: gF, x1: 900, y1: 300, x2: 810, y2: 450, x3: 990, y3: 450),
+            SvgTri(gray: g9, x1: 900, y1: 300, x2: 990, y2: 150, x3: 810, y3: 150),
+            SvgTri(gray: g0, x1: 0, y1: 600, x2: -90, y2: 750, x3: 90, y3: 750),
+            SvgTri(gray: g6, x1: 0, y1: 600, x2: 90, y2: 450, x3: -90, y3: 450),
+            SvgTri(gray: gA, x1: 180, y1: 600, x2: 90, y2: 750, x3: 270, y3: 750),
+            SvgTri(gray: g4, x1: 180, y1: 600, x2: 270, y2: 450, x3: 90, y3: 450),
+            SvgTri(gray: g4, x1: 360, y1: 600, x2: 270, y2: 750, x3: 450, y3: 750),
+            SvgTri(gray: g9, x1: 360, y1: 600, x2: 450, y2: 450, x3: 270, y3: 450),
+            SvgTri(gray: g6, x1: 540, y1: 600, x2: 630, y2: 450, x3: 450, y3: 450),
+            SvgTri(gray: g2, x1: 720, y1: 600, x2: 630, y2: 750, x3: 810, y3: 750),
+            SvgTri(gray: gF, x1: 900, y1: 600, x2: 810, y2: 750, x3: 990, y3: 750),
+            SvgTri(gray: g2, x1: 900, y1: 600, x2: 990, y2: 450, x3: 810, y3: 450),
+            SvgTri(gray: gD, x1: 0, y1: 900, x2: 90, y2: 750, x3: -90, y3: 750),
+            SvgTri(gray: g4, x1: 180, y1: 900, x2: 270, y2: 750, x3: 90, y3: 750),
+            SvgTri(gray: gF, x1: 360, y1: 900, x2: 450, y2: 750, x3: 270, y3: 750),
+            SvgTri(gray: gA, x1: 540, y1: 900, x2: 630, y2: 750, x3: 450, y3: 750),
+            SvgTri(gray: gF, x1: 720, y1: 900, x2: 810, y2: 750, x3: 630, y3: 750),
+            SvgTri(gray: g2, x1: 900, y1: 900, x2: 990, y2: 750, x3: 810, y3: 750),
+            SvgTri(gray: g2, x1: 1080, y1: 300, x2: 990, y2: 450, x3: 1170, y3: 450),
+            SvgTri(gray: gF, x1: 1080, y1: 300, x2: 1170, y2: 150, x3: 990, y3: 150),
+            SvgTri(gray: g0, x1: 1080, y1: 600, x2: 990, y2: 750, x3: 1170, y3: 750),
+            SvgTri(gray: g6, x1: 1080, y1: 600, x2: 1170, y2: 450, x3: 990, y3: 450),
+            SvgTri(gray: gD, x1: 1080, y1: 900, x2: 1170, y2: 750, x3: 990, y3: 750),
+        ]
+    }()
+}
+
+/// Layer 3: Standalone Amp Branding Badge (`AidaAmpBrandingBadge`).
+///
+/// Aspect-locked vector `AX` monogram + `AIDA DSP` / subtitle mounted independently on top of
+/// `AidaAmpBaffleView`, ready for future dynamic model/rig badges.
+public struct AidaAmpBrandingBadge: View {
+    public let style: AidaBrandingStyle
+    public let containerSize: CGSize
+    public var isBypassed: Bool = false
+
+    public init(style: AidaBrandingStyle = .aidaDefault, containerSize: CGSize, isBypassed: Bool = false) {
+        self.style = style
+        self.containerSize = containerSize
+        self.isBypassed = isBypassed
+    }
+
+    public var body: some View {
+        let h = max(containerSize.height, 40)
+        let w = max(containerSize.width, 120)
+        let axH = max(min(h * 0.34, w * 0.12), 20.0)
+        let axW = axH * (744.392 / 331.48)
+        let titleSz = max(min(h * 0.12, w * 0.024), 11.0)
+        let subSz = max(min(h * 0.056, w * 0.0115), 8.5)
+
+        VStack(spacing: max(h * 0.042, 3.0)) {
+            AidaAxMonogramShape()
+                .fill(AidaTheme.baffleDarkInk)
+                .frame(width: axW, height: axH)
+                .shadow(color: Color.white.opacity(0.22), radius: 0.5, x: 0, y: 1)
+
+            switch style {
+            case .aidaDefault:
+                VStack(spacing: max(h * 0.014, 1.0)) {
+                    Text("AIDA DSP")
+                        .font(AidaTheme.displayFont(titleSz))
+                        .tracking(1.6)
+                        .foregroundStyle(AidaTheme.baffleDarkInk)
+                    Text("AI CRAFTED TONE")
+                        .font(AidaTheme.compactSilkscreenFont(subSz, weight: .bold))
+                        .tracking(1.2)
+                        .foregroundStyle(AidaTheme.baffleSubInk)
+                }
+            case .modelBadge(let title, let subtitle):
+                VStack(spacing: max(h * 0.014, 1.0)) {
+                    Text(title)
+                        .font(AidaTheme.displayFont(titleSz))
+                        .tracking(1.4)
+                        .foregroundStyle(AidaTheme.baffleDarkInk)
+                        .lineLimit(1)
+                    Text(subtitle)
+                        .font(AidaTheme.compactSilkscreenFont(subSz, weight: .bold))
+                        .tracking(1.1)
+                        .foregroundStyle(AidaTheme.baffleSubInk)
+                        .lineLimit(1)
+                }
+            }
+        }
+        .opacity(isBypassed ? 0.72 : 1.0)
+        .allowsHitTesting(false)
+    }
+}

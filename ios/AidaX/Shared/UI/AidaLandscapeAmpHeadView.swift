@@ -33,15 +33,26 @@ public struct AidaLandscapeAmpHeadView: View {
         GeometryReader { geo in
             let layout = AidaStageLayout.compute(viewportSize: geo.size)
             let stage = layout.stage
+            let stageFill = Color(red: 0x14 / 255.0, green: 0x14 / 255.0, blue: 0x12 / 255.0)
 
             ZStack(alignment: .topLeading) {
-                AidaTheme.stageObsidian.ignoresSafeArea()
+                // Full-bleed edge-to-edge stage & safe-area chrome (ZERO black bars on any iPad/iPhone)
+                stageFill.ignoresSafeArea()
 
-                // Fitted 16:9 Stage Canvas
+                // Bleed Zone 1 Header charcoal into top safe area & horizontal edges
+                VStack(spacing: 0) {
+                    AidaTheme.headerCharcoal
+                        .frame(height: layout.topBar.height)
+                        .ignoresSafeArea(edges: [.top, .horizontal])
+                    Spacer(minLength: 0)
+                    AidaTheme.footerCharcoal
+                        .frame(height: layout.bottomBar.height)
+                        .ignoresSafeArea(edges: [.bottom, .horizontal])
+                }
+                .allowsHitTesting(false)
+
+                // Full-Viewport Stage Canvas (100% width x 100% height)
                 ZStack(alignment: .topLeading) {
-                    Color(red: 0x14 / 255.0, green: 0x14 / 255.0, blue: 0x12 / 255.0)
-                        .frame(width: stage.width, height: stage.height)
-
                     // Zone 3: Amp-Head Chassis, Lime Baffle, Faceplate Controls
                     ampHeadCabinet(layout: layout, stageOrigin: stage.origin)
 
@@ -60,11 +71,9 @@ public struct AidaLandscapeAmpHeadView: View {
                     }
                 }
                 .frame(width: stage.width, height: stage.height)
-                .clipped()
-                .position(x: stage.midX, y: stage.midY)
+                .position(x: geo.size.width * 0.5, y: geo.size.height * 0.5)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(AidaTheme.stageObsidian)
         }
     }
 
@@ -797,32 +806,17 @@ public struct AidaLandscapeAmpHeadView: View {
                 .frame(width: badgeW, height: badgeH)
                 .position(x: badgeLeft + badgeW * 0.5, y: badgeTop + badgeH * 0.5)
 
-            // 3-slice Acid-Lime Triangle Baffle Plate (`lime-triangle-baffle`)
-            let bevelH = max(baffle.height * 0.06, 6.0)
+            // Layer 2 (Baffle) + Layer 3 (Branding Badge): decoupled & recessed cleanly inside the tolex cabinet
             ZStack {
-                AidaComp3ThreeSlicePlate(
-                    plate: .limeTriangleBaffle,
-                    topUVStart: AidaStageLayout.baffleTopBevelStartUV,
-                    topUVEnd: AidaStageLayout.baffleTopBevelEndUV,
-                    midUVStart: AidaStageLayout.baffleInnerTopUV,
-                    midUVEnd: AidaStageLayout.baffleInnerBotUV,
-                    bottomUVStart: AidaStageLayout.baffleBotBevelStartUV,
-                    bottomUVEnd: 1.0,
-                    topSliceHeight: bevelH,
-                    bottomSliceHeight: bevelH
+                AidaAmpBaffleView(
+                    style: .acidLimeTriangles,
+                    isBypassed: viewModel.isGlobalBypassed
                 )
-                .saturation(viewModel.isGlobalBypassed ? 0.45 : 1.0)
-                .opacity(viewModel.isGlobalBypassed ? 0.72 : 1.0)
-
-                Text("AIDA DSP")
-                    .font(AidaTheme.displayFont(layout.displayFontPx(0.0215)))
-                    .foregroundStyle(AidaTheme.baffleDarkInk)
-                    .position(x: baffle.width * 0.5, y: baffle.height * 0.725)
-
-                Text("AI CRAFTED TONE")
-                    .font(AidaTheme.compactSilkscreenFont(layout.displayFontPx(0.0102), weight: .bold))
-                    .foregroundStyle(AidaTheme.baffleSubInk)
-                    .position(x: baffle.width * 0.5, y: baffle.height * 0.870)
+                AidaAmpBrandingBadge(
+                    style: .aidaDefault,
+                    containerSize: baffle.size,
+                    isBypassed: viewModel.isGlobalBypassed
+                )
             }
             .frame(width: baffle.width, height: baffle.height)
             .position(x: baffle.midX - ox, y: baffle.midY - oy)
