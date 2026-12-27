@@ -385,12 +385,17 @@ public final class AidaAudioUnit: AUAudioUnit {
 
     /// Configures supported multi-channel input counts (up to `kAidaMaxInputChannels = 16`)
     /// for Standalone hardware routing while keeping AUv3 defaults at `[1, 2]`.
-    public func configureStandaloneInputChannels(_ channelCount: Int, sampleRate: Double? = nil) {
+    public func configureStandaloneInputChannels(_ channelCount: Int, sampleRate: Double? = nil, exactFormat: AVAudioFormat? = nil) {
         let clamped = max(1, min(Int(kAidaMaxInputChannels), channelCount))
         if clamped > 2 {
             inputBus.supportedChannelCounts = [1, 2, NSNumber(value: clamped)]
         } else {
             inputBus.supportedChannelCounts = [1, 2]
+        }
+        if let exactFormat, exactFormat.channelCount == clamped {
+            if (try? inputBus.setFormat(exactFormat)) != nil {
+                return
+            }
         }
         let rate = (sampleRate ?? activeSampleRateHz())
         let safeRate = rate > 0 ? rate : 48_000.0
