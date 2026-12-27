@@ -3287,8 +3287,7 @@ impl<'a> AidaStandaloneSettingsModal<'a> {
                         } else {
                             "AUDIO INPUT: MUTED"
                         };
-                        let (btn_rect, _) =
-                            ui.allocate_exact_size(Vec2::new(148.0, 26.0), Sense::hover());
+                        let (_, btn_rect) = ui.allocate_space(Vec2::new(148.0, 26.0));
                         if draw_tonex_pill_button(
                             ui,
                             btn_rect,

@@ -39,6 +39,7 @@ bool AidaRenderScratchInit(AidaRenderScratch *scratch, uint32_t max_frames, uint
     scratch->last_peak_out = 0.0f;
     scratch->test_tone_enabled = 0;
     scratch->test_tone_phase = 0.0f;
+    /* Preserve `input_muted` across allocateRenderResources() reallocations. */
     return true;
 }
 
@@ -152,7 +153,9 @@ AUInternalRenderBlock AidaCreateInternalRenderBlock(
         }
 
         const float *inLeft = NULL;
-        if (pullInputBlock != nil && scratch->input_channels >= 1) {
+        if (scratch->input_muted != 0) {
+            scratch->last_peak_in = 0.0f;
+        } else if (pullInputBlock != nil && scratch->input_channels >= 1) {
             struct {
                 UInt32 mNumberBuffers;
                 AudioBuffer mBuffers[kAidaMaxInputChannels];

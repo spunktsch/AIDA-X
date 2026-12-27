@@ -206,14 +206,24 @@ impl StandaloneController {
             .map(|ch| ch.min(initial_channel_count.saturating_sub(1)))
             .unwrap_or(0);
 
-        let resolved_perm = if initial_perm == MicrophonePermissionState::Undetermined {
+        let selected_in_name = devices.input_devices.get(selected_input_device).map(String::as_str);
+        let selected_out_name = devices
+            .output_devices
+            .get(selected_output_device)
+            .map(String::as_str);
+        let feedback_prone = is_builtin_feedback_pair(selected_in_name, selected_out_name);
+
+        let resolved_perm = if !feedback_prone && initial_perm == MicrophonePermissionState::Undetermined {
             permission_backend.request_on_enable()
         } else {
             initial_perm
         };
-        let initial_input_enabled = resolved_perm.can_request_or_capture();
+        let initial_input_enabled = resolved_perm.can_request_or_capture() && !feedback_prone;
         let initial_status = if resolved_perm == MicrophonePermissionState::Denied {
             "Microphone permission denied — allow AIDA-X in System Settings > Privacy > Microphone"
+                .to_owned()
+        } else if feedback_prone {
+            "Feedback Guard: Built-in Mic + Speakers muted — connect USB interface or headphones"
                 .to_owned()
         } else {
             "Initializing audio engine...".to_owned()
@@ -864,6 +874,17 @@ impl StandaloneController {
             audio.selected_output_device = prev_out
                 .and_then(|name| audio.output_devices.iter().position(|d| d == &name))
                 .unwrap_or(devs.default_output);
+
+            // Feedback Guard: if a USB interface/headphones was unplugged and we fell back
+            // to built-in mic + built-in speakers, immediately mute input.
+            let cur_in = audio.input_devices.get(audio.selected_input_device).map(String::as_str);
+            let cur_out = audio.output_devices.get(audio.selected_output_device).map(String::as_str);
+            if audio.input_enabled && is_builtin_feedback_pair(cur_in, cur_out) {
+                audio.input_enabled = false;
+                audio.status_message =
+                    "Feedback Guard: Built-in Mic + Speakers muted — connect USB interface or headphones"
+                        .to_owned();
+            }
         }
     }
 
@@ -1120,6 +1141,64 @@ impl StandaloneController {
             }
         }
     }
+}
+
+/// Returns `true` when the selected input and output are a built-in laptop/desktop microphone
+/// paired with built-in speakers (high risk of instant howling feedback through a guitar amp).
+pub fn is_builtin_feedback_pair(input_name: Option<&str>, output_name: Option<&str>) -> bool {
+    let (Some(in_raw), Some(out_raw)) = (input_name, output_name) else {
+        return false;
+    };
+    let in_l = in_raw.to_ascii_lowercase();
+    let out_l = out_raw.to_ascii_lowercase();
+
+    let is_external_in = [
+        "usb",
+        "scarlett",
+        "focusrite",
+        "volt",
+        "audient",
+        "steinberg",
+        "motu",
+        "presonus",
+        "rme",
+        "universal audio",
+        "apollo",
+        "behringer",
+        "line 6",
+        "helix",
+        "axe-fx",
+        "kemper",
+        "neural",
+        "quad cortex",
+        "tonex",
+        "irig",
+        "headset",
+        "airpods",
+    ]
+    .iter()
+    .any(|kw| in_l.contains(kw));
+    if is_external_in {
+        return false;
+    }
+
+    let in_is_builtin_host = in_l.contains("built-in")
+        || in_l.contains("macbook")
+        || in_l.contains("imac")
+        || in_l.contains("mac mini")
+        || in_l.contains("mac studio")
+        || in_l.contains("studio display");
+    let in_is_mic = in_l.contains("microphone") || in_l.contains("mikrofon") || in_l.contains("mic");
+
+    let out_is_builtin_host = out_l.contains("built-in")
+        || out_l.contains("macbook")
+        || out_l.contains("imac")
+        || out_l.contains("mac mini")
+        || out_l.contains("mac studio")
+        || out_l.contains("studio display");
+    let out_is_speaker = out_l.contains("speaker") || out_l.contains("lautsprecher");
+
+    in_is_builtin_host && in_is_mic && out_is_builtin_host && out_is_speaker
 }
 
 impl Drop for StandaloneController {
