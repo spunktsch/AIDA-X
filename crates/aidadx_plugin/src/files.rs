@@ -27,8 +27,8 @@ impl FileDialogBackend for NativeFileDialog {
     fn pick_file(&mut self, slot: FileSlotKind, initial_dir: Option<&Path>) -> Option<PathBuf> {
         let mut dialog = match slot {
             FileSlotKind::NeuralModel => rfd::FileDialog::new()
-                .set_title("Load AIDA-X Neural Amp Model (.json, .aidax)")
-                .add_filter("AIDA-X Neural Model", &["json", "aidax"]),
+                .set_title("Load Neural Amp Model (.json, .aidax, .nam)")
+                .add_filter("Neural Amp Model", &["json", "aidax", "nam"]),
             FileSlotKind::CabinetIr => rfd::FileDialog::new()
                 .set_title("Load Cabinet Impulse Response (.wav, .flac)")
                 .add_filter("Cabinet Impulse Response", &["wav", "flac"]),
@@ -59,7 +59,9 @@ pub fn is_matching_preset_file(path: &Path, slot: FileSlotKind) -> bool {
     };
     match slot {
         FileSlotKind::NeuralModel => {
-            ext.eq_ignore_ascii_case("json") || ext.eq_ignore_ascii_case("aidax")
+            ext.eq_ignore_ascii_case("json")
+                || ext.eq_ignore_ascii_case("aidax")
+                || ext.eq_ignore_ascii_case("nam")
         }
         FileSlotKind::CabinetIr | FileSlotKind::DrumSample(_) => {
             ext.eq_ignore_ascii_case("wav") || ext.eq_ignore_ascii_case("flac")

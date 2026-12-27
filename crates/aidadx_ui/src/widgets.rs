@@ -1337,7 +1337,7 @@ impl<'a> AidaHeaderFileSlot<'a> {
             Vec2::new(btn_w, self.slot_rect.height()),
         );
         let browse_tip = match self.kind {
-            FileSlotKind::NeuralModel => "Browse neural model (.json, .aidax)...",
+            FileSlotKind::NeuralModel => "Browse neural model (.json, .aidax, .nam)...",
             FileSlotKind::CabinetIr => "Browse cabinet IR (.wav / .flac)...",
             FileSlotKind::DrumMidi => "Browse MIDI groove (.mid)...",
             FileSlotKind::DrumSample(_) => "Browse drum sample (.wav / .flac)...",

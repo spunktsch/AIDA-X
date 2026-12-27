@@ -12,6 +12,7 @@ use aidadx_core::ir::{decode_ir_bytes, resample, IrFormat};
 use aidadx_core::model::loader::{
     detect_arch_from_config, validate_network, DynamicModel, BACKEND,
 };
+use aidadx_core::model::nam::{is_nam_model, NamModel};
 use aidadx_core::model::parser::{parse_model, parse_model_value};
 use aidadx_core::model::types::{db_to_coef, ModelArch, ModelConfig, ModelMetadata};
 use aidadx_core::model::wavenet::{model_is_wavenet, validate_wavenet};
@@ -95,6 +96,52 @@ fn model_info_from_raw(path: &Path, raw: &str) -> Result<ModelInfo, CliError> {
     let trimmed = raw.strip_prefix('\u{FEFF}').unwrap_or(raw);
     let root: serde_json::Value = serde_json::from_str(trimmed)
         .map_err(|e| CliError(format!("invalid model JSON '{}': {e}", path.display())))?;
+
+    if is_nam_model(&root) {
+        let nam = NamModel::from_value(&root)
+            .map_err(|e| CliError(format!("validation failed for '{}': {e}", path.display())))?;
+        let in_gain_db = 20.0 * nam.input_gain.max(1e-12).log10();
+        let out_gain_db = 20.0 * nam.output_gain.max(1e-12).log10();
+        let arch_label = root
+            .get("architecture")
+            .and_then(|v| v.as_str())
+            .unwrap_or("NAM")
+            .to_owned();
+        let total_weights = root
+            .get("weights")
+            .and_then(|v| v.as_array())
+            .map(Vec::len)
+            .or_else(|| {
+                root.get("config")
+                    .and_then(|c| c.get("submodels"))
+                    .and_then(|s| s.as_array())
+                    .and_then(|subs| subs.last())
+                    .and_then(|s| s.get("model"))
+                    .and_then(|m| m.get("weights"))
+                    .and_then(|w| w.as_array())
+                    .map(Vec::len)
+            })
+            .unwrap_or(0);
+
+        return Ok(ModelInfo {
+            path: path.display().to_string(),
+            architecture: format!("NAM/{arch_label}"),
+            layer_type: arch_label.to_ascii_lowercase(),
+            input_size: 1,
+            hidden_size: 0,
+            sample_rate: nam.sample_rate,
+            in_skip: false,
+            in_gain_db,
+            in_gain_linear: nam.input_gain,
+            out_gain_db,
+            out_gain_linear: nam.output_gain,
+            input_level_dbu: nam.input_level_dbu,
+            output_level_dbu: nam.output_level_dbu,
+            metadata: nam.metadata,
+            total_weights,
+            layers: Vec::new(),
+        });
+    }
 
     if model_is_wavenet(&root) {
         let wn = validate_wavenet(&root)

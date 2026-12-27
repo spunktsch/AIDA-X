@@ -9,6 +9,7 @@ pub mod fast_math;
 #[cfg(feature = "candle")]
 pub mod inference;
 pub mod loader;
+pub mod nam;
 pub mod parser;
 pub mod sr_correction;
 pub mod stacked_rnn;
@@ -18,6 +19,7 @@ pub mod wavenet;
 pub use fast_math::{fast_sigmoid, fast_tanh};
 #[cfg(any(feature = "rtneural", feature = "candle"))]
 pub use loader::{create_model, custom_model_creator, AtomicModel, DynamicModel, BACKEND};
+pub use nam::{is_nam_model, NamLstm, NamModel, NamWaveNet};
 pub use parser::{parse_model, parse_model_metadata};
 pub use sr_correction::{
     compute_model_delay_samples, CubicStateDelay, DEFAULT_MODEL_SAMPLE_RATE,
