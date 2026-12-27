@@ -1347,7 +1347,7 @@ impl UiModel {
     /// (name, gear make, author, ESR/SNR quality badge, sample rate, dBu calibration, license).
     pub fn format_model_metadata_tooltip(&self) -> String {
         let Some(active) = self.active_model_metadata.as_ref() else {
-            return "Neural model (.json, .aidax)".to_owned();
+            return "Neural model (.json, .aidax, .nam)".to_owned();
         };
         let mut lines = Vec::with_capacity(6);
         let title = active

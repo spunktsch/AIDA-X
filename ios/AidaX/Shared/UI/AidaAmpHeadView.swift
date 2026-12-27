@@ -366,7 +366,7 @@ public struct AidaAmpHeadView: View {
                                 viewModel.activeDocumentPicker = .neuralModel
                                 AidaHaptics.lightTap()
                             } label: {
-                                Label("Import Model (.aidax / .json)", systemImage: "plus.circle")
+                                Label("Import Model (.aidax / .nam / .json)", systemImage: "plus.circle")
                                     .font(AidaTheme.silkscreenFont(12, weight: .bold))
                                     .foregroundStyle(AidaTheme.baffleDarkInk)
                                     .padding(.horizontal, 16)

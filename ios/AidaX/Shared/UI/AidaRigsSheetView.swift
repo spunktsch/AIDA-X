@@ -98,7 +98,7 @@ public struct AidaRigsSheetView: View {
                 }
 
                 // Neural Amp Models
-                Section("Neural Amp Model (.aidax / .json)") {
+                Section("Neural Amp Model (.aidax / .nam / .json)") {
                     if !viewModel.recentModelDirs.isEmpty || viewModel.defaultModelDir != nil {
                         DisclosureGroup("Recent Folders (\(viewModel.recentModelDirs.count))") {
                             ForEach(viewModel.recentModelDirs, id: \.self) { dir in
@@ -156,7 +156,7 @@ public struct AidaRigsSheetView: View {
                         viewModel.pendingDocumentPicker = .neuralModel
                         onDismiss()
                     } label: {
-                        Label("Import Amp Model (.aidax / .json)", systemImage: "plus.circle")
+                        Label("Import Amp Model (.aidax / .nam / .json)", systemImage: "plus.circle")
                             .foregroundStyle(AidaTheme.acidLime)
                             .frame(minHeight: 44)
                     }

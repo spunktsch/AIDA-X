@@ -57,9 +57,12 @@ public enum AidaFileSlotKind: Identifiable, Equatable, Hashable {
     public var allowedContentTypes: [UTType] {
         switch self {
         case .neuralModel:
-            var types: [UTType] = [.json]
+            var types: [UTType] = [.json, .data]
             if let aidax = UTType(filenameExtension: "aidax") {
-                types.append(aidax)
+                types.insert(aidax, at: 0)
+            }
+            if let nam = UTType(filenameExtension: "nam") {
+                types.insert(nam, at: 0)
             }
             return types
         case .cabinetIR, .drumSample:
@@ -92,7 +95,7 @@ public enum AidaFileSlotKind: Identifiable, Equatable, Hashable {
         let lower = ext.lowercased()
         switch self {
         case .neuralModel, .modelFolder:
-            return lower == "json" || lower == "aidax"
+            return lower == "json" || lower == "aidax" || lower == "nam"
         case .cabinetIR, .cabinetFolder, .drumSample:
             return lower == "wav" || lower == "flac"
         case .drumMidi:
