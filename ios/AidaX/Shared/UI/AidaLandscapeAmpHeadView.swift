@@ -998,7 +998,7 @@ public struct AidaLandscapeAmpHeadView: View {
         let oy = stageOrigin.y
         let compact = layout.isCompactLandscape
         let knobSz: CGFloat = compact ? 26.0 : 32.0
-        let btnH: CGFloat = compact ? 26.0 : 30.0
+        let btnH: CGFloat = compact ? 30.0 : 32.0
         let fontSz: CGFloat = compact ? 9.0 : 10.5
         let playing = viewModel.isDrumPlaying
         let drumsOpen = viewModel.activeBay == .drums
@@ -1033,12 +1033,13 @@ public struct AidaLandscapeAmpHeadView: View {
                         .lineLimit(1)
                 }
                 .frame(maxWidth: .infinity)
-                .frame(height: btnH)
+                .frame(minHeight: btnH)
                 .background(viewModel.showRigsSheet ? AidaTheme.pillActiveOlive : AidaTheme.slotRecess, in: RoundedRectangle(cornerRadius: 5))
                 .overlay(
                     RoundedRectangle(cornerRadius: 5)
                         .strokeBorder(viewModel.showRigsSheet ? AidaTheme.acidLimeFocus : AidaTheme.slotBorder, lineWidth: 1)
                 )
+                .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .accessibilityLabel("Rigs and Presets")
@@ -1061,7 +1062,7 @@ public struct AidaLandscapeAmpHeadView: View {
                             .font(.system(size: compact ? 9 : 10.5, weight: .bold))
                             .foregroundStyle(playing ? AidaTheme.acidLimeBright : AidaTheme.silkscreenIvory)
                     }
-                    .frame(width: compact ? 28 : 34, height: btnH)
+                    .frame(width: compact ? 30 : 34, height: btnH)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -1078,7 +1079,7 @@ public struct AidaLandscapeAmpHeadView: View {
                     Image(systemName: "stop.fill")
                         .font(.system(size: compact ? 8.5 : 10, weight: .bold))
                         .foregroundStyle(playing ? AidaTheme.silkscreenIvory : AidaTheme.silkscreenMuted)
-                        .frame(width: compact ? 24 : 28, height: btnH)
+                        .frame(width: compact ? 28 : 30, height: btnH)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -1142,9 +1143,10 @@ public struct AidaLandscapeAmpHeadView: View {
                     .foregroundStyle(AidaTheme.silkscreenBrass)
                     .lineLimit(1)
                     .padding(.horizontal, compact ? 6 : 9)
-                    .frame(height: btnH)
+                    .frame(minHeight: btnH)
                     .background(AidaTheme.slotRecess, in: RoundedRectangle(cornerRadius: 5))
                     .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(AidaTheme.slotBorder, lineWidth: 1))
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .accessibilityLabel("Reset all parameters")

@@ -9,8 +9,6 @@ public struct AidaTunerOverlayView: View {
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var wasInTuneLock: Bool = false
-    @State private var strobePhase: Double = 0.0
-    @State private var lastStrobeDate: Date = Date()
 
     public init(viewModel: AidaViewModel, onDismiss: @escaping () -> Void) {
         self.viewModel = viewModel
@@ -55,7 +53,6 @@ public struct AidaTunerOverlayView: View {
                 }
                 Spacer()
                 Button("Done") {
-                    viewModel.setPlainValue(address: AidaExtParamAddr.tunerActive, plain: 0.0)
                     onDismiss()
                 }
                 .font(AidaTheme.silkscreenFont(13, weight: .bold))
@@ -230,14 +227,9 @@ public struct AidaTunerOverlayView: View {
         let clamped = min(max(cents, -50.0), 50.0)
         return VStack(spacing: 12) {
             TimelineView(.animation(minimumInterval: 1.0 / 60.0, paused: reduceMotion)) { ctx in
-                let dt = min(max(ctx.date.timeIntervalSince(lastStrobeDate), 0.0), 0.05)
                 let velocity = (isLocked && clamped.isFinite && abs(clamped) > 0.5) ? clamped * 0.06 : 0.0
-                let raw = (strobePhase + velocity * dt).truncatingRemainder(dividingBy: 1.0)
+                let raw = (ctx.date.timeIntervalSinceReferenceDate * velocity).truncatingRemainder(dividingBy: 1.0)
                 let phase = raw < 0 ? raw + 1.0 : raw
-                let _ = DispatchQueue.main.async {
-                    lastStrobeDate = ctx.date
-                    strobePhase = phase
-                }
                 let bandColor = hasNote ? tint : AidaTheme.meterUnlit
                 Canvas { context, size in
                     let inner = CGRect(x: 8, y: 8, width: max(size.width - 16, 20), height: max(size.height - 16, 20))

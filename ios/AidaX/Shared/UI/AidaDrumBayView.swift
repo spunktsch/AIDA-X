@@ -1208,23 +1208,65 @@ public struct AidaDrumBayOverlay: View {
 public struct AidaDrumStageView: View {
     @ObservedObject var viewModel: AidaViewModel
     let onDismiss: (() -> Void)?
+    let embedded: Bool
 
     @State private var localPicker: AidaFileSlotKind?
     @State private var selectedSection: Int = 0 // 0 = GRID, 1 = MIDI, 2 = MIXER, 3 = BUS & KIT
 
-    public init(viewModel: AidaViewModel, onDismiss: (() -> Void)? = nil) {
+    public init(viewModel: AidaViewModel, onDismiss: (() -> Void)? = nil, embedded: Bool = false) {
         self.viewModel = viewModel
         self.onDismiss = onDismiss
+        self.embedded = embedded
     }
 
     public var body: some View {
-        NavigationStack {
-            VStack(spacing: 10) {
-                // Transport Bar
-                portraitTransportBar()
+        Group {
+            if embedded {
+                drumBodyContent()
+            } else {
+                NavigationStack {
+                    drumBodyContent()
+                        .navigationTitle("DRUM MACHINE")
+                        .navigationBarTitleDisplayMode(.inline)
+                        .toolbar {
+                            if let onDismiss {
+                                ToolbarItem(placement: .topBarTrailing) {
+                                    Button("Done") { onDismiss() }
+                                        .foregroundStyle(AidaTheme.acidLimeFocus)
+                                }
+                            }
+                        }
+                }
+            }
+        }
+        .sheet(item: $localPicker) { slot in
+            AidaDocumentPicker(
+                slot: slot,
+                onPickedURL: { url in
+                    viewModel.handleImportedDocument(url: url, slot: slot)
+                    localPicker = nil
+                },
+                onCancel: {
+                    localPicker = nil
+                }
+            )
+        }
+    }
 
-                // Preset & MIDI Loader Row
-                HStack(spacing: 8) {
+    private func drumBodyContent() -> some View {
+        let controlH: CGFloat = embedded ? 26 : 40
+        let tabH: CGFloat = embedded ? 26 : 36
+        let hPad: CGFloat = embedded ? 8 : 12
+
+        return VStack(spacing: embedded ? 3 : 10) {
+            // Transport Bar (only in standalone sheet; Portrait Bottom Bar already has Play/Stop/BPM)
+            if !embedded {
+                portraitTransportBar()
+            }
+
+            // Compact Combined Control Cluster (Preset + Reset + Load .MID + Section Tabs)
+            VStack(spacing: embedded ? 3 : 8) {
+                HStack(spacing: embedded ? 4 : 6) {
                     Menu {
                         ForEach(DrumFactoryPresetInfo.all) { info in
                             Button {
@@ -1239,49 +1281,48 @@ public struct AidaDrumStageView: View {
                             }
                         }
                     } label: {
-                        HStack {
+                        HStack(spacing: 4) {
                             Text(viewModel.drumUi.isCustom ? "Custom*" : viewModel.drumPatternTitle)
-                                .font(AidaTheme.silkscreenFont(11, weight: .bold))
+                                .font(AidaTheme.silkscreenFont(embedded ? 10 : 11, weight: .bold))
                                 .foregroundStyle(viewModel.drumUi.isCustom ? AidaTheme.drumSoloAmber : AidaTheme.silkscreenIvory)
                                 .lineLimit(1)
-                            Spacer()
+                            Spacer(minLength: 2)
                             Image(systemName: "chevron.up.chevron.down")
-                                .font(.system(size: 10))
+                                .font(.system(size: 9))
                                 .foregroundStyle(AidaTheme.silkscreenMuted)
                         }
-                        .padding(.horizontal, 10)
-                        .frame(maxWidth: .infinity, minHeight: 40)
-                        .background(AidaTheme.chainStripBg, in: RoundedRectangle(cornerRadius: 8))
-                        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(AidaTheme.slotBorder, lineWidth: 1))
+                        .padding(.horizontal, 8)
+                        .frame(maxWidth: .infinity, minHeight: controlH, maxHeight: embedded ? controlH : nil)
+                        .background(AidaTheme.chainStripBg, in: RoundedRectangle(cornerRadius: 6))
+                        .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(AidaTheme.slotBorder, lineWidth: 1))
                     }
 
                     if viewModel.drumUi.isCustom {
                         Button("Reset") {
                             viewModel.resetDrumPattern()
                         }
-                        .font(AidaTheme.silkscreenFont(11, weight: .bold))
+                        .font(AidaTheme.silkscreenFont(embedded ? 9.5 : 11, weight: .bold))
                         .foregroundStyle(AidaTheme.drumSoloAmber)
-                        .padding(.horizontal, 10)
-                        .frame(minHeight: 40)
-                        .background(AidaTheme.slotRecess, in: RoundedRectangle(cornerRadius: 8))
-                        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(AidaTheme.drumSoloAmber, lineWidth: 1))
+                        .padding(.horizontal, embedded ? 7 : 8)
+                        .frame(minHeight: controlH, maxHeight: embedded ? controlH : nil)
+                        .background(AidaTheme.slotRecess, in: RoundedRectangle(cornerRadius: 6))
+                        .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(AidaTheme.drumSoloAmber, lineWidth: 1))
                     }
 
                     Button("Load .MID") {
                         localPicker = .drumMidi
                     }
-                    .font(AidaTheme.silkscreenFont(11, weight: .bold))
+                    .font(AidaTheme.silkscreenFont(embedded ? 9.5 : 11, weight: .bold))
                     .foregroundStyle(AidaTheme.acidLimeFocus)
-                    .padding(.horizontal, 10)
-                    .frame(minHeight: 40)
-                    .background(AidaTheme.pillActiveOlive, in: RoundedRectangle(cornerRadius: 8))
-                    .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(AidaTheme.acidLimeFocus, lineWidth: 1))
+                    .padding(.horizontal, embedded ? 7 : 8)
+                    .frame(minHeight: controlH, maxHeight: embedded ? controlH : nil)
+                    .background(AidaTheme.pillActiveOlive, in: RoundedRectangle(cornerRadius: 6))
+                    .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(AidaTheme.acidLimeFocus, lineWidth: 1))
                 }
-                .padding(.horizontal, 12)
 
                 // Segmented Sub-Tab (`GRID` | `MIDI` | `MIXER` | `BUS`)
-                HStack(spacing: 4) {
-                    ForEach([(0, "GRID"), (1, "MIDI"), (2, "MIXER"), (3, "BUS & KIT")], id: \.0) { idx, title in
+                HStack(spacing: embedded ? 2 : 4) {
+                    ForEach([(0, "GRID"), (1, "MIDI"), (2, "MIXER"), (3, embedded ? "BUS" : "BUS & KIT")], id: \.0) { idx, title in
                         let sel = (selectedSection == idx)
                         Button {
                             selectedSection = idx
@@ -1291,60 +1332,38 @@ public struct AidaDrumStageView: View {
                             AidaHaptics.lightTap()
                         } label: {
                             Text(title)
-                                .font(AidaTheme.silkscreenFont(11, weight: .bold))
+                                .font(AidaTheme.silkscreenFont(embedded ? 9.5 : 11, weight: .bold))
                                 .foregroundStyle(sel ? AidaTheme.acidLimeFocus : AidaTheme.silkscreenMuted)
-                                .frame(maxWidth: .infinity, minHeight: 36)
-                                .background(sel ? AidaTheme.pillActiveOlive : Color.clear, in: RoundedRectangle(cornerRadius: 6))
-                                .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(sel ? AidaTheme.acidLimeFocus : Color.clear, lineWidth: 1))
+                                .frame(maxWidth: .infinity, minHeight: tabH, maxHeight: embedded ? tabH : nil)
+                                .background(sel ? AidaTheme.pillActiveOlive : Color.clear, in: RoundedRectangle(cornerRadius: 5))
+                                .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(sel ? AidaTheme.acidLimeFocus : Color.clear, lineWidth: 1))
                         }
                         .buttonStyle(.plain)
                     }
                 }
-                .padding(3)
-                .background(AidaTheme.chainStripBg, in: RoundedRectangle(cornerRadius: 8))
-                .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(AidaTheme.pillBorder, lineWidth: 1))
-                .padding(.horizontal, 12)
+                .padding(embedded ? 1 : 2)
+                .background(AidaTheme.chainStripBg, in: RoundedRectangle(cornerRadius: 7))
+                .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(AidaTheme.pillBorder, lineWidth: 1))
+            }
+            .padding(.horizontal, hPad)
 
-                // Content Body
-                Group {
-                    switch selectedSection {
-                    case 0:
-                        portraitGridSection()
-                    case 1:
-                        portraitMidiSection()
-                    case 2:
-                        portraitMixerSection()
-                    default:
-                        portraitBusAndKitSection()
-                    }
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-            }
-            .padding(.top, 8)
-            .background(AidaTheme.stageObsidian)
-            .navigationTitle("DRUM MACHINE")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                if let onDismiss {
-                    ToolbarItem(placement: .topBarTrailing) {
-                        Button("Done") { onDismiss() }
-                            .foregroundStyle(AidaTheme.acidLimeFocus)
-                    }
+            // Content Body
+            Group {
+                switch selectedSection {
+                case 0:
+                    portraitGridSection()
+                case 1:
+                    portraitMidiSection()
+                case 2:
+                    portraitMixerSection()
+                default:
+                    portraitBusAndKitSection()
                 }
             }
-            .sheet(item: $localPicker) { slot in
-                AidaDocumentPicker(
-                    slot: slot,
-                    onPickedURL: { url in
-                        viewModel.handleImportedDocument(url: url, slot: slot)
-                        localPicker = nil
-                    },
-                    onCancel: {
-                        localPicker = nil
-                    }
-                )
-            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
+        .padding(.top, embedded ? 3 : 8)
+        .background(AidaTheme.stageObsidian)
     }
 
     private func portraitTransportBar() -> some View {
@@ -1420,7 +1439,10 @@ public struct AidaDrumStageView: View {
     }
 
     private func portraitGridSection() -> some View {
-        let pads = viewModel.drumUi.visiblePads
+        let rawPads = viewModel.drumUi.visiblePads
+        // In compact embedded portrait mode, surface KICK / SNARE / HI-HAT at the top so the
+        // core groove rows are immediately playable on iPhone without scrolling.
+        let pads = embedded ? Array(rawPads.reversed()) : rawPads
         let meter = viewModel.drumUi.pattern.timeSignature
         let stepsPerBar = meter.stepsPerBar
         let activeBar = min(max(viewModel.drumUi.activeBar, 0), max(viewModel.drumUi.pattern.bars - 1, 0))
@@ -1429,18 +1451,21 @@ public struct AidaDrumStageView: View {
             ? Int(viewModel.drumUi.currentStep)
             : nil
 
-        return VStack(spacing: 8) {
-            HStack(spacing: 6) {
+        let barCtrlH: CGFloat = embedded ? 26 : 36
+        let hPad: CGFloat = embedded ? 8 : 12
+
+        return VStack(spacing: embedded ? 4 : 8) {
+            HStack(spacing: embedded ? 4 : 6) {
                 Menu {
                     ForEach(DrumTimeSignature.allCases) { sig in
                         Button(sig.label) { viewModel.setDrumMeter(sig) }
                     }
                 } label: {
                     Text(meter.label)
-                        .font(AidaTheme.monoReadoutFont(11, weight: .bold))
+                        .font(AidaTheme.monoReadoutFont(embedded ? 10 : 11, weight: .bold))
                         .foregroundStyle(AidaTheme.silkscreenIvory)
-                        .padding(.horizontal, 10)
-                        .frame(height: 36)
+                        .padding(.horizontal, embedded ? 8 : 10)
+                        .frame(height: barCtrlH)
                         .background(AidaTheme.slotRecess, in: RoundedRectangle(cornerRadius: 6))
                         .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(AidaTheme.slotBorder, lineWidth: 1))
                 }
@@ -1451,10 +1476,10 @@ public struct AidaDrumStageView: View {
                         viewModel.drumUi.activeBar = bIdx
                         viewModel.drumUi.followPlayhead = false
                     }
-                    .font(AidaTheme.monoReadoutFont(11, weight: .bold))
+                    .font(AidaTheme.monoReadoutFont(embedded ? 10 : 11, weight: .bold))
                     .foregroundStyle(sel ? AidaTheme.acidLimeFocus : AidaTheme.silkscreenMuted)
-                    .padding(.horizontal, 8)
-                    .frame(height: 36)
+                    .padding(.horizontal, embedded ? 7 : 8)
+                    .frame(height: barCtrlH)
                     .background(sel ? AidaTheme.pillActiveOlive : AidaTheme.slotRecess, in: RoundedRectangle(cornerRadius: 6))
                     .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(sel ? AidaTheme.acidLimeFocus : AidaTheme.slotBorder, lineWidth: 1))
                 }
@@ -1464,14 +1489,14 @@ public struct AidaDrumStageView: View {
                 Button(viewModel.drumUi.padScope == .core8 ? "Core 8" : "All 12") {
                     viewModel.drumUi.padScope = (viewModel.drumUi.padScope == .core8) ? .all12 : .core8
                 }
-                .font(AidaTheme.silkscreenFont(11, weight: .bold))
+                .font(AidaTheme.silkscreenFont(embedded ? 10 : 11, weight: .bold))
                 .foregroundStyle(AidaTheme.silkscreenBrass)
-                .padding(.horizontal, 10)
-                .frame(height: 36)
+                .padding(.horizontal, embedded ? 8 : 10)
+                .frame(height: barCtrlH)
                 .background(AidaTheme.slotRecess, in: RoundedRectangle(cornerRadius: 6))
                 .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(AidaTheme.slotBorder, lineWidth: 1))
             }
-            .padding(.horizontal, 12)
+            .padding(.horizontal, hPad)
 
             ScrollView([.vertical, .horizontal], showsIndicators: true) {
                 VStack(spacing: 4) {

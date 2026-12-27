@@ -665,15 +665,15 @@ final class AidaXParityTests: XCTestCase {
             view: AidaAmpHeadView(viewModel: standaloneVM, standaloneAudio: standalone)
         )
 
-        // 16-20. Portrait Secondary Signal-Chain Blocks (Gate, EQ, Cab, Delay, Reverb)
-        for (block, name) in [
-            (AidaSignalBlock.gate, "ios_portrait_gate_390x844.png"),
-            (AidaSignalBlock.eq, "ios_portrait_eq_390x844.png"),
-            (AidaSignalBlock.cab, "ios_portrait_cab_390x844.png"),
-            (AidaSignalBlock.delay, "ios_portrait_delay_390x844.png"),
-            (AidaSignalBlock.reverb, "ios_portrait_reverb_390x844.png"),
+        // 16-20. Portrait Docked Companion Bay Views (Gate, Fine-Tune/EQ, Cab, Delay, Reverb)
+        for (bay, name) in [
+            (AidaActiveBay.gate, "ios_portrait_gate_390x844.png"),
+            (AidaActiveBay.fineTune, "ios_portrait_eq_390x844.png"),
+            (AidaActiveBay.cabIR, "ios_portrait_cab_390x844.png"),
+            (AidaActiveBay.delay, "ios_portrait_delay_390x844.png"),
+            (AidaActiveBay.reverb, "ios_portrait_reverb_390x844.png"),
         ] {
-            standaloneVM.selectBlock(block)
+            standaloneVM.openBay(bay)
             try capture(
                 filename: name,
                 size: CGSize(width: 390, height: 844),
@@ -681,6 +681,7 @@ final class AidaXParityTests: XCTestCase {
                 view: AidaAmpHeadView(viewModel: standaloneVM, standaloneAudio: standalone)
             )
         }
+        standaloneVM.closeAllBays()
 
         // 21. Portrait Tuner Overlay 390x844
         try capture(

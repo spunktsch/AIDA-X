@@ -603,7 +603,7 @@ public struct AidaStageLayout: Equatable {
         let compactHeader = w < 1080.0
         let ultraCompact = w < 760.0
         let showSubtitle = w >= 760.0
-        let showRigsBtn = includeRigsButton && w >= 820.0
+        let showRigsBtn = includeRigsButton && w >= 900.0
 
         let padX: CGFloat = ultraCompact ? 6.0 : (compactHeader ? 8.0 : w * 0.011)
         let slotH = min(max(h * 0.72, 22.0), h - 4.0)
