@@ -426,6 +426,10 @@ public final class AidaAudioUnit: AUAudioUnit {
         renderScratch.pointee.test_tone_enabled = enabled ? 1 : 0
     }
 
+    public func setInputMuted(_ muted: Bool) {
+        renderScratch.pointee.input_muted = muted ? 1 : 0
+    }
+
     public func renderDiagnostics() -> (calls: UInt32, pullStatus: Int32, inputChannels: UInt32, peakIn: Float, peakOut: Float) {
         (
             renderScratch.pointee.render_calls,

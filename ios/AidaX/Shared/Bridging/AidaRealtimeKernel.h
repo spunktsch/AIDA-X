@@ -39,6 +39,8 @@ typedef struct AidaRenderScratch {
     /// When non-zero, injects a -12 dB 220 Hz sine test tone into `inLeft`.
     uint32_t test_tone_enabled;
     float test_tone_phase;
+    /// When non-zero, hard-mutes live audio input on the RT thread (Drums & Test Tone remain active).
+    volatile uint32_t input_muted;
 } AidaRenderScratch;
 
 /// Allocates `AidaRenderScratch` off the real-time thread (`allocateRenderResources`).

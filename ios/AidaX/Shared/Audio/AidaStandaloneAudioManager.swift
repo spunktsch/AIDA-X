@@ -105,8 +105,25 @@ public final class AidaStandaloneAudioManager: ObservableObject {
     }
 
     public func disableAudioInput() {
+        audioUnit?.setInputMuted(true)
         isInputEnabled = false
         configureAndStartEngine(withInput: false)
+    }
+
+    /// Returns `true` when the active iOS audio route uses the built-in microphone together with
+    /// the built-in speaker (no USB audio interface and no headphones connected), which would
+    /// cause instant howling acoustic feedback through a high-gain guitar amp.
+    public func isFeedbackProneRoute() -> Bool {
+        let session = AVAudioSession.sharedInstance()
+        let route = session.currentRoute
+
+        let hasExternalInput = route.inputs.contains(where: { $0.portType != .builtInMic })
+            || (session.availableInputs?.contains(where: { $0.portType != .builtInMic }) ?? false)
+        let hasIsolatedOutput = route.outputs.contains(where: {
+            $0.portType != .builtInSpeaker && $0.portType != .builtInReceiver
+        })
+
+        return !hasExternalInput && !hasIsolatedOutput
     }
 
     public func selectBufferFrames(_ frames: Int) {
@@ -255,12 +272,16 @@ public final class AidaStandaloneAudioManager: ObservableObject {
                 }
                 self.avAudioUnitNode = avUnit
                 self.audioUnit = aidaAU
+                self.audioUnit?.setInputMuted(true)
                 self.restoreSessionState()
                 let isRunningTests = ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
-                if self.autoEnableInput && !isRunningTests {
+                if self.autoEnableInput && !isRunningTests && !self.isFeedbackProneRoute() {
                     self.enableAudioInput()
                 } else {
                     self.configureAndStartEngine(withInput: false)
+                    if !isRunningTests && self.isFeedbackProneRoute() {
+                        self.routeDescription = "Feedback Guard — connect USB interface or headphones"
+                    }
                 }
             }
         }
@@ -270,6 +291,19 @@ public final class AidaStandaloneAudioManager: ObservableObject {
         guard let avUnit = avAudioUnitNode else { return }
         let session = AVAudioSession.sharedInstance()
         lastConfigureTimestamp = Date()
+
+        // Hard-mute live input on the RT thread immediately and tear down the running
+        // AVAudioEngine BEFORE switching AVAudioSession categories (switching .playAndRecord
+        // -> .playback while AVAudioEngine is running throws on iOS and would leave the old
+        // engine active!).
+        audioUnit?.setInputMuted(true)
+        engine.stop()
+        if avUnit.engine != nil {
+            engine.detach(avUnit)
+        }
+        if inputMixer.engine != nil {
+            engine.detach(inputMixer)
+        }
 
         do {
             if withInput {
@@ -301,13 +335,6 @@ public final class AidaStandaloneAudioManager: ObservableObject {
                 try? session.setPreferredInput(port)
             }
 
-            engine.stop()
-            if avUnit.engine != nil {
-                engine.detach(avUnit)
-            }
-            if inputMixer.engine != nil {
-                engine.detach(inputMixer)
-            }
             engine = AVAudioEngine()
             inputMixer = AVAudioMixerNode()
             engine.attach(inputMixer)
@@ -358,15 +385,18 @@ public final class AidaStandaloneAudioManager: ObservableObject {
             refreshAvailableInputs()
 
             if withInput && !hasLiveInput {
+                audioUnit?.setInputMuted(true)
                 isInputEnabled = false
                 sampleRateHz = hwRate
                 updateTelemetryFromSession(outputOnly: true)
                 routeDescription = "No audio input device — output-only active"
             } else {
+                audioUnit?.setInputMuted(!withInput)
                 isInputEnabled = withInput
                 updateTelemetryFromSession(outputOnly: !withInput)
             }
         } catch {
+            audioUnit?.setInputMuted(true)
             isInputEnabled = false
             routeDescription = "Audio session error: \(error.localizedDescription)"
         }
@@ -441,7 +471,26 @@ public final class AidaStandaloneAudioManager: ObservableObject {
                 let reason = rawReason.flatMap(AVAudioSession.RouteChangeReason.init(rawValue:))
                 let recentlyConfigured = Date().timeIntervalSince(self.lastConfigureTimestamp) < 1.5
                 switch reason {
-                case .newDeviceAvailable, .oldDeviceUnavailable, .wakeFromSleep:
+                case .oldDeviceUnavailable:
+                    // Feedback Guard: if USB interface or headphones were unplugged and we fell back
+                    // to built-in mic + built-in speaker, mute input immediately!
+                    if self.isInputEnabled && self.isFeedbackProneRoute() {
+                        self.disableAudioInput()
+                        self.routeDescription = "Feedback Guard — USB/Headphones unplugged (Input Muted)"
+                    } else if !recentlyConfigured {
+                        self.configureAndStartEngine(withInput: self.isInputEnabled)
+                    } else {
+                        self.updateTelemetryFromSession(outputOnly: !self.isInputEnabled)
+                    }
+                case .newDeviceAvailable:
+                    if !self.isInputEnabled && !self.isFeedbackProneRoute() && self.permissionGranted {
+                        self.enableAudioInput()
+                    } else if !recentlyConfigured {
+                        self.configureAndStartEngine(withInput: self.isInputEnabled)
+                    } else {
+                        self.updateTelemetryFromSession(outputOnly: !self.isInputEnabled)
+                    }
+                case .wakeFromSleep:
                     if !recentlyConfigured {
                         self.configureAndStartEngine(withInput: self.isInputEnabled)
                     } else {
