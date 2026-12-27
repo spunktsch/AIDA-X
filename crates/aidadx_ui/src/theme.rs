@@ -293,11 +293,11 @@ impl LogicalRect {
 
 /// Five silkscreened faceplate section headers registered onto `amp-head-chassis.png` (`y = 66.43%`).
 pub const FACEPLATE_HEADERS: [(&str, f32); 5] = [
-    ("POWER & INPUT", 0.1466),
-    ("NEURAL", 0.3422),
-    ("TONE STACK", 0.5526),
-    ("POWER AMP", 0.7393),
-    ("MASTER", 0.8818),
+    ("POWER & INPUT", 0.1450),
+    ("NEURAL", 0.3355),
+    ("TONE STACK", 0.5485),
+    ("POWER AMP", 0.7450),
+    ("MASTER", 0.8870),
 ];
 
 /// Original `amp-head-chassis.png` vertical UV split where the recessed baffle begins.
@@ -373,7 +373,7 @@ impl StageLayout {
 
         let pilot_jewel = LogicalRect::new(
             amp_head_unit.x + amp_head_unit.w * 0.06719,
-            map_y(0.7108),
+            map_y(0.7220),
             amp_head_unit.w * 0.04375,
             map_h(0.09756),
         );
@@ -432,9 +432,6 @@ pub struct TopBarDrumGeometry {
     pub cab_slot: LogicalRect,
     pub fine_tune_rect: LogicalRect,
     pub cab_ir_rect: LogicalRect,
-    pub drums_rect: LogicalRect,
-    pub drums_play_rect: LogicalRect,
-    pub drums_bay_rect: LogicalRect,
     pub os_rect: LogicalRect,
     pub reset_rect: LogicalRect,
     pub cpu_bar_rect: LogicalRect,
@@ -444,7 +441,8 @@ pub struct TopBarDrumGeometry {
 }
 
 /// Computes non-overlapping Zone 1 `top_bar` rects for `AMP`, `CAB`, `FINE-TUNE ⌄`, `CAB IR ⌄`,
-/// `DRUMS` split-button, host audio status readout, `OS 1x`, `CPU` bar, and gear/reset button.
+/// host audio status readout, `OS 1x`, `CPU` bar, and gear/reset button.
+/// (`DRUMS` transport & bay trigger live in the Zone 4 Bottom Bar alongside the Inline Tuner.)
 pub fn compute_top_bar_drum_geometry(
     top_bar: LogicalRect,
     cpu_label_w: f32,
@@ -460,17 +458,16 @@ pub fn compute_top_bar_drum_geometry(
     let slot_h = (h * 0.72).max(24.0);
     let slot_y = cy - slot_h * 0.5;
 
-    // At compact (<1080px) the "NEURAL GUITAR AMP" subtitle is hidden, freeing space for AMP, CAB,
-    // FINE-TUNE, CAB IR, DRUMS, and the Zone 1 Oversampling (`OS 1x/2x/4x`) pill with zero collisions.
+    // With DRUMS moved to the Zone 4 Bottom Bar, AMP and CAB slots enjoy generous width at all viewports.
     let (model_slot, cab_slot) = if compact_header {
-        let slot_w = w * 0.180;
+        let slot_w = w * 0.215;
         let m = LogicalRect::new(top_bar.x + w * 0.145, slot_y, slot_w, slot_h);
-        let c = LogicalRect::new(m.right() + 34.0, slot_y, slot_w, slot_h);
+        let c = LogicalRect::new(m.right() + 36.0, slot_y, slot_w, slot_h);
         (m, c)
     } else {
-        let slot_w = w * 0.166;
-        let cab_gap = if w < 1200.0 { 36.0 } else { 40.0 };
-        let m = LogicalRect::new(top_bar.x + w * 0.178, slot_y, slot_w, slot_h);
+        let slot_w = w * 0.205;
+        let cab_gap = if w < 1200.0 { 40.0 } else { 44.0 };
+        let m = LogicalRect::new(top_bar.x + w * 0.180, slot_y, slot_w, slot_h);
         let c = LogicalRect::new(m.right() + cab_gap, slot_y, slot_w, slot_h);
         (m, c)
     };
@@ -479,43 +476,22 @@ pub fn compute_top_bar_drum_geometry(
     let btn_y = cy - btn_h * 0.5;
 
     let ft_w = if compact_header {
-        56.0
+        64.0
     } else if w < 1200.0 {
-        74.0
+        80.0
     } else {
-        (w * 0.064).clamp(76.0, 88.0)
+        (w * 0.068).clamp(80.0, 92.0)
     };
     let cab_ir_w = if compact_header {
-        50.0
+        56.0
     } else if w < 1200.0 {
-        58.0
+        64.0
     } else {
-        (w * 0.052).clamp(62.0, 72.0)
+        (w * 0.055).clamp(66.0, 76.0)
     };
-    let btn_gap = if compact_header { 4.0 } else { 5.0 };
-    let fine_tune_rect = LogicalRect::new(cab_slot.right() + btn_gap + 1.0, btn_y, ft_w, btn_h);
+    let btn_gap = if compact_header { 5.0 } else { 6.0 };
+    let fine_tune_rect = LogicalRect::new(cab_slot.right() + btn_gap + 2.0, btn_y, ft_w, btn_h);
     let cab_ir_rect = LogicalRect::new(fine_tune_rect.right() + btn_gap, btn_y, cab_ir_w, btn_h);
-
-    let drums_gap = if compact_header { 4.0 } else { 5.0 };
-    let drums_w = if !show_drums_bpm {
-        // 960px compact: [Play+LED 26px | DRUMS 62px] = 88px (BPM shown in hover tooltip)
-        88.0
-    } else if w < 1200.0 {
-        // 1120px compact-BPM: [Play+LED 26px | DRUMS 135 90px] = 116px
-        116.0
-    } else {
-        // 1280px+ standard: [Play+LED 28px | DRUMS 135 108px] = 136px
-        (w * 0.106).clamp(132.0, 148.0)
-    };
-    let drums_play_w = if w < 1200.0 { 26.0 } else { 28.0 };
-    let drums_rect = LogicalRect::new(cab_ir_rect.right() + drums_gap, btn_y, drums_w, btn_h);
-    let drums_play_rect = LogicalRect::new(drums_rect.x, drums_rect.y, drums_play_w, btn_h);
-    let drums_bay_rect = LogicalRect::new(
-        drums_rect.x + drums_play_w,
-        drums_rect.y,
-        (drums_w - drums_play_w).max(40.0),
-        btn_h,
-    );
 
     let right_edge = top_bar.right() - if compact_header { 6.0 } else { pad_x };
     let gear_w = (w * 0.020).max(24.0);
@@ -559,7 +535,7 @@ pub fn compute_top_bar_drum_geometry(
     let host_gap = if compact_header { 6.0 } else { 8.0 };
     let host_right = os_rect.x - host_gap;
     let use_full_host_status =
-        !compact_header && (host_right - host_status_full_w >= drums_rect.right() + 8.0);
+        !compact_header && (host_right - host_status_full_w >= cab_ir_rect.right() + 8.0);
 
     TopBarDrumGeometry {
         compact_header,
@@ -568,9 +544,6 @@ pub fn compute_top_bar_drum_geometry(
         cab_slot,
         fine_tune_rect,
         cab_ir_rect,
-        drums_rect,
-        drums_play_rect,
-        drums_bay_rect,
         os_rect,
         reset_rect,
         cpu_bar_rect,

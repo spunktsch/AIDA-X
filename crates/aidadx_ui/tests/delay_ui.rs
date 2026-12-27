@@ -678,7 +678,7 @@ mod headless_delay_egui_tests {
         );
         let tap_pos = texts_dual
             .iter()
-            .find(|(t, _)| t.ends_with("BPM"))
+            .find(|(t, r)| t.ends_with("BPM") && r.top() < 300.0)
             .expect("TAP BPM readout visible")
             .1
             .center();

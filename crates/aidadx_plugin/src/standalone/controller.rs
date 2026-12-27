@@ -206,6 +206,19 @@ impl StandaloneController {
             .map(|ch| ch.min(initial_channel_count.saturating_sub(1)))
             .unwrap_or(0);
 
+        let resolved_perm = if initial_perm == MicrophonePermissionState::Undetermined {
+            permission_backend.request_on_enable()
+        } else {
+            initial_perm
+        };
+        let initial_input_enabled = resolved_perm.can_request_or_capture();
+        let initial_status = if resolved_perm == MicrophonePermissionState::Denied {
+            "Microphone permission denied — allow AIDA-X in System Settings > Privacy > Microphone"
+                .to_owned()
+        } else {
+            "Initializing audio engine...".to_owned()
+        };
+
         let mut ui_model = UiModel::new(Arc::clone(&outputs));
         ui_model.params = initial_params;
         ui_model.sample_rate_hz = 48_000;
@@ -220,10 +233,10 @@ impl StandaloneController {
             input_channel_count: initial_channel_count,
             input_channel_counts: devices.input_channel_counts,
             buffer_size_samples: restored_buffer_size,
-            input_enabled: false,
-            mic_permission: initial_perm,
+            input_enabled: initial_input_enabled,
+            mic_permission: resolved_perm,
             settings_open: false,
-            status_message: "Initializing audio engine...".to_owned(),
+            status_message: initial_status,
         });
 
         let mut last_model_dir = None;
@@ -267,7 +280,7 @@ impl StandaloneController {
             audio_backend,
             permission_backend,
             file_dialog_backend,
-            last_mic_permission: initial_perm,
+            last_mic_permission: resolved_perm,
             last_model_dir,
             last_cabinet_dir,
             state_path,

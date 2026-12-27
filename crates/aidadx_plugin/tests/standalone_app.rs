@@ -132,18 +132,19 @@ fn controller_enumerates_devices_switches_all_5_buffer_sizes_and_loads_files_via
         Box::new(mock_dialog),
     );
 
-    // 1. Default startup state: audio input disarmed until user clicks "Enable Audio Input".
+    // 1. Default startup state: audio input is ON by default (requests OS permission Undetermined -> Granted).
     let audio_ui = controller.ui_model.standalone_audio.as_ref().unwrap();
     assert_eq!(audio_ui.input_devices.len(), 2);
     assert_eq!(audio_ui.output_devices.len(), 2);
     assert_eq!(audio_ui.buffer_size_samples, 128);
-    assert!(!audio_ui.input_enabled);
-    assert_eq!(
-        audio_ui.mic_permission,
-        MicrophonePermissionState::Undetermined
-    );
+    assert!(audio_ui.input_enabled);
+    assert_eq!(audio_ui.mic_permission, MicrophonePermissionState::Granted);
 
-    // 2. Clicking "Enable Audio Input" requests OS permission (`Undetermined -> Granted`) and arms input.
+    // 2. Toggling audio input off and back on works cleanly from Settings.
+    controller.with_ui_frame(|model, sink| {
+        model.toggle_standalone_audio_input(sink);
+    });
+    assert!(!controller.ui_model.standalone_audio.as_ref().unwrap().input_enabled);
     controller.with_ui_frame(|model, sink| {
         model.toggle_standalone_audio_input(sink);
     });
@@ -456,8 +457,7 @@ fn tcc_transitions_refresh_devices_restart_and_stop_capture() {
         }),
     );
 
-    // Enable input while permission is still Undetermined (async macOS prompt).
-    controller.with_ui_frame(|model, sink| model.toggle_standalone_audio_input(sink));
+    // Audio input is ON by default while permission is still Undetermined (async macOS prompt).
     assert!(controller
         .ui_model
         .standalone_audio
