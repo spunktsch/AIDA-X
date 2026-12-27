@@ -143,7 +143,7 @@ impl Default for StandaloneAudioUiState {
             input_channel_count: 1,
             input_channel_counts: Vec::new(),
             buffer_size_samples: 128,
-            input_enabled: false,
+            input_enabled: true,
             mic_permission: MicrophonePermissionState::NotRequired,
             settings_open: false,
             status_message: "Audio input muted — click Enable Audio Input to arm".to_owned(),
@@ -256,7 +256,8 @@ pub struct FaceplateKnobSpec {
     pub min_model_input_dim: Option<u32>,
 }
 
-/// Canonical 9 faceplate rotary dials in left-to-right Comp 3 signal-flow order.
+/// Canonical 9 faceplate rotary dials in left-to-right Comp 3 signal-flow order,
+/// symmetrically centered inside each bronze faceplate bay.
 pub const FACEPLATE_KNOBS: [FaceplateKnobSpec; 9] = [
     FaceplateKnobSpec {
         param: ParameterIndex::INLEVEL,
@@ -268,56 +269,56 @@ pub const FACEPLATE_KNOBS: [FaceplateKnobSpec; 9] = [
     FaceplateKnobSpec {
         param: ParameterIndex::PARAM1,
         label: "PARAM 1",
-        x_frac: 0.3050,
+        x_frac: 0.2955,
         scale: DialScaleStyle::TicksOnly,
         min_model_input_dim: Some(2),
     },
     FaceplateKnobSpec {
         param: ParameterIndex::PARAM2,
         label: "PARAM 2",
-        x_frac: 0.3850,
+        x_frac: 0.3755,
         scale: DialScaleStyle::TicksOnly,
         min_model_input_dim: Some(3),
     },
     FaceplateKnobSpec {
         param: ParameterIndex::BASSGAIN,
         label: "BASS",
-        x_frac: 0.5020,
+        x_frac: 0.4980,
         scale: DialScaleStyle::CenterZero,
         min_model_input_dim: None,
     },
     FaceplateKnobSpec {
         param: ParameterIndex::MIDGAIN,
         label: "MID",
-        x_frac: 0.5529,
+        x_frac: 0.5515,
         scale: DialScaleStyle::CenterZero,
         min_model_input_dim: None,
     },
     FaceplateKnobSpec {
         param: ParameterIndex::TREBLEGAIN,
         label: "TREBLE",
-        x_frac: 0.6349,
+        x_frac: 0.6395,
         scale: DialScaleStyle::CenterZero,
         min_model_input_dim: None,
     },
     FaceplateKnobSpec {
         param: ParameterIndex::DEPTH,
         label: "DEPTH",
-        x_frac: 0.7047,
+        x_frac: 0.7100,
         scale: DialScaleStyle::TicksOnly,
         min_model_input_dim: None,
     },
     FaceplateKnobSpec {
         param: ParameterIndex::PRESENCE,
         label: "PRESENCE",
-        x_frac: 0.7734,
+        x_frac: 0.7800,
         scale: DialScaleStyle::TicksOnly,
         min_model_input_dim: None,
     },
     FaceplateKnobSpec {
         param: ParameterIndex::OUTLEVEL,
         label: "OUTPUT",
-        x_frac: 0.8818,
+        x_frac: 0.8870,
         scale: DialScaleStyle::CenterZero,
         min_model_input_dim: None,
     },
@@ -342,19 +343,19 @@ pub const FACEPLATE_SWITCHES: [FaceplateSwitchSpec; 3] = [
         param: ParameterIndex::GLOBALBYPASS,
         top_pole_label: "ON",
         bottom_pole_label: "BYP",
-        x_frac: 0.1391,
+        x_frac: 0.1450,
     },
     FaceplateSwitchSpec {
         param: ParameterIndex::EQPOS,
         top_pole_label: "PRE",
         bottom_pole_label: "POST",
-        x_frac: 0.4602,
+        x_frac: 0.4600,
     },
     FaceplateSwitchSpec {
         param: ParameterIndex::MTYPE,
         top_pole_label: "PEAK",
         bottom_pole_label: "BP",
-        x_frac: 0.5939,
+        x_frac: 0.5955,
     },
 ];
 
@@ -2087,6 +2088,13 @@ impl UiModel {
     /// Sets `DRUM_PLAY` (ID `77`) explicitly.
     pub fn set_drum_play(&mut self, playing: bool, sink: &mut dyn ParamEditSink) {
         self.commit_extended_plain_edit(DRUM_PLAY_ID, if playing { 1.0 } else { 0.0 }, sink);
+    }
+
+    /// Stops Drum playback and rewinds the visible bar/playhead to bar 1 (step 0).
+    pub fn stop_drum_playback(&mut self, sink: &mut dyn ParamEditSink) {
+        self.set_drum_play(false, sink);
+        self.drums.active_bar = 0;
+        self.drums.beat_led_flash = 0.0;
     }
 
     /// Toggles `DRUM_HOST_SYNC` (ID `78`).

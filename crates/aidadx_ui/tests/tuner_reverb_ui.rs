@@ -833,10 +833,11 @@ mod headless_egui_tests {
             );
 
             let texts = collect_texts(&out);
-            let (_, drums_text_rect) = texts
+            let (_, cab_text_rect) = texts
                 .iter()
-                .find(|(t, _)| t == "DRUMS")
-                .expect("DRUMS button label missing at 960x540");
+                .rev()
+                .find(|(t, r)| t == "CAB" && r.top() < 48.0)
+                .expect("CAB IR dropdown label missing at 960x540");
             let (_, host_rect) = texts
                 .iter()
                 .find(|(t, _)| t == expected_text)
@@ -844,21 +845,21 @@ mod headless_egui_tests {
                     panic!("expected compact host status '{expected_text}' at 960x540")
                 });
 
-            // Locate the enclosing DRUMS split-button rect (filled/stroked Rect containing the label).
-            let mut drums_btn_right = drums_text_rect.right();
+            // Locate the enclosing CAB IR button rect (filled/stroked Rect containing the label).
+            let mut cab_btn_right = cab_text_rect.right();
             for clipped in &out.shapes {
                 if let egui::Shape::Rect(r) = &clipped.shape {
-                    if r.rect.contains_rect(*drums_text_rect) && r.rect.width() < 160.0 {
-                        drums_btn_right = drums_btn_right.max(r.rect.right());
+                    if r.rect.contains_rect(*cab_text_rect) && r.rect.width() < 120.0 {
+                        cab_btn_right = cab_btn_right.max(r.rect.right());
                     }
                 }
             }
 
-            let gap = host_rect.left() - drums_btn_right;
+            let gap = host_rect.left() - cab_btn_right;
             assert!(
                 gap >= 6.0,
                 "header overlap/cramp for '{expected_text}' at 960x540: \
-                 drums_btn_right={drums_btn_right:.1}, host_left={:.1}, gap={gap:.1}px",
+                 cab_btn_right={cab_btn_right:.1}, host_left={:.1}, gap={gap:.1}px",
                 host_rect.left()
             );
         }

@@ -95,7 +95,7 @@ impl<'a> AidaKnob<'a> {
     /// and double-click reset gestures.
     pub fn show(self, ui: &mut Ui, model: &mut UiModel, sink: &mut dyn ParamEditSink) -> Response {
         let cx = self.cab_rect.left() + self.cab_rect.width() * self.spec.x_frac;
-        let top_y = self.layout.faceplate_y(0.695);
+        let top_y = self.layout.faceplate_y(0.706);
         let total_h = self.layout.faceplate_h(0.174);
         let hit_w = self.cab_rect.width() * 0.056;
         let hit_rect = Rect::from_min_size(
@@ -349,7 +349,7 @@ impl<'a> AidaBatSwitch<'a> {
 
     pub fn show(self, ui: &mut Ui, model: &mut UiModel, sink: &mut dyn ParamEditSink) -> Response {
         let cx = self.cab_rect.left() + self.cab_rect.width() * self.spec.x_frac;
-        let top_y = self.layout.faceplate_y(0.698);
+        let top_y = self.layout.faceplate_y(0.708);
         let total_h = self.layout.faceplate_h(0.152);
         let hit_w = (self.cab_rect.width() * 0.032).max(32.0);
         let hit_rect = Rect::from_min_size(
@@ -631,7 +631,7 @@ pub struct SignalChainGeometry {
 /// `IN` and `OUT` meters live in the TONEX-style Zone 4 Bottom Bar, leaving Zone 2 clean and spacious.
 pub fn compute_signal_chain_geometry(
     layout: &StageLayout,
-    has_standalone_arm: bool,
+    _has_standalone_arm: bool,
 ) -> SignalChainGeometry {
     let strip = layout.signal_chain_strip;
     let stage = layout.stage;
@@ -640,34 +640,11 @@ pub fn compute_signal_chain_geometry(
     let pill_h = (strip.h * 0.80).max(30.0);
     let pill_y = wire_y - pill_h * 0.5;
 
-    let compact_standalone = has_standalone_arm && stage.w < 1060.0;
-    let outer_pad = if compact_standalone {
-        10.0
-    } else {
-        (stage.w * 0.015).max(10.0)
-    };
-    let desired_pill_w = (stage.w * 0.098).clamp(96.0, 134.0);
-    let desired_gap = (stage.w * 0.016).clamp(12.0, 22.0);
+    let outer_pad = (stage.w * 0.015).max(10.0);
+    let desired_pill_w = (stage.w * 0.102).clamp(100.0, 138.0);
+    let desired_gap = (stage.w * 0.018).clamp(14.0, 24.0);
 
-    let (standalone_arm_rect, rail_left_bound) = if has_standalone_arm {
-        let arm_w = if compact_standalone {
-            116.0
-        } else {
-            (stage.w * 0.136).clamp(132.0, 178.0)
-        };
-        let arm_gap = if compact_standalone {
-            10.0
-        } else {
-            (stage.w * 0.014).max(12.0)
-        };
-        let arm_x = stage.x + outer_pad;
-        let rect = LogicalRect::new(arm_x, pill_y, arm_w, pill_h);
-        (Some(rect), arm_x + arm_w + arm_gap)
-    } else {
-        (None, stage.x + outer_pad)
-    };
-    let rail_right_bound = stage.right() - outer_pad;
-    let avail = (rail_right_bound - rail_left_bound).max(0.0);
+    let avail = (stage.w - outer_pad * 2.0).max(0.0);
 
     let mut gap = desired_gap;
     let mut pill_w = desired_pill_w;
@@ -684,11 +661,8 @@ pub fn compute_signal_chain_geometry(
         total = pill_w * 6.0 + gap * 5.0;
     }
 
-    // Center the 6-pill chain across the stage (clamped to never overlap standalone_arm_rect)
-    let ideal_start = stage.x + (stage.w - total) * 0.5;
-    let start_x = ideal_start
-        .max(rail_left_bound)
-        .min((rail_right_bound - total).max(rail_left_bound));
+    // Dead-center the 6 signal-chain pills symmetrically across the full stage width.
+    let start_x = stage.x + (stage.w - total) * 0.5;
 
     let mut x = start_x;
     let p0 = LogicalRect::new(x, pill_y, pill_w, pill_h);
@@ -712,7 +686,7 @@ pub fn compute_signal_chain_geometry(
     ];
 
     SignalChainGeometry {
-        standalone_arm_rect,
+        standalone_arm_rect: None,
         pill_rects: [p0, p1, p2, p3, p4, p5],
         chevron_xs,
         wire_l: p0.x + pill_w * 0.5,
@@ -1267,11 +1241,13 @@ impl<'a> AidaFineTuneBar<'a> {
         let pad_x = (16.0 * scale).clamp(10.0, 20.0);
         let cy = bar.center().y;
         let knob_d = (36.0 * scale).clamp(28.0, 38.0);
-        let meter_w = (132.0 * scale).clamp(96.0, 150.0);
+        let meter_w = (128.0 * scale).clamp(92.0, 144.0);
         let meter_h = (32.0 * scale).clamp(26.0, 36.0);
+        let ctrl_h = (32.0 * scale).clamp(26.0, 34.0);
+        let gap = (12.0 * scale).clamp(8.0, 14.0);
         let compact_footer = self.layout.stage.w < 1080.0;
 
-        // --- 1. Far Left: INPUT Rotary Knob + Horizontal IN Meter + CAPTURE ---
+        // --- 1. Far Left: INPUT Rotary Knob + Horizontal IN Meter ---
         let in_knob_rect = Rect::from_min_size(
             Pos2::new(bar.left() + pad_x, cy - knob_d * 0.5),
             Vec2::splat(knob_d),
@@ -1296,77 +1272,6 @@ impl<'a> AidaFineTuneBar<'a> {
             format_meter_db(&model.in_meter),
             &model.in_meter,
         );
-
-        let cap_w = if compact_footer { 70.0 } else { 78.0 };
-        let cap_h = (26.0 * scale).clamp(22.0, 28.0);
-        let cap_btn_rect = Rect::from_min_size(
-            Pos2::new(in_meter_rect.right() + (14.0 * scale).max(8.0), cy - cap_h * 0.5),
-            Vec2::new(cap_w, cap_h),
-        );
-        let cap_open = model.capture.drawer_open;
-        let cap_busy = model.capture.stage.is_busy();
-        let cap_resp = ui
-            .interact(
-                cap_btn_rect,
-                Id::new("footer_capture_studio"),
-                Sense::click().union(Sense::focusable_noninteractive()),
-            )
-            .on_hover_text("Open Capture & Cloud Train Studio (RunPod / Edge Impulse / Portal)");
-        ui.painter().rect_filled(
-            cap_btn_rect,
-            Rounding::same(4.0),
-            if cap_open || cap_busy {
-                PILL_ACTIVE_OLIVE.to_color32()
-            } else if cap_resp.hovered() {
-                PILL_SURFACE.to_color32()
-            } else {
-                SLOT_RECESS.to_color32()
-            },
-        );
-        ui.painter().rect_stroke(
-            cap_btn_rect,
-            Rounding::same(4.0),
-            Stroke::new(
-                1.0_f32,
-                if cap_open || cap_busy || cap_resp.has_focus() {
-                    ACID_LIME_BRIGHT.to_color32()
-                } else if cap_resp.hovered() {
-                    SLOT_BORDER_HOVER.to_color32()
-                } else {
-                    SLOT_BORDER.to_color32()
-                },
-            ),
-        );
-        let rec_dot_pos = Pos2::new(cap_btn_rect.left() + 9.0, cap_btn_rect.center().y);
-        ui.painter().circle_filled(
-            rec_dot_pos,
-            3.0,
-            if cap_open || cap_busy {
-                METER_RED.to_color32()
-            } else {
-                Color32::from_rgb(0xC9, 0x4A, 0x4C)
-            },
-        );
-        ui.painter().text(
-            Pos2::new(cap_btn_rect.center().x + 5.0, cap_btn_rect.center().y),
-            Align2::CENTER_CENTER,
-            "CAPTURE",
-            font_ui(self.layout.ui_font_px(0.0070)),
-            if cap_open || cap_busy || cap_resp.hovered() {
-                SILKSCREEN_IVORY.to_color32()
-            } else {
-                SILKSCREEN_BRASS.to_color32()
-            },
-        );
-        if cap_resp.clicked()
-            || (cap_resp.has_focus()
-                && ui.input(|i| i.key_pressed(Key::Space) || i.key_pressed(Key::Enter)))
-        {
-            model.capture.drawer_open = !model.capture.drawer_open;
-            if model.capture.drawer_open {
-                model.close_all_overlays(sink);
-            }
-        }
 
         // --- 2. Far Right: RESET + OUTPUT Rotary Knob + Horizontal OUT Meter ---
         let out_meter_rect = Rect::from_min_size(
@@ -1396,11 +1301,8 @@ impl<'a> AidaFineTuneBar<'a> {
 
         let reset_w = if compact_footer { 48.0 } else { 54.0 };
         let reset_btn_rect = Rect::from_min_size(
-            Pos2::new(
-                out_knob_rect.left() - (14.0 * scale).max(8.0) - reset_w,
-                cy - cap_h * 0.5,
-            ),
-            Vec2::new(reset_w, cap_h),
+            Pos2::new(out_knob_rect.left() - gap - reset_w, cy - ctrl_h * 0.5),
+            Vec2::new(reset_w, ctrl_h),
         );
         let reset_resp = ui
             .interact(
@@ -1411,7 +1313,7 @@ impl<'a> AidaFineTuneBar<'a> {
             .on_hover_text("Reset all amp controls to default values");
         ui.painter().rect_filled(
             reset_btn_rect,
-            Rounding::same(4.0),
+            Rounding::same(5.0),
             if reset_resp.hovered() {
                 PILL_SURFACE.to_color32()
             } else {
@@ -1420,7 +1322,7 @@ impl<'a> AidaFineTuneBar<'a> {
         );
         ui.painter().rect_stroke(
             reset_btn_rect,
-            Rounding::same(4.0),
+            Rounding::same(5.0),
             Stroke::new(
                 1.0_f32,
                 if reset_resp.has_focus() {
@@ -1451,22 +1353,24 @@ impl<'a> AidaFineTuneBar<'a> {
         }
 
         // --- 3. Center: Always-Visible Inline TONEX Chromatic Tuner ---
-        let tuner_h = (32.0 * scale).clamp(26.0, 34.0);
-        let fork_w = tuner_h;
-        let strip_w = (236.0 * scale).clamp(168.0, 260.0);
+        let fork_w = ctrl_h;
+        let strip_w = (224.0 * scale).clamp(156.0, 244.0);
         let tuner_gap = 6.0_f32;
         let total_tuner_w = fork_w + tuner_gap + strip_w;
-        let tuner_left = (bar.center().x - total_tuner_w * 0.5)
-            .max(cap_btn_rect.right() + 10.0)
-            .min((reset_btn_rect.left() - 10.0 - total_tuner_w).max(cap_btn_rect.right() + 10.0));
+        // Slightly left-of-center bias so CAPTURE (left) and DRUMS + transport (right) balance visually
+        let mid_left = in_meter_rect.right() + gap;
+        let mid_right = reset_btn_rect.left() - gap;
+        let tuner_left = (bar.center().x - total_tuner_w * 0.5 - 24.0 * scale)
+            .max(mid_left + 88.0)
+            .min((mid_right - 160.0 - total_tuner_w).max(mid_left + 72.0));
 
         let fork_rect = Rect::from_min_size(
-            Pos2::new(tuner_left, cy - tuner_h * 0.5),
-            Vec2::new(fork_w, tuner_h),
+            Pos2::new(tuner_left, cy - ctrl_h * 0.5),
+            Vec2::new(fork_w, ctrl_h),
         );
         let strip_rect = Rect::from_min_size(
-            Pos2::new(fork_rect.right() + tuner_gap, cy - tuner_h * 0.5),
-            Vec2::new(strip_w, tuner_h),
+            Pos2::new(fork_rect.right() + tuner_gap, cy - ctrl_h * 0.5),
+            Vec2::new(strip_w, ctrl_h),
         );
 
         let tuner_open = model.params.tuner.active;
@@ -1507,7 +1411,7 @@ impl<'a> AidaFineTuneBar<'a> {
         draw_tuning_fork_icon(
             ui.painter(),
             fork_rect.center(),
-            (tuner_h * 0.26).clamp(5.5, 7.5),
+            (ctrl_h * 0.26).clamp(5.5, 7.5),
             if tuner_open || in_tune {
                 TUNER_IN_TUNE.to_color32()
             } else if fork_resp.hovered() {
@@ -1523,7 +1427,6 @@ impl<'a> AidaFineTuneBar<'a> {
             model.toggle_tuner_active(sink);
         }
 
-        // Inline always-visible LED tuner strip (clickable to open/close expanded Tuner drop-down)
         let strip_resp = ui
             .interact(
                 strip_rect,
@@ -1541,6 +1444,363 @@ impl<'a> AidaFineTuneBar<'a> {
         );
         if strip_resp.clicked() {
             model.toggle_tuner_active(sink);
+        }
+
+        // --- 4. Left-Center (fills full width between INPUT meter and Tuner): CAPTURE ---
+        let cap_btn_rect = Rect::from_min_max(
+            Pos2::new(mid_left, cy - ctrl_h * 0.5),
+            Pos2::new((fork_rect.left() - gap).max(mid_left + 68.0), cy + ctrl_h * 0.5),
+        );
+        let cap_open = model.capture.drawer_open;
+        let cap_busy = model.capture.stage.is_busy();
+        let cap_resp = ui
+            .interact(
+                cap_btn_rect,
+                Id::new("footer_capture_studio"),
+                Sense::click().union(Sense::focusable_noninteractive()),
+            )
+            .on_hover_text("Open Capture & Cloud Train Studio (RunPod / Edge Impulse / Portal)");
+        ui.painter().rect_filled(
+            cap_btn_rect,
+            Rounding::same(5.0),
+            if cap_open || cap_busy {
+                PILL_ACTIVE_OLIVE.to_color32()
+            } else if cap_resp.hovered() {
+                PILL_SURFACE.to_color32()
+            } else {
+                SLOT_RECESS.to_color32()
+            },
+        );
+        ui.painter().rect_stroke(
+            cap_btn_rect,
+            Rounding::same(5.0),
+            Stroke::new(
+                if cap_open || cap_busy { 1.2_f32 } else { 1.0_f32 },
+                if cap_open || cap_busy || cap_resp.has_focus() {
+                    ACID_LIME_BRIGHT.to_color32()
+                } else if cap_resp.hovered() {
+                    SLOT_BORDER_HOVER.to_color32()
+                } else {
+                    SLOT_BORDER.to_color32()
+                },
+            ),
+        );
+        let cap_label = if cap_btn_rect.width() >= 140.0 {
+            "CAPTURE STUDIO"
+        } else {
+            "CAPTURE"
+        };
+        let cap_galley = ui.painter().layout_no_wrap(
+            cap_label.to_owned(),
+            font_ui(self.layout.ui_font_px(0.0074)),
+            if cap_open || cap_busy || cap_resp.hovered() {
+                SILKSCREEN_IVORY.to_color32()
+            } else {
+                SILKSCREEN_BRASS.to_color32()
+            },
+        );
+        let cap_content_w = 14.0 + cap_galley.size().x;
+        let cap_x0 = cap_btn_rect.center().x - cap_content_w * 0.5;
+        ui.painter().circle_filled(
+            Pos2::new(cap_x0 + 3.5, cap_btn_rect.center().y),
+            3.3,
+            if cap_open || cap_busy {
+                METER_RED.to_color32()
+            } else {
+                Color32::from_rgb(0xC9, 0x4A, 0x4C)
+            },
+        );
+        ui.painter().galley(
+            Pos2::new(
+                cap_x0 + 14.0,
+                cap_btn_rect.center().y - cap_galley.size().y * 0.5,
+            ),
+            cap_galley,
+            SILKSCREEN_IVORY.to_color32(),
+        );
+        if cap_resp.clicked()
+            || (cap_resp.has_focus()
+                && ui.input(|i| i.key_pressed(Key::Space) || i.key_pressed(Key::Enter)))
+        {
+            model.capture.drawer_open = !model.capture.drawer_open;
+            if model.capture.drawer_open {
+                model.close_all_overlays(sink);
+            }
+        }
+
+        // --- 5. Right-Center (fills full width between Tuner and RESET): DRUMS [▶/❚❚] [■] [DRUMS · 135 BPM] ---
+        let drums_area = Rect::from_min_max(
+            Pos2::new(strip_rect.right() + gap, cy - ctrl_h * 0.5),
+            Pos2::new(
+                mid_right.max(strip_rect.right() + gap + 120.0),
+                cy + ctrl_h * 0.5,
+            ),
+        );
+        let drums_playing = model.params.drums.play || model.drums.telemetry.playing;
+        let drums_open = model.drum_bay_open;
+        let (drum_bpm, drum_host_sync) = model.drum_effective_bpm();
+        let transport_gap = 4.0_f32;
+        let play_w = ctrl_h;
+        let stop_w = (ctrl_h - 2.0).max(24.0);
+
+        let play_rect = Rect::from_min_size(drums_area.min, Vec2::new(play_w, ctrl_h));
+        let stop_rect = Rect::from_min_size(
+            Pos2::new(play_rect.right() + transport_gap, drums_area.top()),
+            Vec2::new(stop_w, ctrl_h),
+        );
+        let bay_rect = Rect::from_min_max(
+            Pos2::new(stop_rect.right() + transport_gap, drums_area.top()),
+            drums_area.max,
+        );
+
+        let groove_name = if model.drums.is_custom {
+            "Custom*".to_owned()
+        } else {
+            format_drum_param_value(
+                aidadx_core::pipeline::drums::DrumParamId::PatternIdx,
+                f32::from(model.params.drums.pattern_idx),
+            )
+        };
+        let sync_tag = if drum_host_sync { " (HOST)" } else { "" };
+
+        // 5a. Dedicated Start / Pause button (`▶` when paused/stopped, `❚❚` when playing)
+        let play_resp = ui
+            .interact(
+                play_rect,
+                Id::new("bottom_drums_play_pause"),
+                Sense::click().union(Sense::focusable_noninteractive()),
+            )
+            .on_hover_text(if drums_playing {
+                format!("Pause Drum Machine — {groove_name} @ {drum_bpm:.1} BPM{sync_tag}")
+            } else {
+                format!("Start Drum Machine — {groove_name} @ {drum_bpm:.1} BPM{sync_tag}")
+            });
+        let play_fill = if drums_playing {
+            if drum_host_sync {
+                DRUM_HOST_SYNC_FILL.to_color32()
+            } else {
+                PILL_ACTIVE_OLIVE.to_color32()
+            }
+        } else if play_resp.hovered() {
+            PILL_SURFACE.to_color32()
+        } else {
+            SLOT_RECESS.to_color32()
+        };
+        let play_border = if drums_playing {
+            if drum_host_sync {
+                DRUM_HOST_SYNC_ACCENT.to_color32()
+            } else {
+                ACID_LIME.to_color32()
+            }
+        } else if play_resp.hovered() {
+            SLOT_BORDER_HOVER.to_color32()
+        } else {
+            SLOT_BORDER.to_color32()
+        };
+        ui.painter()
+            .rect_filled(play_rect, Rounding::same(5.0), play_fill);
+        ui.painter().rect_stroke(
+            play_rect,
+            Rounding::same(5.0),
+            Stroke::new(if drums_playing { 1.2_f32 } else { 1.0_f32 }, play_border),
+        );
+        let pc = play_rect.center();
+        let play_icon_col = if drums_playing || play_resp.hovered() {
+            if drum_host_sync && drums_playing {
+                DRUM_HOST_SYNC_ACCENT.to_color32()
+            } else {
+                ACID_LIME_BRIGHT.to_color32()
+            }
+        } else {
+            SILKSCREEN_BRASS.to_color32()
+        };
+        if drums_playing {
+            // Crisp vector Pause bars (`❚❚`)
+            let bar_w = 2.6_f32;
+            let bar_h = 9.0_f32;
+            ui.painter().rect_filled(
+                Rect::from_center_size(Pos2::new(pc.x - 2.6, pc.y), Vec2::new(bar_w, bar_h)),
+                Rounding::same(0.8),
+                play_icon_col,
+            );
+            ui.painter().rect_filled(
+                Rect::from_center_size(Pos2::new(pc.x + 2.6, pc.y), Vec2::new(bar_w, bar_h)),
+                Rounding::same(0.8),
+                play_icon_col,
+            );
+        } else {
+            // Crisp vector Play triangle (`▶`)
+            ui.painter().add(Shape::convex_polygon(
+                vec![
+                    Pos2::new(pc.x - 3.4, pc.y - 4.8),
+                    Pos2::new(pc.x - 3.4, pc.y + 4.8),
+                    Pos2::new(pc.x + 4.8, pc.y),
+                ],
+                play_icon_col,
+                Stroke::NONE,
+            ));
+        }
+        if play_resp.clicked()
+            || (play_resp.has_focus()
+                && ui.input(|i| i.key_pressed(Key::Space) || i.key_pressed(Key::Enter)))
+        {
+            model.toggle_drum_play(sink);
+        }
+
+        // 5b. Dedicated Stop button (`■` — stops playback and rewinds playhead to bar 1)
+        let stop_resp = ui
+            .interact(
+                stop_rect,
+                Id::new("bottom_drums_stop"),
+                Sense::click().union(Sense::focusable_noninteractive()),
+            )
+            .on_hover_text("Stop Drum Machine and reset to bar 1");
+        ui.painter().rect_filled(
+            stop_rect,
+            Rounding::same(5.0),
+            if stop_resp.hovered() {
+                PILL_SURFACE.to_color32()
+            } else {
+                SLOT_RECESS.to_color32()
+            },
+        );
+        ui.painter().rect_stroke(
+            stop_rect,
+            Rounding::same(5.0),
+            Stroke::new(
+                1.0_f32,
+                if stop_resp.hovered() {
+                    SLOT_BORDER_HOVER.to_color32()
+                } else {
+                    SLOT_BORDER.to_color32()
+                },
+            ),
+        );
+        ui.painter().rect_filled(
+            Rect::from_center_size(stop_rect.center(), Vec2::splat(7.5)),
+            Rounding::same(1.0),
+            if drums_playing {
+                SILKSCREEN_IVORY.to_color32()
+            } else if stop_resp.hovered() {
+                SILKSCREEN_BRASS.to_color32()
+            } else {
+                SILKSCREEN_MUTED.to_color32()
+            },
+        );
+        if stop_resp.clicked()
+            || (stop_resp.has_focus()
+                && ui.input(|i| i.key_pressed(Key::Space) || i.key_pressed(Key::Enter)))
+        {
+            model.stop_drum_playback(sink);
+        }
+
+        // 5c. Expanding DRUMS Bay button (fills remaining space up to RESET, shows beat LED + DRUMS + BPM)
+        let bay_resp = ui
+            .interact(
+                bay_rect,
+                Id::new("bottom_drums_bay_toggle"),
+                Sense::click().union(Sense::focusable_noninteractive()),
+            )
+            .on_hover_text(format!(
+                "Open / close Rock & Metal Drum Sequencer Bay — {groove_name} @ {drum_bpm:.1} BPM{sync_tag}"
+            ));
+        let bay_fill = if drums_open {
+            PILL_ACTIVE_OLIVE.to_color32()
+        } else if bay_resp.hovered() {
+            PILL_SURFACE.to_color32()
+        } else {
+            SLOT_RECESS.to_color32()
+        };
+        let bay_border = if drums_open {
+            ACID_LIME.to_color32()
+        } else if drums_playing {
+            if drum_host_sync {
+                DRUM_HOST_SYNC_ACCENT.to_color32()
+            } else {
+                ACID_LIME.to_color32()
+            }
+        } else if bay_resp.hovered() {
+            SLOT_BORDER_HOVER.to_color32()
+        } else {
+            SLOT_BORDER.to_color32()
+        };
+        ui.painter()
+            .rect_filled(bay_rect, Rounding::same(5.0), bay_fill);
+        ui.painter().rect_stroke(
+            bay_rect,
+            Rounding::same(5.0),
+            Stroke::new(if drums_open { 1.25_f32 } else { 1.0_f32 }, bay_border),
+        );
+
+        let led_flash = model.drums.beat_led_flash.clamp(0.0, 1.0);
+        let led_pos = Pos2::new(bay_rect.left() + 11.0, bay_rect.center().y);
+        let led_col = if drums_playing {
+            if led_flash > 0.35 {
+                ACID_LIME_BRIGHT.to_color32()
+            } else {
+                ACID_LIME.to_color32()
+            }
+        } else {
+            Color32::from_rgb(0x36, 0x35, 0x30)
+        };
+        if drums_playing && led_flash > 0.05 {
+            ui.painter().circle_filled(
+                led_pos,
+                5.0 + led_flash * 2.0,
+                Color32::from_rgba_unmultiplied(158, 249, 2, (led_flash * 75.0) as u8),
+            );
+        }
+        ui.painter().circle_filled(
+            led_pos,
+            if drums_playing { 2.8 + led_flash * 0.8 } else { 2.4 },
+            led_col,
+        );
+
+        let label_col = if drums_open || drums_playing || bay_resp.hovered() {
+            SILKSCREEN_IVORY.to_color32()
+        } else {
+            SILKSCREEN_BRASS.to_color32()
+        };
+        if bay_rect.width() >= 104.0 {
+            ui.painter().text(
+                Pos2::new(bay_rect.left() + 21.0, bay_rect.center().y),
+                Align2::LEFT_CENTER,
+                "DRUMS",
+                font_ui(self.layout.ui_font_px(0.0074)),
+                label_col,
+            );
+            let bpm_txt = if bay_rect.width() >= 140.0 {
+                format!("{drum_bpm:.0} BPM")
+            } else {
+                format!("{drum_bpm:.0}")
+            };
+            ui.painter().text(
+                Pos2::new(bay_rect.right() - 9.0, bay_rect.center().y),
+                Align2::RIGHT_CENTER,
+                bpm_txt,
+                font_mono(self.layout.ui_font_px(0.0076)),
+                if drum_host_sync {
+                    DRUM_HOST_SYNC_ACCENT.to_color32()
+                } else if drums_playing {
+                    ACID_LIME.to_color32()
+                } else {
+                    SILKSCREEN_MUTED.to_color32()
+                },
+            );
+        } else {
+            ui.painter().text(
+                Pos2::new(bay_rect.center().x + 4.0, bay_rect.center().y),
+                Align2::CENTER_CENTER,
+                "DRUMS",
+                font_ui(self.layout.ui_font_px(0.0072)),
+                label_col,
+            );
+        }
+        if bay_resp.clicked()
+            || (bay_resp.has_focus()
+                && ui.input(|i| i.key_pressed(Key::Space) || i.key_pressed(Key::Enter)))
+        {
+            model.set_drum_bay_open(!drums_open, sink);
         }
     }
 }
