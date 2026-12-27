@@ -434,6 +434,7 @@ pub struct TopBarDrumGeometry {
     pub drums_rect: LogicalRect,
     pub drums_play_rect: LogicalRect,
     pub drums_bay_rect: LogicalRect,
+    pub os_rect: LogicalRect,
     pub reset_rect: LogicalRect,
     pub cpu_bar_rect: LogicalRect,
     pub cpu_label_left: f32,
@@ -458,9 +459,20 @@ pub fn compute_top_bar_drum_geometry(
     let slot_h = (h * 0.72).max(24.0);
     let slot_y = cy - slot_h * 0.5;
 
-    // Trimmed AMP/CAB widths (0.212) + 0.048 gap (preserving "CAB" label) frees 76.8px at 960px.
-    let model_slot = LogicalRect::new(top_bar.x + w * 0.188, slot_y, w * 0.212, slot_h);
-    let cab_slot = LogicalRect::new(top_bar.x + w * 0.448, slot_y, w * 0.212, slot_h);
+    // At compact (<1080px) the "NEURAL GUITAR AMP" subtitle is hidden, freeing space for AMP `<`
+    // and the Zone 1 Oversampling (`OS 1x/2x/4x`) pill without any text collisions.
+    let (model_slot, cab_slot) = if compact_header {
+        let slot_w = w * 0.200;
+        let m = LogicalRect::new(top_bar.x + w * 0.145, slot_y, slot_w, slot_h);
+        let c = LogicalRect::new(m.right() + 36.0, slot_y, slot_w, slot_h);
+        (m, c)
+    } else {
+        let slot_w = w * 0.190;
+        let cab_gap = if w < 1200.0 { 40.0 } else { 44.0 };
+        let m = LogicalRect::new(top_bar.x + w * 0.184, slot_y, slot_w, slot_h);
+        let c = LogicalRect::new(m.right() + cab_gap, slot_y, slot_w, slot_h);
+        (m, c)
+    };
 
     let btn_h = (slot_h * 0.88).max(24.0);
     let btn_y = cy - btn_h * 0.5;
@@ -524,14 +536,25 @@ pub fn compute_top_bar_drum_geometry(
     let cpu_label_gap = if compact_header { 4.0 } else { 6.0 };
     let cpu_label_left = cpu_bar_rect.x - cpu_label_gap - cpu_label_w;
 
-    let host_gap = if compact_header {
-        6.0
+    // Oversampling (`OS 1x/2x/4x`) pill positioned right between `48k/128` and `CPU`.
+    let os_w = if compact_header {
+        40.0
     } else if w < 1200.0 {
-        8.0
+        42.0
     } else {
-        w * 0.011
+        46.0
     };
-    let host_right = cpu_label_left - host_gap;
+    let os_h = (slot_h * 0.80).max(22.0);
+    let os_gap_right = if compact_header { 6.0 } else { 8.0 };
+    let os_rect = LogicalRect::new(
+        cpu_label_left - os_gap_right - os_w,
+        cy - os_h * 0.5,
+        os_w,
+        os_h,
+    );
+
+    let host_gap = if compact_header { 6.0 } else { 8.0 };
+    let host_right = os_rect.x - host_gap;
     let use_full_host_status =
         !compact_header && (host_right - host_status_full_w >= drums_rect.right() + 8.0);
 
@@ -544,6 +567,7 @@ pub fn compute_top_bar_drum_geometry(
         drums_rect,
         drums_play_rect,
         drums_bay_rect,
+        os_rect,
         reset_rect,
         cpu_bar_rect,
         cpu_label_left,

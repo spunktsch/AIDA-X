@@ -621,6 +621,57 @@ final class AidaXParityTests: XCTestCase {
             view: AidaDrumStageView(viewModel: standaloneVM) {}
         )
 
+        // 15. iPad Portrait Studio 820x1180 (.regular)
+        standaloneVM.closeAllBays()
+        standaloneVM.selectBlock(.amp)
+        try capture(
+            filename: "ios_ipad_portrait_820x1180.png",
+            size: CGSize(width: 820, height: 1180),
+            sizeClass: .regular,
+            view: AidaAmpHeadView(viewModel: standaloneVM, standaloneAudio: standalone)
+        )
+
+        // 16-20. Portrait Secondary Signal-Chain Blocks (Gate, EQ, Cab, Delay, Reverb)
+        for (block, name) in [
+            (AidaSignalBlock.gate, "ios_portrait_gate_390x844.png"),
+            (AidaSignalBlock.eq, "ios_portrait_eq_390x844.png"),
+            (AidaSignalBlock.cab, "ios_portrait_cab_390x844.png"),
+            (AidaSignalBlock.delay, "ios_portrait_delay_390x844.png"),
+            (AidaSignalBlock.reverb, "ios_portrait_reverb_390x844.png"),
+        ] {
+            standaloneVM.selectBlock(block)
+            try capture(
+                filename: name,
+                size: CGSize(width: 390, height: 844),
+                sizeClass: .compact,
+                view: AidaAmpHeadView(viewModel: standaloneVM, standaloneAudio: standalone)
+            )
+        }
+
+        // 21. Portrait Tuner Overlay 390x844
+        try capture(
+            filename: "ios_portrait_tuner_390x844.png",
+            size: CGSize(width: 390, height: 844),
+            sizeClass: .compact,
+            view: AidaTunerOverlayView(viewModel: standaloneVM) {}
+        )
+
+        // 22. Rigs Sheet 390x844
+        try capture(
+            filename: "ios_portrait_rigs_390x844.png",
+            size: CGSize(width: 390, height: 844),
+            sizeClass: .compact,
+            view: AidaRigsSheetView(viewModel: standaloneVM) {}
+        )
+
+        // 23. Fine-Tune & I/O Sheet 390x844
+        try capture(
+            filename: "ios_portrait_finetune_io_390x844.png",
+            size: CGSize(width: 390, height: 844),
+            sizeClass: .compact,
+            view: AidaFineTuneIOSheetView(viewModel: standaloneVM, standaloneAudio: standalone) {}
+        )
+
         print("AIDA_IOS_SNAPSHOT_DIR=\(outDir.path)")
     }
 

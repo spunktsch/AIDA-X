@@ -380,28 +380,39 @@ impl<'a> AidaBatSwitch<'a> {
         }
 
         let is_up = model.is_switch_up(self.spec.param);
+        let is_global_bypass = self.spec.param == ParameterIndex::GLOBALBYPASS;
         let pole_font = font_ui(self.layout.ui_font_px(0.0076));
+        let top_col = if is_up {
+            if is_global_bypass {
+                ACID_LIME.to_color32()
+            } else {
+                SILKSCREEN_IVORY.to_color32()
+            }
+        } else {
+            SILKSCREEN_MUTED.to_color32()
+        };
+        let bot_col = if !is_up {
+            if is_global_bypass {
+                METER_RED.to_color32()
+            } else {
+                SILKSCREEN_IVORY.to_color32()
+            }
+        } else {
+            SILKSCREEN_MUTED.to_color32()
+        };
         ui.painter().text(
             Pos2::new(cx, hit_rect.top() + 5.0 * self.layout.scale),
             Align2::CENTER_CENTER,
             self.spec.top_pole_label,
             pole_font.clone(),
-            if is_up {
-                SILKSCREEN_IVORY.to_color32()
-            } else {
-                SILKSCREEN_MUTED.to_color32()
-            },
+            top_col,
         );
         ui.painter().text(
             Pos2::new(cx, hit_rect.bottom() - 5.0 * self.layout.scale),
             Align2::CENTER_CENTER,
             self.spec.bottom_pole_label,
             pole_font,
-            if !is_up {
-                SILKSCREEN_IVORY.to_color32()
-            } else {
-                SILKSCREEN_MUTED.to_color32()
-            },
+            bot_col,
         );
 
         let hw_size = self.layout.stage.w * 0.029;
@@ -490,28 +501,49 @@ impl<'a> AidaMeter<'a> {
 
         let led_col = meter_color_rgba(self.reading.color).to_color32();
         let cy = self.rect.center().y;
-        let pad = 9.0 * self.layout.scale.max(0.8);
+        let compact_meter = self.rect.width() < 138.0;
+        let pad = if compact_meter {
+            6.0
+        } else {
+            9.0 * self.layout.scale.max(0.8)
+        };
+        let led_r = if compact_meter { 2.5 } else { 3.0 };
+        let led_gap = if compact_meter { 6.0 } else { 8.0 };
 
         let (tag_x, bars_right) = if self.led_on_left {
-            painter.circle_filled(Pos2::new(self.rect.left() + pad, cy), 3.0, led_col);
-            (self.rect.left() + pad + 8.0, self.rect.right() - pad)
+            painter.circle_filled(Pos2::new(self.rect.left() + pad, cy), led_r, led_col);
+            (self.rect.left() + pad + led_gap, self.rect.right() - pad)
         } else {
-            painter.circle_filled(Pos2::new(self.rect.right() - pad, cy), 3.0, led_col);
-            (self.rect.left() + pad, self.rect.right() - pad - 8.0)
+            painter.circle_filled(Pos2::new(self.rect.right() - pad, cy), led_r, led_col);
+            (self.rect.left() + pad, self.rect.right() - pad - led_gap)
         };
 
+        let tag_font_px = if compact_meter {
+            self.layout.ui_font_px(0.0068)
+        } else {
+            self.layout.ui_font_px(0.0076)
+        };
         painter.text(
             Pos2::new(tag_x, cy),
             Align2::LEFT_CENTER,
             self.tag,
-            font_ui(self.layout.ui_font_px(0.0076)),
+            font_ui(tag_font_px),
             SILKSCREEN_BRASS.to_color32(),
         );
 
-        let seg_w = (2.4 * self.layout.scale).max(2.0);
-        let seg_gap = (1.4 * self.layout.scale).max(1.0);
-        let bars_inner_w = seg_w * 12.0 + seg_gap * 11.0;
-        let well_w = bars_inner_w + 6.0;
+        let seg_count: usize = if compact_meter { 8 } else { 12 };
+        let seg_w = if compact_meter {
+            2.0
+        } else {
+            (2.4 * self.layout.scale).max(2.0)
+        };
+        let seg_gap = if compact_meter {
+            1.0
+        } else {
+            (1.4 * self.layout.scale).max(1.0)
+        };
+        let bars_inner_w = seg_w * (seg_count as f32) + seg_gap * ((seg_count - 1) as f32);
+        let well_w = bars_inner_w + 5.0;
         let well_h = (11.5 * self.layout.scale).max(10.0);
         let well_rect = Rect::from_min_size(
             Pos2::new(bars_right - well_w, cy - well_h * 0.5),
@@ -524,8 +556,9 @@ impl<'a> AidaMeter<'a> {
             Stroke::new(1.0_f32, BAR_BORDER.to_color32()),
         );
 
-        let lit_l = ((self.reading.normalized * 12.0).round() as usize).min(12);
-        let lit_r = (((self.reading.normalized * 12.0
+        let seg_f = seg_count as f32;
+        let lit_l = ((self.reading.normalized * seg_f).round() as usize).min(seg_count);
+        let lit_r = (((self.reading.normalized * seg_f
             - if self.reading.normalized > 0.15 {
                 0.35
             } else {
@@ -533,16 +566,21 @@ impl<'a> AidaMeter<'a> {
             })
         .round())
         .max(0.0) as usize)
-            .min(12);
+            .min(seg_count);
         let seg_h = ((well_h - 5.0) * 0.5).max(2.2);
 
         for ch in 0..2usize {
             let threshold = if ch == 0 { lit_l } else { lit_r };
             let sy = well_rect.top() + 2.0 + (ch as f32) * (seg_h + 1.4);
-            for s in 0..12usize {
-                let sx = well_rect.left() + 3.0 + (s as f32) * (seg_w + seg_gap);
+            for s in 0..seg_count {
+                let sx = well_rect.left() + 2.5 + (s as f32) * (seg_w + seg_gap);
+                let color_idx = if seg_count == 12 {
+                    s
+                } else {
+                    (s * 12) / seg_count
+                };
                 let col = if s < threshold {
-                    meter_color_rgba(segmented_meter_bar_color(s)).to_color32()
+                    meter_color_rgba(segmented_meter_bar_color(color_idx)).to_color32()
                 } else {
                     METER_UNLIT.to_color32()
                 };
@@ -554,11 +592,22 @@ impl<'a> AidaMeter<'a> {
             }
         }
 
+        let db_text = if compact_meter {
+            format_meter_db(self.reading)
+                .trim_end_matches(" dB")
+                .to_owned()
+        } else {
+            format_meter_db(self.reading)
+        };
         painter.text(
-            Pos2::new(well_rect.left() - 6.0, cy),
+            Pos2::new(well_rect.left() - if compact_meter { 4.0 } else { 6.0 }, cy),
             Align2::RIGHT_CENTER,
-            format_meter_db(self.reading),
-            font_mono(self.layout.ui_font_px(0.0076)),
+            db_text,
+            font_mono(if compact_meter {
+                self.layout.ui_font_px(0.0070)
+            } else {
+                self.layout.ui_font_px(0.0076)
+            }),
             SILKSCREEN_IVORY.to_color32(),
         );
     }
@@ -600,7 +649,7 @@ pub fn compute_signal_chain_geometry(
         (stage.w * 0.0125).max(8.0)
     };
     let meter_w = if compact_standalone {
-        116.0
+        122.0
     } else {
         (stage.w * 0.128).max(116.0)
     };
@@ -609,7 +658,7 @@ pub fn compute_signal_chain_geometry(
 
     let (standalone_arm_rect, rail_left_bound) = if has_standalone_arm {
         let arm_w = if compact_standalone {
-            124.0
+            112.0
         } else {
             (stage.w * 0.138).max(124.0)
         };
@@ -973,16 +1022,47 @@ impl<'a> AidaHeaderFileSlot<'a> {
                 select_rect.bottom() - 2.0,
             ),
         );
+        let name_font = font_mono(self.layout.ui_font_px(0.0084));
+        let name_color = if slot_error.is_some() {
+            METER_RED.to_color32()
+        } else {
+            SILKSCREEN_IVORY.to_color32()
+        };
+        let max_name_w = text_clip.width().max(24.0);
+        let display_name = {
+            let full_w = ui
+                .painter()
+                .layout_no_wrap(active_name.to_owned(), name_font.clone(), name_color)
+                .size()
+                .x;
+            if full_w <= max_name_w {
+                active_name.to_owned()
+            } else {
+                let mut s = String::new();
+                for ch in active_name.chars() {
+                    let mut cand = s.clone();
+                    cand.push(ch);
+                    cand.push('…');
+                    let w = ui
+                        .painter()
+                        .layout_no_wrap(cand, name_font.clone(), name_color)
+                        .size()
+                        .x;
+                    if w > max_name_w {
+                        break;
+                    }
+                    s.push(ch);
+                }
+                s.push('…');
+                s
+            }
+        };
         ui.painter().with_clip_rect(text_clip).text(
             Pos2::new(select_rect.left() + 8.0, select_rect.center().y),
             Align2::LEFT_CENTER,
-            active_name,
-            font_mono(self.layout.ui_font_px(0.0084)),
-            if slot_error.is_some() {
-                METER_RED.to_color32()
-            } else {
-                SILKSCREEN_IVORY.to_color32()
-            },
+            display_name,
+            name_font,
+            name_color,
         );
         if slot_error.is_some() {
             let badge_c = Pos2::new(select_rect.right() - 24.0, select_rect.center().y);
@@ -1203,7 +1283,7 @@ impl<'a> AidaFineTuneBar<'a> {
             SILKSCREEN_BRASS.to_color32(),
         );
         let cab_galley = painter.layout_no_wrap(
-            "CAB SIM".to_owned(),
+            "CAB IR".to_owned(),
             tab_font.clone(),
             SILKSCREEN_BRASS.to_color32(),
         );
@@ -1315,16 +1395,42 @@ impl<'a> AidaFineTuneBar<'a> {
         draw_tab(
             ui.painter(),
             cab_rect,
-            "CAB SIM",
+            "CAB IR",
             model.footer_tab == FooterTab::CabSim,
             cab_resp.hovered(),
             model.is_spatial_ir_active(),
         );
 
         let row_y = bar.top() + bar.height() * 0.65;
-        let row_rect = Rect::from_center_size(
-            Pos2::new(bar.center().x, row_y),
-            Vec2::new(bar.width() * 0.94, (bar.height() * 0.44).max(26.0)),
+        let compact_footer = self.layout.stage.w < 1100.0;
+
+        // Reserve left (`CAPTURE`) and right (`RESET` + optional `v0.1.0`) footer bounds first
+        // so the center trim row never collides at `960x540`.
+        let cap_w = if compact_footer { 72.0 } else { 78.0 };
+        let cap_btn_rect = Rect::from_min_size(
+            Pos2::new(bar.left() + 10.0, row_y - 12.0),
+            Vec2::new(cap_w, 24.0),
+        );
+        let version_x = bar.right() - bar.width() * 0.012;
+        let reset_w = if compact_footer { 52.0 } else { 56.0 };
+        let reset_btn_rect = if compact_footer {
+            Rect::from_min_size(
+                Pos2::new(bar.right() - 10.0 - reset_w, row_y - 12.0),
+                Vec2::new(reset_w, 24.0),
+            )
+        } else {
+            Rect::from_center_size(
+                Pos2::new(version_x - self.layout.stage.w * 0.056, row_y),
+                Vec2::new(reset_w, 24.0),
+            )
+        };
+
+        let row_h = (bar.height() * 0.44).max(26.0);
+        let row_left = cap_btn_rect.right() + if compact_footer { 8.0 } else { 14.0 };
+        let row_right = reset_btn_rect.left() - if compact_footer { 8.0 } else { 14.0 };
+        let row_rect = Rect::from_min_max(
+            Pos2::new(row_left, row_y - row_h * 0.5),
+            Pos2::new(row_right.max(row_left + 100.0), row_y + row_h * 0.5),
         );
 
         match model.footer_tab {
@@ -1334,12 +1440,17 @@ impl<'a> AidaFineTuneBar<'a> {
                         .max_rect(row_rect)
                         .layout(egui::Layout::left_to_right(Align::Center)),
                     |row_ui| {
-                        row_ui.spacing_mut().item_spacing.x =
-                            (self.layout.stage.w * 0.011).max(10.0);
+                        row_ui.spacing_mut().item_spacing.x = if compact_footer {
+                            8.0
+                        } else {
+                            (self.layout.stage.w * 0.010).max(9.0)
+                        };
 
-                        let est_total_w = self.layout.stage.w * 0.78;
-                        let lead_pad = ((row_rect.width() - est_total_w) * 0.36).max(0.0);
-                        row_ui.add_space(lead_pad);
+                        if !compact_footer {
+                            let est_total_w = self.layout.stage.w * 0.72;
+                            let lead_pad = ((row_rect.width() - est_total_w) * 0.40).max(0.0);
+                            row_ui.add_space(lead_pad);
+                        }
 
                         draw_finetune_led_toggle(
                             row_ui,
@@ -1454,10 +1565,6 @@ impl<'a> AidaFineTuneBar<'a> {
         }
 
         // Quick CAPTURE button on left edge of Zone 4 footer (`M4`, zero overlap with top bar).
-        let cap_btn_rect = Rect::from_center_size(
-            Pos2::new(bar.left() + bar.width() * 0.044, row_y),
-            Vec2::new(68.0, 24.0),
-        );
         let cap_open = model.capture.drawer_open;
         let cap_busy = model.capture.stage.is_busy();
         let cap_resp = ui
@@ -1492,11 +1599,21 @@ impl<'a> AidaFineTuneBar<'a> {
                 },
             ),
         );
+        let rec_dot_pos = Pos2::new(cap_btn_rect.left() + 9.0, cap_btn_rect.center().y);
+        ui.painter().circle_filled(
+            rec_dot_pos,
+            3.0,
+            if cap_open || cap_busy {
+                METER_RED.to_color32()
+            } else {
+                Color32::from_rgb(0xC9, 0x4A, 0x4C)
+            },
+        );
         ui.painter().text(
-            cap_btn_rect.center(),
+            Pos2::new(cap_btn_rect.center().x + 5.0, cap_btn_rect.center().y),
             Align2::CENTER_CENTER,
             "CAPTURE",
-            font_ui(self.layout.ui_font_px(0.0072)),
+            font_ui(self.layout.ui_font_px(0.0070)),
             if cap_open || cap_busy || cap_resp.hovered() {
                 SILKSCREEN_IVORY.to_color32()
             } else {
@@ -1516,18 +1633,15 @@ impl<'a> AidaFineTuneBar<'a> {
         }
 
         // Quick RESET button accessible in both plugin and standalone modes (F6).
-        let version_x = bar.right() - bar.width() * 0.012;
-        ui.painter().text(
-            Pos2::new(version_x, row_y),
-            Align2::RIGHT_CENTER,
-            concat!("v", env!("CARGO_PKG_VERSION")),
-            font_ui(self.layout.ui_font_px(0.0078)),
-            SILKSCREEN_MUTED.to_color32(),
-        );
-        let reset_btn_rect = Rect::from_center_size(
-            Pos2::new(version_x - self.layout.stage.w * 0.056, row_y),
-            Vec2::new(56.0, 24.0),
-        );
+        if !compact_footer {
+            ui.painter().text(
+                Pos2::new(version_x, row_y),
+                Align2::RIGHT_CENTER,
+                concat!("v", env!("CARGO_PKG_VERSION")),
+                font_ui(self.layout.ui_font_px(0.0078)),
+                SILKSCREEN_MUTED.to_color32(),
+            );
+        }
         let reset_resp = ui
             .interact(
                 reset_btn_rect,
@@ -2970,19 +3084,7 @@ fn draw_gate_chain_pill(
         body_rect.center().x - galley.size().x * 0.5 - 2.0,
         body_rect.center().y - galley.size().y * 0.5,
     );
-    let strike_y = body_rect.center().y;
-    let strike_x0 = text_pos.x;
-    let strike_x1 = text_pos.x + galley.size().x;
     ui.painter().galley(text_pos, galley, text_col);
-    if !engaged {
-        ui.painter().line_segment(
-            [
-                Pos2::new(strike_x0, strike_y),
-                Pos2::new(strike_x1, strike_y),
-            ],
-            Stroke::new(1.1_f32, SILKSCREEN_MUTED.to_color32()),
-        );
-    }
 
     // Subtle bottom interior GR bar indicator while actively attenuating
     if gr_norm > 0.01 {
@@ -4297,19 +4399,7 @@ fn draw_reverb_chain_pill(
         body_rect.center().x - galley.size().x * 0.5 - 2.0,
         body_rect.center().y - galley.size().y * 0.5,
     );
-    let strike_y = body_rect.center().y;
-    let strike_x0 = text_pos.x;
-    let strike_x1 = text_pos.x + galley.size().x;
     ui.painter().galley(text_pos, galley, text_col);
-    if !engaged && tail_glow <= 0.02 {
-        ui.painter().line_segment(
-            [
-                Pos2::new(strike_x0, strike_y),
-                Pos2::new(strike_x1, strike_y),
-            ],
-            Stroke::new(1.1_f32, SILKSCREEN_MUTED.to_color32()),
-        );
-    }
 
     // Bottom interior Acid-Lime tail activity bar
     if tail_glow > 0.02 {
@@ -5250,19 +5340,7 @@ fn draw_delay_chain_pill(
         body_rect.center().x - galley.size().x * 0.5 - 2.0,
         body_rect.center().y - galley.size().y * 0.5,
     );
-    let strike_y = body_rect.center().y;
-    let strike_x0 = text_pos.x;
-    let strike_x1 = text_pos.x + galley.size().x;
     ui.painter().galley(text_pos, galley, text_col);
-    if !engaged && tail_glow <= 0.02 {
-        ui.painter().line_segment(
-            [
-                Pos2::new(strike_x0, strike_y),
-                Pos2::new(strike_x1, strike_y),
-            ],
-            Stroke::new(1.1_f32, SILKSCREEN_MUTED.to_color32()),
-        );
-    }
 
     // Bottom interior Acid-Lime trails activity bar
     if tail_glow > 0.02 {
@@ -6289,17 +6367,7 @@ fn draw_stage_toggle_pill(
         );
     }
     let text_pos = Pos2::new(start_x + led_r * 2.0 + led_gap, cy - galley.size().y * 0.5);
-    let text_w = galley.size().x;
     painter.galley(text_pos, galley, text_col);
-    if !active {
-        painter.line_segment(
-            [
-                Pos2::new(text_pos.x, cy),
-                Pos2::new(text_pos.x + text_w, cy),
-            ],
-            Stroke::new(1.0_f32, SILKSCREEN_BRASS.to_color32()),
-        );
-    }
 
     let state_text = if active { "active" } else { "bypassed" };
     let resp = resp.on_hover_text(format!("{label} ({state_text}) — click to toggle"));
@@ -6398,14 +6466,27 @@ fn draw_finetune_trim_slider(
     model: &mut UiModel,
     sink: &mut dyn ParamEditSink,
 ) {
+    let compact_trim = layout.stage.w < 1100.0;
     let lbl_galley = ui.painter().layout_no_wrap(
         label.to_owned(),
-        font_ui(layout.ui_font_px(0.0074)),
+        font_ui(layout.ui_font_px(if compact_trim { 0.0068 } else { 0.0074 })),
         SILKSCREEN_MUTED.to_color32(),
     );
-    let track_w = (layout.stage.w * 0.042).max(44.0);
-    let readout_w = (layout.stage.w * 0.038).max(44.0);
-    let total_w = lbl_galley.size().x + 6.0 + track_w + 6.0 + readout_w;
+    let val_font = font_mono(layout.ui_font_px(if compact_trim { 0.0068 } else { 0.0074 }));
+    let val_text = model.format_trim_readout(param);
+    let val_w = ui
+        .painter()
+        .layout_no_wrap(val_text.clone(), val_font.clone(), SILKSCREEN_BRASS.to_color32())
+        .size()
+        .x;
+    let gap = if compact_trim { 4.0 } else { 6.0 };
+    let track_w = if compact_trim {
+        22.0
+    } else {
+        (layout.stage.w * 0.038).max(40.0)
+    };
+    let readout_w = val_w.max(if compact_trim { 28.0 } else { 42.0 });
+    let total_w = lbl_galley.size().x + gap + track_w + gap + readout_w;
     let h = (22.0 * layout.scale).max(20.0);
 
     let (rect, _) = ui.allocate_exact_size(Vec2::new(total_w, h), Sense::hover());
@@ -6417,7 +6498,7 @@ fn draw_finetune_trim_slider(
         SILKSCREEN_MUTED.to_color32(),
     );
 
-    let track_x = rect.left() + lbl_galley.size().x + 6.0;
+    let track_x = rect.left() + lbl_galley.size().x + gap;
     let track_hit = Rect::from_min_size(Pos2::new(track_x, rect.top()), Vec2::new(track_w, h));
     let resp = ui.interact(
         track_hit,
@@ -6520,10 +6601,10 @@ fn draw_finetune_trim_slider(
         SILKSCREEN_BRASS.to_color32()
     };
     ui.painter().text(
-        Pos2::new(track_hit.right() + 6.0, cy),
+        Pos2::new(track_hit.right() + gap, cy),
         Align2::LEFT_CENTER,
-        model.format_trim_readout(param),
-        font_mono(layout.ui_font_px(0.0074)),
+        val_text,
+        val_font,
         readout_col,
     );
 
