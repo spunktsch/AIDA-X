@@ -476,8 +476,14 @@ public struct AidaComp3BatSwitch: View {
     public var body: some View {
         let rawHigh = viewModel.plainValue(address: address) > 0.5
         let isUp = invertUpPole ? rawHigh : !rawHigh
-        let isPowerBypassSwitch = (address == AidaParamAddr.globalBypass.rawValue)
-        let trackLit = !isPowerBypassSwitch || isUp
+        let isBypassSwitch = (address == AidaParamAddr.globalBypass.rawValue
+            || address == AidaParamAddr.netBypass.rawValue)
+        let isOnOffSwitch = isBypassSwitch || (address == AidaParamAddr.dcBlocker.rawValue)
+        let isEqSwitch = (address == AidaParamAddr.eqPos.rawValue
+            || address == AidaParamAddr.mType.rawValue)
+        let trackLit = !viewModel.isGlobalBypassed
+            && !(isOnOffSwitch && !isUp)
+            && !(isEqSwitch && viewModel.isBlockBypassed(.eq))
 
         let pillH = max(switchSize, 28.0)
         let pillW = max(pillH * 0.46, 15.0)
@@ -494,7 +500,7 @@ public struct AidaComp3BatSwitch: View {
                 if showPoleLabels {
                     Text(topPoleLabel)
                         .font(AidaTheme.compactSilkscreenFont(fontSize, weight: .bold))
-                        .foregroundStyle(isUp ? (isPowerBypassSwitch ? AidaTheme.acidLimeFocus : AidaTheme.silkscreenIvory) : AidaTheme.silkscreenMuted)
+                        .foregroundStyle(isUp ? (isBypassSwitch && !viewModel.isGlobalBypassed ? AidaTheme.acidLimeFocus : AidaTheme.silkscreenIvory) : AidaTheme.silkscreenMuted)
                         .lineLimit(1)
                 }
 
@@ -587,7 +593,7 @@ public struct AidaComp3BatSwitch: View {
                 if showPoleLabels {
                     Text(bottomPoleLabel)
                         .font(AidaTheme.compactSilkscreenFont(fontSize, weight: .bold))
-                        .foregroundStyle(!isUp ? AidaTheme.silkscreenIvory : AidaTheme.silkscreenMuted)
+                        .foregroundStyle(!isUp ? (isBypassSwitch ? AidaTheme.meterRed : AidaTheme.silkscreenIvory) : AidaTheme.silkscreenMuted)
                         .lineLimit(1)
                 }
             }
@@ -1116,7 +1122,9 @@ public struct AidaPilotJewelButton: View {
                 .resizable()
                 .interpolation(.high)
                 .frame(width: size, height: size)
-                .frame(minWidth: 48, minHeight: 48)
+                .clipShape(Circle())
+                .shadow(color: .black.opacity(0.65), radius: 3, x: 0, y: 2)
+                .frame(minWidth: 44, minHeight: 44)
         }
         .buttonStyle(.plain)
         .accessibilityLabel("Amp Power Pilot Lamp")

@@ -53,7 +53,7 @@ public struct AidaAmpHeadView: View {
                             isIpadPortrait: isIpadPortrait
                         )
 
-                        if let standaloneAudio, !standaloneAudio.isInputEnabled {
+                        if let standaloneAudio, standaloneAudio.permissionDenied {
                             AidaStandaloneInputBanner(audio: standaloneAudio, compact: true) {
                                 viewModel.showFineTuneSheet = true
                                 AidaHaptics.lightTap()
@@ -149,64 +149,63 @@ public struct AidaAmpHeadView: View {
         }
     }
 
-    // MARK: - Zone 1: Safe-Area Top Utility Header Bar
+    // MARK: - Zone 1: Distilled Top Utility Header Bar (Zero Redundancy)
 
     private func compactHeaderBar(isCompact: Bool, isIpadPortrait: Bool) -> some View {
-        let fineTuneOpen = viewModel.activeBay == .fineTune
-        return HStack(spacing: isCompact ? 5 : 7) {
+        let showArmChip = standaloneAudio.map { !$0.isInputEnabled && !$0.permissionDenied } ?? false
+
+        return HStack(spacing: isCompact ? 6 : 8) {
             // Wordmark
             Text("AIDA-X")
-                .font(AidaTheme.displayFont(isCompact ? 13 : (isIpadPortrait ? 16 : 14)))
+                .font(AidaTheme.displayFont(isCompact ? 13 : (isIpadPortrait ? 17 : 15)))
                 .tracking(0.8)
                 .foregroundStyle(AidaTheme.silkscreenIvory)
                 .lineLimit(1)
                 .fixedSize()
 
-            // Compact IN Meter
+            // Expanding IN & OUT Live Meters (use available header width cleanly)
             AidaCompactMeterBox(
                 label: "IN",
                 dbText: shortMeterDb(viewModel.inMeterDbText),
                 normalizedLevel: viewModel.meterSnapshot.in_normalized
             )
-            .frame(minWidth: 56, maxWidth: isIpadPortrait ? 110 : 72)
+            .frame(maxWidth: isIpadPortrait ? 140 : .infinity)
 
-            // Compact OUT Meter
             AidaCompactMeterBox(
                 label: "OUT",
                 dbText: shortMeterDb(viewModel.outMeterDbText),
                 normalizedLevel: viewModel.meterSnapshot.out_normalized
             )
-            .frame(minWidth: 56, maxWidth: isIpadPortrait ? 110 : 72)
+            .frame(maxWidth: isIpadPortrait ? 140 : .infinity)
 
-            Spacer(minLength: 2)
-
-            // FINE-TUNE ⌄ Dropdown Trigger (matches Landscape Zone 1)
-            Button {
-                viewModel.toggleBay(.fineTune)
-                AidaHaptics.lightTap()
-            } label: {
-                HStack(spacing: 3) {
-                    Text(isIpadPortrait ? "FINE-TUNE" : "TUNE")
-                        .font(AidaTheme.compactSilkscreenFont(10, weight: .bold))
-                        .foregroundStyle(fineTuneOpen ? AidaTheme.acidLimeFocus : AidaTheme.silkscreenBrass)
-                    Image(systemName: fineTuneOpen ? "chevron.up" : "chevron.down")
-                        .font(.system(size: 8, weight: .bold))
-                        .foregroundStyle(fineTuneOpen ? AidaTheme.acidLimeFocus : AidaTheme.silkscreenMuted)
-                }
-                .padding(.horizontal, isIpadPortrait ? 10 : 7)
-                .frame(minHeight: 34)
-                .background(fineTuneOpen ? AidaTheme.pillActiveOlive : AidaTheme.slotRecess, in: RoundedRectangle(cornerRadius: 6))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 6)
-                        .strokeBorder(fineTuneOpen ? AidaTheme.acidLimeFocus : AidaTheme.slotBorder, lineWidth: 1)
-                )
+            if isIpadPortrait {
+                Spacer(minLength: 8)
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Fine-Tune EQ and oversampling")
+
+            // Compact Inline ARM INPUT chip when muted (replaces full-width extra banner row)
+            if showArmChip, let audio = standaloneAudio {
+                Button {
+                    audio.toggleAudioInput()
+                    AidaHaptics.lightTap()
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "mic.slash.fill")
+                            .font(.system(size: 10, weight: .bold))
+                        Text("ARM")
+                            .font(AidaTheme.compactSilkscreenFont(10, weight: .bold))
+                    }
+                    .foregroundStyle(AidaTheme.baffleDarkInk)
+                    .padding(.horizontal, 8)
+                    .frame(height: 32)
+                    .background(AidaTheme.acidLimeFocus, in: RoundedRectangle(cornerRadius: 6))
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Enable audio input")
+            }
 
             // Global Bypass Pilot Jewel
             AidaPilotJewelButton(viewModel: viewModel, size: isCompact ? 32 : 36)
-                .frame(minWidth: 38, minHeight: 38)
+                .frame(width: 38, height: 38)
 
             // Audio & I/O Settings Gear
             Button {
@@ -234,14 +233,24 @@ public struct AidaAmpHeadView: View {
     // MARK: - Zone 2: Full-Width 6-Pill Signal-Chain Strip (ZERO Horizontal Scroll)
 
     private func portraitSignalChainStrip(compact: Bool, isIpadPortrait: Bool) -> some View {
-        let blocks: [(AidaSignalBlock, String)] = [
-            (.gate, "GATE"),
-            (.amp, "AMP"),
-            (.eq, "EQ"),
-            (.cab, "CAB"),
-            (.delay, "DLY"),
-            (.reverb, "REV")
-        ]
+        let eqPre = viewModel.plainValue(.eqPos) > 0.5
+        let blocks: [(AidaSignalBlock, String)] = eqPre
+            ? [
+                (.gate, "GATE"),
+                (.eq, "EQ"),
+                (.amp, "AMP"),
+                (.cab, "CAB"),
+                (.delay, "DLY"),
+                (.reverb, "REV")
+            ]
+            : [
+                (.gate, "GATE"),
+                (.amp, "AMP"),
+                (.eq, "EQ"),
+                (.cab, "CAB"),
+                (.delay, "DLY"),
+                (.reverb, "REV")
+            ]
         let pillH: CGFloat = compact ? 32 : (isIpadPortrait ? 40 : 36)
 
         return HStack(spacing: isIpadPortrait ? 6 : 3) {
@@ -425,7 +434,7 @@ public struct AidaAmpHeadView: View {
                                 HStack(alignment: .center, spacing: isIpadPortrait ? 14 : 4) {
                                     AidaComp3BatSwitch(
                                         viewModel: viewModel,
-                                        address: AidaParamAddr.netBypass.rawValue,
+                                        address: AidaParamAddr.globalBypass.rawValue,
                                         topPoleLabel: "ON",
                                         bottomPoleLabel: "BYP",
                                         invertUpPole: false,
@@ -631,7 +640,6 @@ public struct AidaAmpHeadView: View {
                 .frame(width: cabWidth, height: totalCabH)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
-            .opacity(viewModel.isGlobalBypassed ? 0.65 : 1.0)
         }
         .padding(.top, isAUv3Compact ? 3 : 6)
         .padding(.bottom, isAUv3Compact ? 2 : 4)
@@ -878,180 +886,202 @@ public struct AidaAmpHeadView: View {
         .padding(.vertical, 2)
     }
 
-    // MARK: - Zone 4: TONEX-Style Thumb-Zone Bottom Bar (Inline Tuner + 1-Tap Drums + Rigs + Tap)
+    // MARK: - Zone 4: Distilled Thumb-Zone Bottom Bar (Single Row on iPad Portrait, Balanced 2-Row on iPhone)
 
     private func portraitBottomUtilityBar(
         compact: Bool,
         isIpadPortrait: Bool,
         reduceMotion: Bool
     ) -> some View {
-        let playing = viewModel.isDrumPlaying
-        let hostSync = viewModel.isDrumHostSyncEffective
-        let beatFlash = CGFloat(min(max(viewModel.drumUi.beatLedFlash, 0.0), 1.0))
         let rowH: CGFloat = compact ? 32 : 36
 
-        return VStack(spacing: compact ? 4 : 6) {
-            // Row 1: Always-Visible Inline Chromatic Tuner + Full Tuner Expand + RIGS
-            HStack(spacing: 6) {
-                AidaInlineTunerStrip(viewModel: viewModel, compact: !isIpadPortrait)
-                    .frame(maxWidth: .infinity, minHeight: rowH)
-                    .contentShape(Rectangle())
-                    .onLongPressGesture(minimumDuration: 0.35) {
-                        viewModel.setPlainValue(address: AidaExtParamAddr.tunerActive, plain: 1.0)
-                        viewModel.showTunerOverlay = true
-                        AidaHaptics.mediumImpact()
-                    }
+        return Group {
+            if isIpadPortrait {
+                // Single unified TONEX-style bar on iPad Portrait (zero wasted vertical height)
+                HStack(spacing: 8) {
+                    portraitRigsButton(height: rowH, expandedTitle: true)
+                        .frame(maxWidth: 170)
 
-                Button {
-                    viewModel.setPlainValue(address: AidaExtParamAddr.tunerActive, plain: 1.0)
-                    viewModel.showTunerOverlay = true
-                    AidaHaptics.lightTap()
-                } label: {
-                    Image(systemName: "arrow.up.left.and.arrow.down.right")
-                        .font(.system(size: 11, weight: .bold))
-                        .foregroundStyle(AidaTheme.silkscreenBrass)
-                        .frame(width: 34, height: rowH)
-                        .background(AidaTheme.slotRecess, in: RoundedRectangle(cornerRadius: 6))
-                        .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(AidaTheme.slotBorder, lineWidth: 1))
+                    portraitInlineTunerPill(height: rowH, compact: false)
+
+                    portraitDrumsCluster(height: rowH)
+
+                    portraitTapTempoButton(height: rowH, reduceMotion: reduceMotion)
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Open full-screen tuner")
+            } else {
+                // Clean, full-width 2-row iPhone Thumb Dock (zero dead gaps, no separate expand icon)
+                VStack(spacing: compact ? 4 : 5) {
+                    HStack(spacing: 6) {
+                        portraitRigsButton(height: rowH, expandedTitle: false)
+                            .frame(maxWidth: .infinity)
 
-                Button {
-                    viewModel.showRigsSheet = true
-                    AidaHaptics.lightTap()
-                } label: {
-                    HStack(spacing: 5) {
-                        Image(systemName: "square.stack.3d.up.fill")
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundStyle(viewModel.showRigsSheet ? AidaTheme.acidLimeFocus : AidaTheme.silkscreenBrass)
-                        Text("RIGS")
-                            .font(AidaTheme.compactSilkscreenFont(10.5, weight: .bold))
-                            .foregroundStyle(viewModel.showRigsSheet ? AidaTheme.silkscreenIvory : AidaTheme.silkscreenBrass)
+                        portraitInlineTunerPill(height: rowH, compact: true)
                     }
-                    .padding(.horizontal, 12)
-                    .frame(height: rowH)
-                    .background(viewModel.showRigsSheet ? AidaTheme.pillActiveOlive : AidaTheme.slotRecess, in: RoundedRectangle(cornerRadius: 6))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 6)
-                            .strokeBorder(viewModel.showRigsSheet ? AidaTheme.acidLimeFocus : AidaTheme.slotBorder, lineWidth: 1)
-                    )
+
+                    HStack(spacing: 6) {
+                        portraitDrumsCluster(height: rowH)
+
+                        portraitTapTempoButton(height: rowH, reduceMotion: reduceMotion)
+                    }
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Rigs and Presets")
-            }
-
-            // Row 2: 1-Tap Drum Quick-Transport (▶/❚❚ + ■ + Expanding DRUMS · BPM) + TAP Tempo
-            HStack(spacing: 6) {
-                HStack(spacing: 0) {
-                    // Dedicated Start / Pause (`▶` / `❚❚`)
-                    Button {
-                        viewModel.toggleDrumPlay()
-                        AidaHaptics.lightTap()
-                    } label: {
-                        HStack(spacing: 4) {
-                            Circle()
-                                .fill(playing ? (beatFlash > 0.35 ? AidaTheme.acidLimeBright : AidaTheme.acidLimeFocus) : AidaTheme.pillBypassedLed)
-                                .frame(width: 6, height: 6)
-                            Image(systemName: playing ? "pause.fill" : "play.fill")
-                                .font(.system(size: 11, weight: .bold))
-                                .foregroundStyle(playing ? AidaTheme.acidLimeBright : AidaTheme.silkscreenIvory)
-                        }
-                        .frame(width: 44, height: rowH)
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(playing ? "Pause Drums" : "Play Drums")
-
-                    Rectangle().fill(AidaTheme.barBorder).frame(width: 1, height: rowH - 10)
-
-                    // Dedicated Stop (`■`)
-                    Button {
-                        viewModel.stopDrumPlayback()
-                        AidaHaptics.lightTap()
-                    } label: {
-                        Image(systemName: "stop.fill")
-                            .font(.system(size: 10.5, weight: .bold))
-                            .foregroundStyle(playing ? AidaTheme.silkscreenIvory : AidaTheme.silkscreenMuted)
-                            .frame(width: 38, height: rowH)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Stop Drums and Rewind")
-
-                    Rectangle().fill(AidaTheme.barBorder).frame(width: 1, height: rowH - 10)
-
-                    // Expanding DRUMS · BPM Sheet Trigger
-                    Button {
-                        viewModel.showDrumsSheet = true
-                        AidaHaptics.lightTap()
-                    } label: {
-                        HStack(spacing: 5) {
-                            Text("DRUMS")
-                                .font(AidaTheme.compactSilkscreenFont(10.5, weight: .bold))
-                                .foregroundStyle((viewModel.showDrumsSheet || playing) ? AidaTheme.silkscreenIvory : AidaTheme.silkscreenBrass)
-                            Text("·")
-                                .foregroundStyle(AidaTheme.silkscreenMuted)
-                            Text("\(Int(viewModel.drumEffectiveBpm.rounded())) BPM")
-                                .font(AidaTheme.compactMonoFont(10.5))
-                                .foregroundStyle(
-                                    hostSync
-                                        ? AidaTheme.drumHostSyncAccent
-                                        : (playing ? AidaTheme.acidLimeFocus : AidaTheme.silkscreenBrass)
-                                )
-                        }
-                        .frame(maxWidth: .infinity, minHeight: rowH)
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Open Drum Sequencer")
-                }
-                .background(
-                    (viewModel.showDrumsSheet || playing)
-                        ? (hostSync && playing ? AidaTheme.drumHostSyncFill : AidaTheme.pillActiveOlive)
-                        : AidaTheme.slotRecess,
-                    in: RoundedRectangle(cornerRadius: 6)
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 6)
-                        .strokeBorder(
-                            (viewModel.showDrumsSheet || playing)
-                                ? (hostSync && playing ? AidaTheme.drumHostSyncAccent : AidaTheme.acidLimeFocus)
-                                : AidaTheme.slotBorder,
-                            lineWidth: (viewModel.showDrumsSheet || playing) ? 1.2 : 1.0
-                        )
-                )
-
-                // Tap Tempo Pad
-                Button {
-                    viewModel.handleTapTempo()
-                } label: {
-                    HStack(spacing: 4) {
-                        Circle()
-                            .fill(viewModel.isHostTempoActive ? AidaTheme.freezeCyan : AidaTheme.acidLimeFocus)
-                            .frame(width: 6, height: 6)
-                            .opacity(reduceMotion ? 1.0 : (viewModel.isBlockBypassed(.delay) ? 0.35 : 1.0))
-                        Text("TAP")
-                            .font(AidaTheme.compactSilkscreenFont(10.5, weight: .bold))
-                            .foregroundStyle(AidaTheme.silkscreenIvory)
-                    }
-                    .padding(.horizontal, 12)
-                    .frame(height: rowH)
-                    .background(AidaTheme.pillSurface, in: RoundedRectangle(cornerRadius: 6))
-                    .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(AidaTheme.pillBorder, lineWidth: 1))
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Tap tempo, \(Int(viewModel.activeBpm.rounded())) beats per minute")
             }
         }
-        .padding(.horizontal, 8)
+        .padding(.horizontal, isIpadPortrait ? 12 : 8)
         .padding(.top, compact ? 4 : 6)
         .padding(.bottom, compact ? 4 : 6)
         .background(.ultraThinMaterial, ignoresSafeAreaEdges: .bottom)
-        .background(AidaTheme.footerCharcoal.opacity(0.84).ignoresSafeArea(edges: .bottom))
+        .background(AidaTheme.footerCharcoal.opacity(0.86).ignoresSafeArea(edges: .bottom))
         .overlay(alignment: .top) {
             Rectangle().fill(AidaTheme.barBorder).frame(height: 1)
         }
+    }
+
+    private func portraitRigsButton(height: CGFloat, expandedTitle: Bool) -> some View {
+        Button {
+            viewModel.showRigsSheet = true
+            AidaHaptics.lightTap()
+        } label: {
+            HStack(spacing: 6) {
+                Image(systemName: "square.stack.3d.up.fill")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(viewModel.showRigsSheet ? AidaTheme.acidLimeFocus : AidaTheme.silkscreenBrass)
+                Text(expandedTitle ? "RIGS & PRESETS" : "RIGS")
+                    .font(AidaTheme.compactSilkscreenFont(10.5, weight: .bold))
+                    .foregroundStyle(viewModel.showRigsSheet ? AidaTheme.silkscreenIvory : AidaTheme.silkscreenBrass)
+                    .lineLimit(1)
+            }
+            .padding(.horizontal, 12)
+            .frame(maxWidth: .infinity, minHeight: height)
+            .background(viewModel.showRigsSheet ? AidaTheme.pillActiveOlive : AidaTheme.slotRecess, in: RoundedRectangle(cornerRadius: 6))
+            .overlay(
+                RoundedRectangle(cornerRadius: 6)
+                    .strokeBorder(viewModel.showRigsSheet ? AidaTheme.acidLimeFocus : AidaTheme.slotBorder, lineWidth: 1)
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Rigs and Presets")
+    }
+
+    private func portraitInlineTunerPill(height: CGFloat, compact: Bool) -> some View {
+        HStack(spacing: 0) {
+            AidaInlineTunerStrip(viewModel: viewModel, compact: compact)
+                .frame(height: height)
+                .onTapGesture {
+                    viewModel.setPlainValue(address: AidaExtParamAddr.tunerActive, plain: 1.0)
+                    viewModel.showTunerOverlay = true
+                    AidaHaptics.lightTap()
+                }
+        }
+        .padding(.horizontal, 4)
+        .frame(height: height)
+        .background(AidaTheme.slotRecess, in: RoundedRectangle(cornerRadius: 6))
+        .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(AidaTheme.slotBorder, lineWidth: 1))
+        .accessibilityHint("Tap to open full-screen tuner")
+    }
+
+    private func portraitDrumsCluster(height: CGFloat) -> some View {
+        let playing = viewModel.isDrumPlaying
+        let hostSync = viewModel.isDrumHostSyncEffective
+        let beatFlash = CGFloat(min(max(viewModel.drumUi.beatLedFlash, 0.0), 1.0))
+
+        return HStack(spacing: 0) {
+            Button {
+                viewModel.toggleDrumPlay()
+                AidaHaptics.lightTap()
+            } label: {
+                HStack(spacing: 4) {
+                    Circle()
+                        .fill(playing ? (beatFlash > 0.35 ? AidaTheme.acidLimeBright : AidaTheme.acidLimeFocus) : AidaTheme.pillBypassedLed)
+                        .frame(width: 6, height: 6)
+                    Image(systemName: playing ? "pause.fill" : "play.fill")
+                        .font(.system(size: 11, weight: .bold))
+                        .foregroundStyle(playing ? AidaTheme.acidLimeBright : AidaTheme.silkscreenIvory)
+                }
+                .frame(width: 44, height: height)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(playing ? "Pause Drums" : "Play Drums")
+
+            Rectangle().fill(AidaTheme.barBorder).frame(width: 1, height: height - 10)
+
+            Button {
+                viewModel.stopDrumPlayback()
+                AidaHaptics.lightTap()
+            } label: {
+                Image(systemName: "stop.fill")
+                    .font(.system(size: 10.5, weight: .bold))
+                    .foregroundStyle(playing ? AidaTheme.silkscreenIvory : AidaTheme.silkscreenMuted)
+                    .frame(width: 38, height: height)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Stop Drums and Rewind")
+
+            Rectangle().fill(AidaTheme.barBorder).frame(width: 1, height: height - 10)
+
+            Button {
+                viewModel.showDrumsSheet = true
+                AidaHaptics.lightTap()
+            } label: {
+                HStack(spacing: 5) {
+                    Text("DRUMS")
+                        .font(AidaTheme.compactSilkscreenFont(10.5, weight: .bold))
+                        .foregroundStyle((viewModel.showDrumsSheet || playing) ? AidaTheme.silkscreenIvory : AidaTheme.silkscreenBrass)
+                    Text("·")
+                        .foregroundStyle(AidaTheme.silkscreenMuted)
+                    Text("\(Int(viewModel.drumEffectiveBpm.rounded())) BPM")
+                        .font(AidaTheme.compactMonoFont(10.5))
+                        .foregroundStyle(
+                            hostSync
+                                ? AidaTheme.drumHostSyncAccent
+                                : (playing ? AidaTheme.acidLimeFocus : AidaTheme.silkscreenBrass)
+                        )
+                }
+                .frame(maxWidth: .infinity, minHeight: height)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Open Drum Sequencer")
+        }
+        .background(
+            (viewModel.showDrumsSheet || playing)
+                ? (hostSync && playing ? AidaTheme.drumHostSyncFill : AidaTheme.pillActiveOlive)
+                : AidaTheme.slotRecess,
+            in: RoundedRectangle(cornerRadius: 6)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 6)
+                .strokeBorder(
+                    (viewModel.showDrumsSheet || playing)
+                        ? (hostSync && playing ? AidaTheme.drumHostSyncAccent : AidaTheme.acidLimeFocus)
+                        : AidaTheme.slotBorder,
+                    lineWidth: (viewModel.showDrumsSheet || playing) ? 1.2 : 1.0
+                )
+        )
+    }
+
+    private func portraitTapTempoButton(height: CGFloat, reduceMotion: Bool) -> some View {
+        Button {
+            viewModel.handleTapTempo()
+        } label: {
+            HStack(spacing: 4) {
+                Circle()
+                    .fill(viewModel.isHostTempoActive ? AidaTheme.freezeCyan : AidaTheme.acidLimeFocus)
+                    .frame(width: 6, height: 6)
+                    .opacity(reduceMotion ? 1.0 : (viewModel.isBlockBypassed(.delay) ? 0.35 : 1.0))
+                Text("TAP")
+                    .font(AidaTheme.compactSilkscreenFont(10.5, weight: .bold))
+                    .foregroundStyle(AidaTheme.silkscreenIvory)
+            }
+            .padding(.horizontal, 12)
+            .frame(height: height)
+            .background(AidaTheme.pillSurface, in: RoundedRectangle(cornerRadius: 6))
+            .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(AidaTheme.pillBorder, lineWidth: 1))
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Tap tempo, \(Int(viewModel.activeBpm.rounded())) beats per minute")
     }
 
     // MARK: - Shared Subviews

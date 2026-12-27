@@ -476,8 +476,11 @@ impl<'a> AidaBatSwitch<'a> {
             ),
         );
 
-        // 3. 3D Acid-Lime pill track (receded dark olive when global bypass is BYP)
-        let bypassed_off = is_global_bypass && !is_up;
+        // 3. 3D Acid-Lime pill track (receded dark olive when globally bypassed, EQ bypassed, or BYP)
+        let is_eq_switch = matches!(self.spec.param, ParameterIndex::EQPOS | ParameterIndex::MTYPE);
+        let bypassed_off = model.params.bypass
+            || (is_global_bypass && !is_up)
+            || (is_eq_switch && model.params.eq_bypass);
         let (track_base, track_hi, track_lo, track_rim) = if bypassed_off {
             (
                 Color32::from_rgb(0x3C, 0x46, 0x29),
@@ -853,13 +856,18 @@ impl<'a> AidaSignalChainStrip<'a> {
 
         let wire_y = geom.wire_y;
         let wire_mid = (geom.wire_l + geom.wire_r) * 0.5;
+        let (wire_left_col, wire_right_col) = if model.params.bypass {
+            (BAR_BORDER.to_color32(), BAR_BORDER.to_color32())
+        } else {
+            (ACID_LIME.to_color32(), SIGNAL_WIRE_OLIVE.to_color32())
+        };
         painter.line_segment(
             [Pos2::new(geom.wire_l, wire_y), Pos2::new(wire_mid, wire_y)],
-            Stroke::new(2.0_f32, ACID_LIME.to_color32()),
+            Stroke::new(2.0_f32, wire_left_col),
         );
         painter.line_segment(
             [Pos2::new(wire_mid, wire_y), Pos2::new(geom.wire_r, wire_y)],
-            Stroke::new(2.0_f32, SIGNAL_WIRE_OLIVE.to_color32()),
+            Stroke::new(2.0_f32, wire_right_col),
         );
 
         let chevron_col = if model.params.bypass {
