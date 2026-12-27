@@ -2187,14 +2187,19 @@ public struct AidaAmpBrandingBadge: View {
     }
 
     public var body: some View {
-        let h = max(containerSize.height, 40)
+        let h = max(containerSize.height, 32)
         let w = max(containerSize.width, 120)
-        let axH = max(min(h * 0.34, w * 0.12), 20.0)
+        let ultraCompact = h < 56
+        let axH = ultraCompact
+            ? max(min(h * 0.42, w * 0.12), 14.0)
+            : max(min(h * 0.34, w * 0.12), 20.0)
         let axW = axH * (744.392 / 331.48)
-        let titleSz = max(min(h * 0.12, w * 0.024), 11.0)
+        let titleSz = ultraCompact
+            ? max(min(h * 0.22, w * 0.024), 9.0)
+            : max(min(h * 0.12, w * 0.024), 11.0)
         let subSz = max(min(h * 0.056, w * 0.0115), 8.5)
 
-        VStack(spacing: max(h * 0.042, 3.0)) {
+        VStack(spacing: ultraCompact ? 2.0 : max(h * 0.042, 3.0)) {
             AidaAxMonogramShape()
                 .fill(AidaTheme.baffleDarkInk)
                 .frame(width: axW, height: axH)
@@ -2207,10 +2212,12 @@ public struct AidaAmpBrandingBadge: View {
                         .font(AidaTheme.displayFont(titleSz))
                         .tracking(1.6)
                         .foregroundStyle(AidaTheme.baffleDarkInk)
-                    Text("AI CRAFTED TONE")
-                        .font(AidaTheme.compactSilkscreenFont(subSz, weight: .bold))
-                        .tracking(1.2)
-                        .foregroundStyle(AidaTheme.baffleSubInk)
+                    if !ultraCompact {
+                        Text("AI CRAFTED TONE")
+                            .font(AidaTheme.compactSilkscreenFont(subSz, weight: .bold))
+                            .tracking(1.2)
+                            .foregroundStyle(AidaTheme.baffleSubInk)
+                    }
                 }
             case .modelBadge(let title, let subtitle):
                 VStack(spacing: max(h * 0.014, 1.0)) {
@@ -2219,11 +2226,13 @@ public struct AidaAmpBrandingBadge: View {
                         .tracking(1.4)
                         .foregroundStyle(AidaTheme.baffleDarkInk)
                         .lineLimit(1)
-                    Text(subtitle)
-                        .font(AidaTheme.compactSilkscreenFont(subSz, weight: .bold))
-                        .tracking(1.1)
-                        .foregroundStyle(AidaTheme.baffleSubInk)
-                        .lineLimit(1)
+                    if !ultraCompact {
+                        Text(subtitle)
+                            .font(AidaTheme.compactSilkscreenFont(subSz, weight: .bold))
+                            .tracking(1.1)
+                            .foregroundStyle(AidaTheme.baffleSubInk)
+                            .lineLimit(1)
+                    }
                 }
             }
         }

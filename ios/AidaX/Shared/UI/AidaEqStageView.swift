@@ -24,23 +24,23 @@ public struct AidaEqStageView: View {
                 badgeText: viewModel.plainValue(.eqPos) > 0.5 ? "PRE" : "POST"
             )
 
-            // Bat-handle toggle switches matching desktop standalone (`PRE/POST` & `PEAK/BP`)
+            // 3D Acid-Lime bat-handle toggle switches matching Amp Head (`PRE/POST` & `PEAK/BP`)
             HStack(spacing: 28) {
-                AidaChromeBatSwitch(
+                AidaComp3BatSwitch(
                     viewModel: viewModel,
-                    addr: .eqPos,
-                    topLabel: "PRE",
-                    bottomLabel: "POST",
+                    address: AidaParamAddr.eqPos.rawValue,
+                    topPoleLabel: "PRE",
+                    bottomPoleLabel: "POST",
                     invertUpPole: true,
-                    plateSize: isCompact ? 34 : 40
+                    switchSize: isCompact ? 34 : 40
                 )
-                AidaChromeBatSwitch(
+                AidaComp3BatSwitch(
                     viewModel: viewModel,
-                    addr: .mType,
-                    topLabel: "PEAK",
-                    bottomLabel: "BP",
+                    address: AidaParamAddr.mType.rawValue,
+                    topPoleLabel: "PEAK",
+                    bottomPoleLabel: "BP",
                     invertUpPole: false,
-                    plateSize: isCompact ? 34 : 40
+                    switchSize: isCompact ? 34 : 40
                 )
             }
 
@@ -56,33 +56,33 @@ public struct AidaEqStageView: View {
             if !showFrequencies {
                 if isWide {
                     HStack(spacing: 12) {
-                        AidaTouchRotaryKnob(viewModel: viewModel, addr: .bass, label: "BASS", scaleStyle: .centerZero, dialSize: knobSize)
-                        AidaTouchRotaryKnob(viewModel: viewModel, addr: .mid, label: "MID", scaleStyle: .centerZero, dialSize: knobSize)
-                        AidaTouchRotaryKnob(viewModel: viewModel, addr: .treble, label: "TREBLE", scaleStyle: .centerZero, dialSize: knobSize)
-                        AidaTouchRotaryKnob(viewModel: viewModel, addr: .depth, label: "DEPTH", dialSize: knobSize)
-                        AidaTouchRotaryKnob(viewModel: viewModel, addr: .presence, label: "PRESENCE", dialSize: knobSize)
+                        AidaTouchRotaryKnob(viewModel: viewModel, addr: .bass, label: "BASS", scaleStyle: .centerZero, dialSize: knobSize, tooltipOnlyReadout: true)
+                        AidaTouchRotaryKnob(viewModel: viewModel, addr: .mid, label: "MID", scaleStyle: .centerZero, dialSize: knobSize, tooltipOnlyReadout: true)
+                        AidaTouchRotaryKnob(viewModel: viewModel, addr: .treble, label: "TREBLE", scaleStyle: .centerZero, dialSize: knobSize, tooltipOnlyReadout: true)
+                        AidaTouchRotaryKnob(viewModel: viewModel, addr: .depth, label: "DEPTH", dialSize: knobSize, tooltipOnlyReadout: true)
+                        AidaTouchRotaryKnob(viewModel: viewModel, addr: .presence, label: "PRESENCE", dialSize: knobSize, tooltipOnlyReadout: true)
                     }
                     .frame(maxWidth: .infinity)
                 } else {
                     VStack(spacing: 10) {
                         HStack(spacing: 8) {
-                            AidaTouchRotaryKnob(viewModel: viewModel, addr: .bass, label: "BASS", scaleStyle: .centerZero, dialSize: knobSize).frame(maxWidth: .infinity)
-                            AidaTouchRotaryKnob(viewModel: viewModel, addr: .mid, label: "MID", scaleStyle: .centerZero, dialSize: knobSize).frame(maxWidth: .infinity)
-                            AidaTouchRotaryKnob(viewModel: viewModel, addr: .treble, label: "TREBLE", scaleStyle: .centerZero, dialSize: knobSize).frame(maxWidth: .infinity)
+                            AidaTouchRotaryKnob(viewModel: viewModel, addr: .bass, label: "BASS", scaleStyle: .centerZero, dialSize: knobSize, tooltipOnlyReadout: true).frame(maxWidth: .infinity)
+                            AidaTouchRotaryKnob(viewModel: viewModel, addr: .mid, label: "MID", scaleStyle: .centerZero, dialSize: knobSize, tooltipOnlyReadout: true).frame(maxWidth: .infinity)
+                            AidaTouchRotaryKnob(viewModel: viewModel, addr: .treble, label: "TREBLE", scaleStyle: .centerZero, dialSize: knobSize, tooltipOnlyReadout: true).frame(maxWidth: .infinity)
                         }
                         HStack(spacing: 16) {
-                            AidaTouchRotaryKnob(viewModel: viewModel, addr: .depth, label: "DEPTH", dialSize: knobSize)
-                            AidaTouchRotaryKnob(viewModel: viewModel, addr: .presence, label: "PRESENCE", dialSize: knobSize)
+                            AidaTouchRotaryKnob(viewModel: viewModel, addr: .depth, label: "DEPTH", dialSize: knobSize, tooltipOnlyReadout: true)
+                            AidaTouchRotaryKnob(viewModel: viewModel, addr: .presence, label: "PRESENCE", dialSize: knobSize, tooltipOnlyReadout: true)
                         }
                     }
                 }
             } else {
                 let cols = Array(repeating: GridItem(.flexible(), spacing: 8), count: isWide ? 4 : 2)
                 LazyVGrid(columns: cols, spacing: 12) {
-                    AidaTouchRotaryKnob(viewModel: viewModel, addr: .bFreq, label: "BASS FREQ", dialSize: knobSize)
-                    AidaTouchRotaryKnob(viewModel: viewModel, addr: .mFreq, label: "MID FREQ", dialSize: knobSize)
-                    AidaTouchRotaryKnob(viewModel: viewModel, addr: .midQ, label: "MID Q", dialSize: knobSize)
-                    AidaTouchRotaryKnob(viewModel: viewModel, addr: .tFreq, label: "TREBLE FREQ", dialSize: knobSize)
+                    AidaTouchRotaryKnob(viewModel: viewModel, addr: .bFreq, label: "BASS FREQ", dialSize: knobSize, tooltipOnlyReadout: true)
+                    AidaTouchRotaryKnob(viewModel: viewModel, addr: .mFreq, label: "MID FREQ", dialSize: knobSize, tooltipOnlyReadout: true)
+                    AidaTouchRotaryKnob(viewModel: viewModel, addr: .midQ, label: "MID Q", dialSize: knobSize, tooltipOnlyReadout: true)
+                    AidaTouchRotaryKnob(viewModel: viewModel, addr: .tFreq, label: "TREBLE FREQ", dialSize: knobSize, tooltipOnlyReadout: true)
                 }
             }
         }
