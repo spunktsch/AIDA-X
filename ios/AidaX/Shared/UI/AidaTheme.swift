@@ -443,24 +443,22 @@ public struct AidaStageLayout: Equatable {
     public let pilotJewel: CGRect
     public let bottomBar: CGRect
 
-    /// Computes a `16:9` fitted stage inside `viewportSize`, supporting compact landscape viewports
-    /// down to `560 pt` width (`~656x369 pt` iPhone Landscape) cleanly without clipping Zone 1 or Zone 4.
+    /// Computes a full-bleed fluid 4-zone stage filling `100%` of `viewportSize` (ZERO black
+    /// letterbox or pillarbox bars across iPad `4:3`/`1.44:1`, Desktop `16:9`, and iPhone `2.16:1`).
     public static func compute(viewportSize: CGSize) -> AidaStageLayout {
         let vw = max(viewportSize.width, compactLandscapeFloorWidth)
         let vh = max(viewportSize.height, compactLandscapeFloorWidth / stageAspectRatio)
         let viewport = CGRect(x: 0, y: 0, width: vw, height: vh)
-        let stage = fit16_9(in: viewport)
-        let scale = stage.width / defaultStageWidth
-        let isCompactLandscape = stage.width < standardMinWidth
+        let stage = viewport
+        let scale = min(stage.width / defaultStageWidth, stage.height / defaultStageHeight)
+        let isCompactLandscape = stage.width < standardMinWidth || stage.height < 480.0
 
-        // Zone 1: Top bar (6.667% of stage.h, min 30pt on compact iPhone landscape)
-        let rawTopH = stage.height * 0.06667
-        let topH = isCompactLandscape ? max(rawTopH, 30.0) : rawTopH
+        // Zone 1: Top bar — full width, flush top
+        let topH = clampCG(stage.height * 0.068, min: isCompactLandscape ? 32.0 : 44.0, max: 54.0)
         let topBar = CGRect(x: stage.minX, y: stage.minY, width: stage.width, height: topH)
 
-        // Zone 4: TONEX-style Bottom Utility Bar (~8.4% of stage.h, min 40pt on compact landscape)
-        let rawBotH = stage.height * 0.084
-        let botH = isCompactLandscape ? max(rawBotH, 40.0) : max(rawBotH, 52.0)
+        // Zone 4: TONEX-style Bottom Utility Bar — full width, flush bottom
+        let botH = clampCG(stage.height * 0.084, min: isCompactLandscape ? 40.0 : 50.0, max: 60.0)
         let bottomBar = CGRect(
             x: stage.minX,
             y: stage.maxY - botH,
@@ -468,31 +466,53 @@ public struct AidaStageLayout: Equatable {
             height: botH
         )
 
-        // Zone 2: Signal chain strip
-        let topDelta = topH - rawTopH
-        let botDelta = botH - rawBotH
-        let rawStripTop = stage.minY + stage.height * 0.076 + topDelta * 0.55
-        let stripH = max(stage.height * 0.064, isCompactLandscape ? 26.0 : 34.0)
+        // Zone 2: Signal chain strip — full width, right under topBar
+        let stripGap = clampCG(stage.height * 0.012, min: 4.0, max: 12.0)
+        let stripH = clampCG(stage.height * 0.062, min: isCompactLandscape ? 26.0 : 34.0, max: 44.0)
         let signalChainStrip = CGRect(
             x: stage.minX,
-            y: rawStripTop,
+            y: topBar.maxY + stripGap,
             width: stage.width,
             height: stripH
         )
 
-        // Zone 3: Amp-Head Cabinet
-        let rawAmpTop = signalChainStrip.maxY + max(stage.height * 0.012, 4.0)
-        let rawAmpBottom = bottomBar.minY - max(stage.height * 0.014, 4.0) - botDelta * 0.05
-        let ampH = max(rawAmpBottom - rawAmpTop, stage.height * 0.60)
+        // Zone 3: Amp-Head Cabinet — fills all remaining space between Zone 2 and Zone 4
+        let ampGapTop = clampCG(stage.height * 0.012, min: 4.0, max: 12.0)
+        let ampGapBot = clampCG(stage.height * 0.014, min: 4.0, max: 14.0)
+        let ampTop = signalChainStrip.maxY + ampGapTop
+        let ampBottom = bottomBar.minY - ampGapBot
+        let ampH = max(ampBottom - ampTop, 180.0)
+        let sideMargin = clampCG(stage.width * 0.016, min: 6.0, max: 24.0)
+        let ampW = max(stage.width - sideMargin * 2.0, 320.0)
         let ampHeadUnit = CGRect(
-            x: stage.minX + stage.width * 0.02381,
-            y: rawAmpTop,
-            width: stage.width * 0.95238,
+            x: stage.minX + sideMargin,
+            y: ampTop,
+            width: ampW,
             height: ampH
         )
 
-        let baffleStage = subRect(of: ampHeadUnit, left: 0.03203, top: 0.13690, width: 0.93594, height: 0.39683)
-        let faceplateBand = subRect(of: ampHeadUnit, left: 0.0, top: 0.53373, width: 1.0, height: 0.46627)
+        // Keep faceplate proportions authentic on both taller iPads (1.44:1) and wider iPhones (2.16:1):
+        // anchor faceplateBand to the bottom of ampHeadUnit and let the 3-slice lime baffle expand
+        // naturally into any extra vertical room on taller iPads!
+        let idealFaceplateH = min(ampH * 0.46627, max(ampW * 0.258, 118.0))
+        let faceplateH = clampCG(idealFaceplateH, min: ampH * 0.36, max: ampH * 0.49)
+        let faceplateBand = CGRect(
+            x: ampHeadUnit.minX,
+            y: ampHeadUnit.maxY - faceplateH,
+            width: ampHeadUnit.width,
+            height: faceplateH
+        )
+
+        let topRailH = clampCG(ampH * 0.145, min: 24.0, max: 76.0)
+        let baffleGapBot = clampCG(ampH * 0.012, min: 3.0, max: 8.0)
+        let baffleTop = ampHeadUnit.minY + topRailH
+        let baffleH = max(faceplateBand.minY - baffleTop - baffleGapBot, 40.0)
+        let baffleStage = CGRect(
+            x: ampHeadUnit.minX + ampHeadUnit.width * 0.044,
+            y: baffleTop,
+            width: ampHeadUnit.width * 0.912,
+            height: baffleH
+        )
 
         let origSpan: CGFloat = 1.0 - chassisFaceplateTopUV
         let controlCy = faceplateBand.minY + ((0.7660 - chassisFaceplateTopUV) / origSpan) * faceplateBand.height

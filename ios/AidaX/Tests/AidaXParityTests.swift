@@ -501,6 +501,22 @@ final class AidaXParityTests: XCTestCase {
             view: AidaAmpHeadView(viewModel: standaloneVM, standaloneAudio: standalone)
         )
 
+        // 1b. iPad 10th Gen Landscape 1180x820 (.regular — 1.44:1 full-bleed check)
+        try capture(
+            filename: "ios_landscape_ipad10_1180x820.png",
+            size: CGSize(width: 1180, height: 820),
+            sizeClass: .regular,
+            view: AidaAmpHeadView(viewModel: standaloneVM, standaloneAudio: standalone)
+        )
+
+        // 1c. iPhone 15 Landscape 844x390 (.compact — 2.16:1 full-bleed check)
+        try capture(
+            filename: "ios_landscape_iphone15_844x390.png",
+            size: CGSize(width: 844, height: 390),
+            sizeClass: .compact,
+            view: AidaAmpHeadView(viewModel: standaloneVM, standaloneAudio: standalone)
+        )
+
         // 2. AUv3 Landscape 960x540 (.regular)
         auv3VM.closeAllBays()
         try capture(

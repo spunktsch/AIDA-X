@@ -188,7 +188,7 @@ public struct AidaAmpHeadView: View {
         }
         .padding(.horizontal, isCompact ? 8 : 10)
         .padding(.vertical, isCompact ? 4 : 6)
-        .background(AidaTheme.headerCharcoal)
+        .background(AidaTheme.headerCharcoal.ignoresSafeArea(edges: .top))
         .overlay(alignment: .bottom) {
             Rectangle().fill(AidaTheme.barBorder).frame(height: 1)
         }
@@ -523,8 +523,8 @@ public struct AidaAmpHeadView: View {
         .padding(.horizontal, 8)
         .padding(.top, compact ? 4 : 6)
         .padding(.bottom, compact ? 4 : 6)
-        .background(.ultraThinMaterial)
-        .background(AidaTheme.footerCharcoal.opacity(0.72))
+        .background(.ultraThinMaterial, ignoresSafeAreaEdges: .bottom)
+        .background(AidaTheme.footerCharcoal.opacity(0.72).ignoresSafeArea(edges: .bottom))
         .overlay(alignment: .top) {
             Rectangle().fill(AidaTheme.barBorder).frame(height: 1)
         }
