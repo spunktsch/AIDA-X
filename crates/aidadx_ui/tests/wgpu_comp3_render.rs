@@ -107,3 +107,128 @@ fn wgpu_backend_renders_comp3_amp_head_at_1x_and_hidpi_with_real_3d_plates() {
         .expect("render 1920x1080 1.5x HiDPI offscreen frame");
     assert_eq!((hidpi_frame.width, hidpi_frame.height), (1920, 1080));
 }
+
+#[test]
+fn wgpu_desktop_standalone_renders_all_screens() {
+    use aidadx_core::pipeline::{OVERSAMPLING_ID, TUNER_ACTIVE_ID, TUNER_DISPLAY_ID};
+    use aidadx_ui::model::{DrumBayView, MicrophonePermissionState, StandaloneAudioUiState};
+
+    let mut backend = WgpuUiBackend::new_headless().expect("initialize wgpu + egui-wgpu backend");
+
+    let outputs = Arc::new(EngineOutputs::new());
+    outputs.model_input_size.store(3, Ordering::Relaxed);
+    outputs.meter_in.store(0.24, Ordering::Relaxed);
+    outputs.meter_out.store(0.31, Ordering::Relaxed);
+
+    let mut model = UiModel::new(Arc::clone(&outputs));
+    model.sample_rate_hz = 48_000;
+    model.block_size = 128;
+    model.cpu_load_norm = 0.14;
+    model.params.set(ParameterIndex::PARAM1, 0.46);
+    model.params.set(ParameterIndex::PARAM2, 0.52);
+    model.params.set(ParameterIndex::PRESENCE, 0.4);
+    model.standalone_audio = Some(StandaloneAudioUiState {
+        input_devices: vec!["Audient EVO 8".to_owned(), "MacBook Pro Microphone".to_owned()],
+        selected_input_device: 0,
+        output_devices: vec!["Audient EVO 8".to_owned(), "MacBook Pro Speakers".to_owned()],
+        selected_output_device: 0,
+        selected_input_channel: 0,
+        input_channel_count: 6,
+        input_channel_counts: vec![6, 1],
+        buffer_size_samples: 128,
+        input_enabled: true,
+        mic_permission: MicrophonePermissionState::Granted,
+        settings_open: false,
+        status_message: "Audient EVO 8 -> Audient EVO 8 (48 kHz · 128 spl · 5.3 ms RT)".to_owned(),
+    });
+
+    let snap_dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(Path::parent)
+        .expect("repo root")
+        .join("target")
+        .join("desktop-ui-snapshots");
+
+    let mut render_and_save = |filename: &str, w: u32, h: u32, m: &mut UiModel| {
+        // Render 2 frames so egui layout/overlay sizing settles cleanly.
+        let _ = backend
+            .render_offscreen_rgba(w, h, 1.0, m, &mut NoopEditSink)
+            .expect("warmup frame");
+        let frame = backend
+            .render_offscreen_rgba(w, h, 1.0, m, &mut NoopEditSink)
+            .expect("render desktop standalone frame");
+        save_png(&snap_dir.join(filename), &frame);
+    };
+
+    let close_all = |m: &mut UiModel| {
+        m.set_gate_bay_open(false, &mut NoopEditSink);
+        m.set_delay_bay_open(false, &mut NoopEditSink);
+        m.set_reverb_bay_open(false, &mut NoopEditSink);
+        m.set_drum_bay_open(false, &mut NoopEditSink);
+        m.set_standalone_settings_open(false, &mut NoopEditSink);
+        let _ = m.params.set_extended_param(TUNER_ACTIVE_ID, 0.0);
+    };
+
+    // 1. Standalone Main 1280x720
+    close_all(&mut model);
+    render_and_save("desktop_standalone_main_1280x720.png", 1280, 720, &mut model);
+
+    // 2. Standalone Compact Min-Size 960x540
+    render_and_save("desktop_standalone_960x540.png", 960, 540, &mut model);
+
+    // 3. Standalone EQ PRE + Oversampling 4x
+    model.params.set(ParameterIndex::EQPOS, 1.0);
+    let _ = model.params.set_extended_param(OVERSAMPLING_ID, 2.0);
+    render_and_save("desktop_standalone_eq_pre_1280x720.png", 1280, 720, &mut model);
+    model.params.set(ParameterIndex::EQPOS, 0.0);
+    let _ = model.params.set_extended_param(OVERSAMPLING_ID, 0.0);
+
+    // 4. Standalone Bypassed + Locked PARAM 1/2
+    model.params.set(ParameterIndex::GLOBALBYPASS, 1.0);
+    outputs.model_input_size.store(1, Ordering::Relaxed);
+    render_and_save("desktop_standalone_bypassed_1280x720.png", 1280, 720, &mut model);
+    model.params.set(ParameterIndex::GLOBALBYPASS, 0.0);
+    outputs.model_input_size.store(3, Ordering::Relaxed);
+
+    // 5. Noise Gate Drawer
+    close_all(&mut model);
+    model.set_gate_bay_open(true, &mut NoopEditSink);
+    render_and_save("desktop_standalone_gate_1280x720.png", 1280, 720, &mut model);
+
+    // 6. Stereo Delay Bay
+    close_all(&mut model);
+    model.set_delay_bay_open(true, &mut NoopEditSink);
+    render_and_save("desktop_standalone_delay_1280x720.png", 1280, 720, &mut model);
+
+    // 7. Algorithmic Reverb Bay
+    close_all(&mut model);
+    model.set_reverb_bay_open(true, &mut NoopEditSink);
+    render_and_save("desktop_standalone_reverb_1280x720.png", 1280, 720, &mut model);
+
+    // 8. Chromatic Tuner Modal (Needle)
+    close_all(&mut model);
+    let _ = model.params.set_extended_param(TUNER_ACTIVE_ID, 1.0);
+    let _ = model.params.set_extended_param(TUNER_DISPLAY_ID, 0.0);
+    render_and_save("desktop_standalone_tuner_needle_1280x720.png", 1280, 720, &mut model);
+
+    // 9. Chromatic Tuner Modal (Strobe)
+    let _ = model.params.set_extended_param(TUNER_DISPLAY_ID, 1.0);
+    render_and_save("desktop_standalone_tuner_strobe_1280x720.png", 1280, 720, &mut model);
+
+    // 10-12. Drum Bay (Grid, MIDI, Mixer)
+    close_all(&mut model);
+    model.set_drum_bay_open(true, &mut NoopEditSink);
+    model.drums.view = DrumBayView::Grid;
+    render_and_save("desktop_standalone_drums_grid_1280x720.png", 1280, 720, &mut model);
+
+    model.drums.view = DrumBayView::Midi;
+    render_and_save("desktop_standalone_drums_midi_1280x720.png", 1280, 720, &mut model);
+
+    model.drums.view = DrumBayView::Mixer;
+    render_and_save("desktop_standalone_drums_mixer_1280x720.png", 1280, 720, &mut model);
+
+    // 13. Standalone Audio & I/O Settings Modal
+    close_all(&mut model);
+    model.set_standalone_settings_open(true, &mut NoopEditSink);
+    render_and_save("desktop_standalone_settings_1280x720.png", 1280, 720, &mut model);
+}

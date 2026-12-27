@@ -21,7 +21,8 @@ use crate::theme::{
     BAFFLE_BOT_BEVEL_START_UV, BAFFLE_INK, BAFFLE_INNER_BOT_UV, BAFFLE_INNER_TOP_UV,
     BAFFLE_SUB_INK, BAFFLE_TOP_BEVEL_END_UV, BAFFLE_TOP_BEVEL_START_UV, BAR_BORDER,
     CHASSIS_BAFFLE_TOP_UV, CHASSIS_FACEPLATE_TOP_UV, DRUM_HOST_SYNC_ACCENT, DRUM_HOST_SYNC_FILL,
-    FACEPLATE_HEADERS, HEADER_CHARCOAL, METER_GREEN, PILL_ACTIVE_OLIVE, SILKSCREEN_BRASS,
+    FACEPLATE_HEADERS, HEADER_CHARCOAL, METER_GREEN, PILL_ACTIVE_OLIVE, PILL_SURFACE,
+    SILKSCREEN_BRASS,
     SILKSCREEN_IVORY, SILKSCREEN_MUTED, SLOT_BORDER, SLOT_BORDER_HOVER, SLOT_RECESS,
     STAGE_OBSIDIAN, TUNER_IN_TUNE,
 };
@@ -360,28 +361,6 @@ fn draw_top_header_bar(
     let wm_right = wm_pos.x + wordmark_galley.size().x;
     painter.galley(wm_pos, wordmark_galley, SILKSCREEN_IVORY.to_color32());
 
-    let sub_px = layout.ui_font_px(0.0072);
-    painter.text(
-        Pos2::new(
-            wm_right + rect.width() * 0.007,
-            rect.center().y - sub_px * 0.52,
-        ),
-        Align2::LEFT_CENTER,
-        "NEURAL",
-        font_ui(sub_px),
-        SILKSCREEN_MUTED.to_color32(),
-    );
-    painter.text(
-        Pos2::new(
-            wm_right + rect.width() * 0.007,
-            rect.center().y + sub_px * 0.52,
-        ),
-        Align2::LEFT_CENTER,
-        "GUITAR AMP",
-        font_ui(sub_px),
-        SILKSCREEN_MUTED.to_color32(),
-    );
-
     let cpu_galley = ui.painter().layout_no_wrap(
         "CPU".to_owned(),
         font_ui(layout.ui_font_px(0.0076)),
@@ -400,6 +379,30 @@ fn draw_top_header_bar(
         full_host_galley.size().x,
     );
 
+    if !geom.compact_header {
+        let sub_px = layout.ui_font_px(0.0072);
+        ui.painter().text(
+            Pos2::new(
+                wm_right + rect.width() * 0.007,
+                rect.center().y - sub_px * 0.52,
+            ),
+            Align2::LEFT_CENTER,
+            "NEURAL",
+            font_ui(sub_px),
+            SILKSCREEN_MUTED.to_color32(),
+        );
+        ui.painter().text(
+            Pos2::new(
+                wm_right + rect.width() * 0.007,
+                rect.center().y + sub_px * 0.52,
+            ),
+            Align2::LEFT_CENTER,
+            "GUITAR AMP",
+            font_ui(sub_px),
+            SILKSCREEN_MUTED.to_color32(),
+        );
+    }
+
     let slot_lbl_font = font_ui(layout.ui_font_px(0.0074));
     let model_slot_rect = geom.model_slot.to_egui();
     ui.painter().text(
@@ -409,7 +412,7 @@ fn draw_top_header_bar(
         slot_lbl_font.clone(),
         SILKSCREEN_BRASS.to_color32(),
     );
-    AidaHeaderFileSlot::new(layout, model_slot_rect, FileSlotKind::NeuralModel, false)
+    AidaHeaderFileSlot::new(layout, model_slot_rect, FileSlotKind::NeuralModel, true)
         .show(ui, model, sink);
 
     let cab_slot_rect = geom.cab_slot.to_egui();
@@ -622,17 +625,29 @@ fn draw_top_header_bar(
     }
     ui.painter()
         .circle_filled(led_pos, if drums_playing { 2.6 + led_flash * 0.9 } else { 2.3 }, led_col);
-    ui.painter().text(
-        Pos2::new(drums_play_rect.right() - 8.0, drums_play_rect.center().y),
-        Align2::CENTER_CENTER,
-        if drums_playing { "■" } else { "▶" },
-        font_ui(11.0),
-        if drums_playing || play_resp.hovered() {
-            ACID_LIME.to_color32()
-        } else {
-            SILKSCREEN_BRASS.to_color32()
-        },
-    );
+    let icon_c = Pos2::new(drums_play_rect.right() - 8.0, drums_play_rect.center().y);
+    let icon_col = if drums_playing || play_resp.hovered() {
+        ACID_LIME.to_color32()
+    } else {
+        SILKSCREEN_BRASS.to_color32()
+    };
+    if drums_playing {
+        ui.painter().rect_filled(
+            Rect::from_center_size(icon_c, Vec2::splat(6.5)),
+            Rounding::same(1.0),
+            icon_col,
+        );
+    } else {
+        ui.painter().add(egui::Shape::convex_polygon(
+            vec![
+                Pos2::new(icon_c.x - 3.0, icon_c.y - 4.0),
+                Pos2::new(icon_c.x - 3.0, icon_c.y + 4.0),
+                Pos2::new(icon_c.x + 4.0, icon_c.y),
+            ],
+            icon_col,
+            Stroke::NONE,
+        ));
+    }
 
     // Right target: DRUMS label + hairline divider + optional tabular BPM at >= 1120px
     let drums_label_col = if drums_open || drums_playing || bay_resp.hovered() {
@@ -801,6 +816,84 @@ fn draw_top_header_bar(
         cpu_galley,
         SILKSCREEN_MUTED.to_color32(),
     );
+
+    // Zone 1 Oversampling selector (`1x` / `2x` / `4x`) beside `48k/128` and `CPU`.
+    let os_rect = geom.os_rect.to_egui();
+    let os_idx = model
+        .params
+        .get_extended_param(aidadx_core::pipeline::OVERSAMPLING_ID)
+        .unwrap_or(0.0)
+        .round()
+        .clamp(0.0, 2.0) as u8;
+    let os_active = os_idx > 0;
+    let os_label = match os_idx {
+        1 => "OS 2x",
+        2 => "OS 4x",
+        _ => "OS 1x",
+    };
+    let os_resp = ui
+        .interact(
+            os_rect,
+            Id::new("top_oversampling_cycle"),
+            Sense::click().union(Sense::focusable_noninteractive()),
+        )
+        .on_hover_text(format!(
+            "Neural Oversampling: {} — click to cycle 1x / 2x / 4x",
+            match os_idx {
+                1 => "2x",
+                2 => "4x",
+                _ => "1x (Off)",
+            }
+        ));
+    ui.painter().rect_filled(
+        os_rect,
+        Rounding::same(4.0),
+        if os_active {
+            PILL_ACTIVE_OLIVE.to_color32()
+        } else if os_resp.hovered() {
+            PILL_SURFACE.to_color32()
+        } else {
+            SLOT_RECESS.to_color32()
+        },
+    );
+    ui.painter().rect_stroke(
+        os_rect,
+        Rounding::same(4.0),
+        Stroke::new(
+            if os_active { 1.2_f32 } else { 1.0_f32 },
+            if os_active || os_resp.has_focus() {
+                ACID_LIME.to_color32()
+            } else if os_resp.hovered() {
+                SLOT_BORDER_HOVER.to_color32()
+            } else {
+                SLOT_BORDER.to_color32()
+            },
+        ),
+    );
+    ui.painter().text(
+        os_rect.center(),
+        Align2::CENTER_CENTER,
+        os_label,
+        font_mono(layout.ui_font_px(0.0072)),
+        if os_active {
+            ACID_LIME_BRIGHT.to_color32()
+        } else if os_resp.hovered() {
+            SILKSCREEN_IVORY.to_color32()
+        } else {
+            SILKSCREEN_BRASS.to_color32()
+        },
+    );
+    if os_resp.clicked()
+        || (os_resp.has_focus()
+            && ui.input(|i| i.key_pressed(egui::Key::Space) || i.key_pressed(egui::Key::Enter)))
+    {
+        let next_os = f32::from((os_idx + 1) % 3);
+        let os_id = aidadx_core::pipeline::OVERSAMPLING_ID;
+        sink.begin_extended_edit(os_id);
+        let _ = model.params.set_extended_param(os_id, next_os);
+        sink.set_extended_parameter(os_id, next_os);
+        sink.end_extended_edit(os_id);
+    }
 
     let host_galley = if geom.use_full_host_status {
         full_host_galley
