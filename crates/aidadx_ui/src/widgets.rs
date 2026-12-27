@@ -94,17 +94,19 @@ impl<'a> AidaKnob<'a> {
     /// Renders the rotary knob and processes drag, `Shift`-drag (`0.2x`), wheel, keyboard,
     /// and double-click reset gestures.
     pub fn show(self, ui: &mut Ui, model: &mut UiModel, sink: &mut dyn ParamEditSink) -> Response {
+        let scale = self.layout.scale;
         let cx = self.cab_rect.left() + self.cab_rect.width() * self.spec.x_frac;
-        let top_y = self.layout.faceplate_y(0.706);
-        let total_h = self.layout.faceplate_h(0.174);
-        let hit_w = self.cab_rect.width() * 0.056;
-        let hit_rect = Rect::from_min_size(
-            Pos2::new(cx - hit_w * 0.5, top_y),
-            Vec2::new(hit_w, total_h),
+        let control_cy = self.layout.faceplate_y(0.7660);
+        let dial_size = self.layout.stage.w * 0.052;
+        let dial_center = Pos2::new(cx, control_cy);
+        let label_y = self.layout.faceplate_y(0.8660);
+
+        let hit_w = self.cab_rect.width() * 0.057;
+        let hit_rect = Rect::from_min_max(
+            Pos2::new(cx - hit_w * 0.5, control_cy - dial_size * 0.65),
+            Pos2::new(cx + hit_w * 0.5, label_y + 10.0 * scale),
         );
 
-        let dial_size = self.layout.stage.w * 0.043;
-        let dial_center = Pos2::new(cx, top_y + dial_size * 0.53);
         let locked = model.is_knob_locked(self.spec.param);
 
         let sense = if locked {
@@ -118,6 +120,7 @@ impl<'a> AidaKnob<'a> {
             sense,
         );
 
+        let mut scrolled_this_frame = false;
         if !locked {
             if resp.clicked() {
                 resp.request_focus();
@@ -148,6 +151,7 @@ impl<'a> AidaKnob<'a> {
             if resp.hovered() {
                 let scroll_y = ui.input(|i| i.smooth_scroll_delta.y);
                 if scroll_y.abs() > 0.1 {
+                    scrolled_this_frame = true;
                     let next_norm = apply_scroll_delta(
                         model.normalized_value(self.spec.param),
                         scroll_y,
@@ -181,7 +185,7 @@ impl<'a> AidaKnob<'a> {
         let body_size = dial_size * 0.84;
         let body_radius = body_size * 0.5;
         ui.painter().circle_filled(
-            dial_center + Vec2::new(0.0, 4.0 * self.layout.scale),
+            dial_center + Vec2::new(0.0, 4.0 * scale),
             body_radius * 0.96,
             Color32::from_black_alpha(if locked { 110 } else { 195 }),
         );
@@ -191,7 +195,7 @@ impl<'a> AidaKnob<'a> {
             Color32::from_rgb(0x12, 0x0F, 0x0A),
         );
 
-        // 3. Rotating 2-tier cream Bakelite plate (`knob-cream.png`) — visually receded when locked (F9)
+        // 3. Rotating 2-tier cream Bakelite plate (`knob-cream.png`) — visually receded when locked
         let angle = model.knob_angle_radians(self.spec.param);
         let tint = if locked {
             Color32::from_rgba_unmultiplied(128, 125, 118, 112)
@@ -217,7 +221,7 @@ impl<'a> AidaKnob<'a> {
                 -165.0_f32.to_radians(),
                 -25.0_f32.to_radians(),
                 Stroke::new(
-                    (1.2 * self.layout.scale).max(0.8),
+                    (1.2 * scale).max(0.8),
                     Color32::from_rgba_unmultiplied(255, 252, 240, 36),
                 ),
             );
@@ -227,58 +231,78 @@ impl<'a> AidaKnob<'a> {
                 rim_r,
                 15.0_f32.to_radians(),
                 155.0_f32.to_radians(),
-                Stroke::new(
-                    (1.8 * self.layout.scale).max(1.0),
-                    Color32::from_black_alpha(78),
-                ),
+                Stroke::new((1.8 * scale).max(1.0), Color32::from_black_alpha(78)),
             );
         }
 
         if resp.has_focus() && !locked {
             ui.painter().circle_stroke(
                 dial_center,
-                body_radius + 3.0 * self.layout.scale,
+                body_radius + 3.0 * scale,
                 Stroke::new(1.5_f32, ACID_LIME_BRIGHT.to_color32()),
             );
         }
 
-        // 5. Persistent single-line uppercase `#dbd8ce` label (`>= 11px`) + tabular monospace readout
-        let label_y = hit_rect.bottom() - self.layout.ui_font_px(0.0074) - 8.0 * self.layout.scale;
-        let readout_y = hit_rect.bottom() - 1.5 * self.layout.scale;
+        // 5. Crisp single-line uppercase label BELOW the knob (aligned with switch bottom pole labels).
+        //    No permanent numeric readout at rest — live value displays as a floating tooltip while adjusting!
         let label_col = if locked {
             theme::KNOB_LOCKED.to_color32()
         } else {
             SILKSCREEN_IVORY.to_color32()
         };
-        let readout_col = if locked {
-            theme::KNOB_LOCKED.to_color32()
-        } else if resp.hovered() || resp.dragged() || resp.has_focus() {
-            ACID_LIME_BRIGHT.to_color32()
-        } else {
-            SILKSCREEN_BRASS.to_color32()
-        };
-
         let dynamic_label = model.knob_label(self.spec.param, self.spec.label);
         ui.painter().text(
             Pos2::new(cx, label_y),
             Align2::CENTER_CENTER,
             &dynamic_label,
-            font_ui(self.layout.ui_font_px(0.0078)),
+            font_ui(self.layout.ui_font_px(0.0086)),
             label_col,
         );
-        ui.painter().text(
-            Pos2::new(cx, readout_y),
-            Align2::CENTER_CENTER,
-            model.format_knob_readout(self.spec.param),
-            font_mono(self.layout.ui_font_px(0.0074)),
-            readout_col,
-        );
+
+        let value_str = model.format_knob_readout(self.spec.param);
+        if !locked && (resp.dragged() || scrolled_this_frame || resp.has_focus()) {
+            // Crisp floating live-value pill above the knob while actively adjusting
+            let pill_font = font_mono((11.0 * scale).clamp(9.5, 11.5));
+            let val_galley = ui.painter().layout_no_wrap(
+                value_str.clone(),
+                pill_font,
+                ACID_LIME_BRIGHT.to_color32(),
+            );
+            let pill_size = Vec2::new(val_galley.size().x + 12.0, val_galley.size().y + 6.0);
+            let pill_rect = Rect::from_center_size(
+                Pos2::new(cx, control_cy - dial_size * 0.72 - pill_size.y * 0.5),
+                pill_size,
+            );
+            ui.painter().rect_filled(
+                pill_rect.translate(Vec2::new(0.0, 2.0)),
+                Rounding::same(4.0),
+                Color32::from_black_alpha(150),
+            );
+            ui.painter().rect_filled(
+                pill_rect,
+                Rounding::same(4.0),
+                Color32::from_rgb(0x14, 0x14, 0x12),
+            );
+            ui.painter().rect_stroke(
+                pill_rect,
+                Rounding::same(4.0),
+                Stroke::new(1.1_f32, ACID_LIME.to_color32()),
+            );
+            ui.painter().galley(
+                Pos2::new(
+                    pill_rect.center().x - val_galley.size().x * 0.5,
+                    pill_rect.center().y - val_galley.size().y * 0.5,
+                ),
+                val_galley,
+                ACID_LIME_BRIGHT.to_color32(),
+            );
+        }
 
         let resp = if locked {
             resp.on_hover_text("Locked — active neural model does not expose this parameter")
         } else {
             resp.on_hover_text(format!(
-                "{dynamic_label} — drag to adjust, Shift+drag for fine control, double-click to reset"
+                "{dynamic_label}: {value_str}  (drag to adjust · Shift fine · double-click reset)"
             ))
         };
 
@@ -348,13 +372,20 @@ impl<'a> AidaBatSwitch<'a> {
     }
 
     pub fn show(self, ui: &mut Ui, model: &mut UiModel, sink: &mut dyn ParamEditSink) -> Response {
+        let scale = self.layout.scale;
         let cx = self.cab_rect.left() + self.cab_rect.width() * self.spec.x_frac;
-        let top_y = self.layout.faceplate_y(0.708);
-        let total_h = self.layout.faceplate_h(0.152);
-        let hit_w = (self.cab_rect.width() * 0.032).max(32.0);
-        let hit_rect = Rect::from_min_size(
-            Pos2::new(cx - hit_w * 0.5, top_y),
-            Vec2::new(hit_w, total_h),
+        let control_cy = self.layout.faceplate_y(0.7660);
+
+        let pill_w = (24.0 * scale).clamp(18.0, 28.0);
+        let pill_h = (52.0 * scale).clamp(38.0, 58.0);
+        let pill_rect = Rect::from_center_size(Pos2::new(cx, control_cy), Vec2::new(pill_w, pill_h));
+        let top_label_y = pill_rect.top() - 10.0 * scale;
+        let bot_label_y = self.layout.faceplate_y(0.8660);
+
+        let hit_w = (self.cab_rect.width() * 0.034).max(32.0);
+        let hit_rect = Rect::from_min_max(
+            Pos2::new(cx - hit_w * 0.5, top_label_y - 10.0 * scale),
+            Pos2::new(cx + hit_w * 0.5, bot_label_y + 10.0 * scale),
         );
 
         let resp = ui.interact(
@@ -379,7 +410,7 @@ impl<'a> AidaBatSwitch<'a> {
 
         let is_up = model.is_switch_up(self.spec.param);
         let is_global_bypass = self.spec.param == ParameterIndex::GLOBALBYPASS;
-        let pole_font = font_ui(self.layout.ui_font_px(0.0076));
+        let pole_font = font_ui(self.layout.ui_font_px(0.0082));
         let top_col = if is_up {
             if is_global_bypass {
                 ACID_LIME.to_color32()
@@ -399,45 +430,155 @@ impl<'a> AidaBatSwitch<'a> {
             SILKSCREEN_MUTED.to_color32()
         };
         ui.painter().text(
-            Pos2::new(cx, hit_rect.top() + 5.0 * self.layout.scale),
+            Pos2::new(cx, top_label_y),
             Align2::CENTER_CENTER,
             self.spec.top_pole_label,
             pole_font.clone(),
             top_col,
         );
         ui.painter().text(
-            Pos2::new(cx, hit_rect.bottom() - 5.0 * self.layout.scale),
+            Pos2::new(cx, bot_label_y),
             Align2::CENTER_CENTER,
             self.spec.bottom_pole_label,
             pole_font,
             bot_col,
         );
 
-        let hw_size = self.layout.stage.w * 0.029;
-        let hw_rect = Rect::from_center_size(hit_rect.center(), Vec2::splat(hw_size));
+        // --- 3D Sculpted AIDA-X Acid-Lime Vertical Pill Toggle Switch ---
+        let painter = ui.painter();
+        let outer_rect = pill_rect.expand(2.2 * scale);
+        let outer_r = outer_rect.width() * 0.5;
+        let inner_r = pill_rect.width() * 0.5;
 
-        ui.painter().circle_filled(
-            hw_rect.center() + Vec2::new(0.0, 2.8 * self.layout.scale),
-            hw_size * 0.43,
-            Color32::from_black_alpha(185),
+        // 1. Cast drop shadow on the bronze faceplate
+        painter.rect_filled(
+            outer_rect.translate(Vec2::new(0.0, 3.2 * scale)),
+            Rounding::same(outer_r),
+            Color32::from_black_alpha(190),
         );
 
-        let plate_id = if is_up {
-            PlateAssetId::BatSwitchUp
+        // 2. Machined dark recessed bezel collar
+        painter.rect_filled(
+            outer_rect,
+            Rounding::same(outer_r),
+            Color32::from_rgb(0x11, 0x10, 0x0C),
+        );
+        painter.rect_stroke(
+            outer_rect,
+            Rounding::same(outer_r),
+            Stroke::new(
+                (1.1 * scale).max(0.9),
+                if resp.hovered() {
+                    Color32::from_rgb(0x5E, 0x5B, 0x4E)
+                } else {
+                    Color32::from_rgb(0x36, 0x33, 0x2A)
+                },
+            ),
+        );
+
+        // 3. 3D Acid-Lime pill track (receded dark olive when global bypass is BYP)
+        let bypassed_off = is_global_bypass && !is_up;
+        let (track_base, track_hi, track_lo, track_rim) = if bypassed_off {
+            (
+                Color32::from_rgb(0x3C, 0x46, 0x29),
+                Color32::from_rgb(0x4E, 0x5A, 0x36),
+                Color32::from_rgb(0x28, 0x30, 0x1B),
+                Color32::from_rgb(0x5B, 0x67, 0x42),
+            )
         } else {
-            PlateAssetId::BatSwitchDown
+            (
+                Color32::from_rgb(0x96, 0xEF, 0x06),
+                Color32::from_rgb(0xC2, 0xFF, 0x3A),
+                Color32::from_rgb(0x69, 0xAA, 0x00),
+                Color32::from_rgb(0xD8, 0xFF, 0x6B),
+            )
         };
-        paint_textured_rect(
-            ui.painter(),
-            self.plates.id(plate_id),
-            hw_rect,
-            Color32::WHITE,
+        painter.rect_filled(pill_rect, Rounding::same(inner_r), track_base);
+
+        // Top-to-bottom 3D cylindrical gloss & lower shade inside the pill
+        let hi_rect = Rect::from_min_max(
+            Pos2::new(pill_rect.left() + 2.0 * scale, pill_rect.top() + 1.5 * scale),
+            Pos2::new(pill_rect.right() - 2.0 * scale, pill_rect.center().y),
+        );
+        painter.rect_filled(
+            hi_rect,
+            Rounding::same((hi_rect.width() * 0.5).min(inner_r)),
+            Color32::from_rgba_unmultiplied(track_hi.r(), track_hi.g(), track_hi.b(), 110),
+        );
+        let lo_rect = Rect::from_min_max(
+            Pos2::new(pill_rect.left() + 1.5 * scale, pill_rect.center().y + 2.0 * scale),
+            Pos2::new(pill_rect.right() - 1.5 * scale, pill_rect.bottom() - 1.0 * scale),
+        );
+        painter.rect_filled(
+            lo_rect,
+            Rounding::same((lo_rect.width() * 0.5).min(inner_r)),
+            Color32::from_rgba_unmultiplied(track_lo.r(), track_lo.g(), track_lo.b(), 125),
+        );
+        painter.rect_stroke(
+            pill_rect,
+            Rounding::same(inner_r),
+            Stroke::new(
+                (0.9 * scale).max(0.75),
+                Color32::from_rgba_unmultiplied(track_rim.r(), track_rim.g(), track_rim.b(), 135),
+            ),
+        );
+
+        // 4. Sculpted 3D dark-emerald dome thumb cap at UP or DOWN pole
+        let thumb_r = (pill_w * 0.39).max(5.5);
+        let thumb_travel = (pill_h * 0.5 - thumb_r - 2.5 * scale).max(4.0);
+        let thumb_cy = if is_up {
+            control_cy - thumb_travel
+        } else {
+            control_cy + thumb_travel
+        };
+        let thumb_c = Pos2::new(cx, thumb_cy);
+
+        // Cast shadow from thumb onto lime track
+        painter.circle_filled(
+            thumb_c + Vec2::new(0.0, 2.2 * scale),
+            thumb_r * 1.02,
+            Color32::from_black_alpha(120),
+        );
+        // Outer dark-olive metallic rim
+        painter.circle_filled(
+            thumb_c,
+            thumb_r,
+            if bypassed_off {
+                Color32::from_rgb(0x1E, 0x22, 0x16)
+            } else {
+                Color32::from_rgb(0x23, 0x42, 0x03)
+            },
+        );
+        // Inner dome body (offset slightly up-left for 3D convexity)
+        painter.circle_filled(
+            thumb_c - Vec2::new(0.5 * scale, 0.7 * scale),
+            thumb_r * 0.78,
+            if bypassed_off {
+                Color32::from_rgb(0x2F, 0x36, 0x22)
+            } else {
+                Color32::from_rgb(0x3D, 0x6D, 0x05)
+            },
+        );
+        // Specular dome highlight dot on top-left
+        painter.circle_filled(
+            thumb_c - Vec2::new(thumb_r * 0.28, thumb_r * 0.30),
+            thumb_r * 0.28,
+            Color32::from_rgba_unmultiplied(215, 255, 130, if bypassed_off { 40 } else { 115 }),
+        );
+        // Subtle crisp rim stroke around thumb cap
+        painter.circle_stroke(
+            thumb_c,
+            thumb_r,
+            Stroke::new(
+                (0.9 * scale).max(0.75),
+                Color32::from_rgba_unmultiplied(15, 24, 5, 185),
+            ),
         );
 
         if resp.has_focus() {
-            ui.painter().rect_stroke(
-                hit_rect.expand(2.0),
-                Rounding::same(4.0),
+            painter.rect_stroke(
+                outer_rect.expand(2.5),
+                Rounding::same(outer_r + 2.5),
                 Stroke::new(1.5_f32, ACID_LIME_BRIGHT.to_color32()),
             );
         }
@@ -6648,6 +6789,7 @@ fn draw_slot_icon_btn(ui: &mut Ui, rect: Rect, id: Id, icon_kind: i32, tooltip: 
             && ui.input(|i| i.key_pressed(Key::Space) || i.key_pressed(Key::Enter)))
 }
 
+#[allow(dead_code)]
 pub(crate) fn paint_textured_rect(
     painter: &egui::Painter,
     tex_id: TextureId,
