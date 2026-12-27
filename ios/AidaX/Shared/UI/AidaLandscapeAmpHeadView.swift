@@ -459,15 +459,17 @@ public struct AidaLandscapeAmpHeadView: View {
         let eqPre = viewModel.plainValue(.eqPos) > 0.5
 
         ZStack(alignment: .topLeading) {
-            // Main horizontal wire (left half bright lime, right half olive)
+            // Main horizontal wire (left half bright lime, right half olive; muted when globally bypassed)
             let wireMid = (geom.wireLeft + geom.wireRight) * 0.5
+            let wireLeftColor = viewModel.isGlobalBypassed ? AidaTheme.barBorder : AidaTheme.acidLimeFocus
+            let wireRightColor = viewModel.isGlobalBypassed ? AidaTheme.barBorder : AidaTheme.signalWireOlive
             Rectangle()
-                .fill(AidaTheme.acidLimeFocus)
+                .fill(wireLeftColor)
                 .frame(width: max(wireMid - geom.wireLeft, 0), height: 2)
                 .position(x: (geom.wireLeft + wireMid) * 0.5 - ox, y: geom.wireY - oy)
 
             Rectangle()
-                .fill(AidaTheme.signalWireOlive)
+                .fill(wireRightColor)
                 .frame(width: max(geom.wireRight - wireMid, 0), height: 2)
                 .position(x: (wireMid + geom.wireRight) * 0.5 - ox, y: geom.wireY - oy)
 
