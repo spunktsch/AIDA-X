@@ -57,7 +57,7 @@ public struct AidaAmpHeadView: View {
                             reduceMotion: reduceMotion
                         )
 
-                        if let standaloneAudio {
+                        if let standaloneAudio, standaloneAudio.permissionDenied {
                             AidaStandaloneInputBanner(audio: standaloneAudio, compact: isAUv3Compact) {
                                 viewModel.showFineTuneSheet = true
                                 AidaHaptics.lightTap()

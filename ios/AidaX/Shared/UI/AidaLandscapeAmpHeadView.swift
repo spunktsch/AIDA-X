@@ -45,16 +45,16 @@ public struct AidaLandscapeAmpHeadView: View {
                     // Zone 3: Amp-Head Chassis, Lime Baffle, Faceplate Controls
                     ampHeadCabinet(layout: layout, stageOrigin: stage.origin)
 
-                    // Zone 4: Bottom FINE-TUNE Bar
-                    bottomFineTuneBar(layout: layout, stageOrigin: stage.origin)
+                    // Zone 4: TONEX-Style Bottom Utility Bar (INPUT, RIGS, INLINE TUNER, DRUMS, OUTPUT)
+                    bottomUtilityBar(layout: layout, stageOrigin: stage.origin)
 
-                    // Zone 2: Signal-Chain Strip
+                    // Zone 2: Dead-Centered Signal-Chain Strip
                     signalChainStrip(layout: layout, stageOrigin: stage.origin)
 
                     // Zone 1: Top Header Bar
                     topHeaderBar(layout: layout, stageOrigin: stage.origin)
 
-                    // Active Landscape Comp 3 Modal Overlay (over Zone 3 + Zone 4, leaving Zone 1 & 2 clickable)
+                    // Active Landscape Overlay (TONEX top drop-downs leave Amp Head visible & touchable)
                     if let bay = viewModel.activeBay {
                         activeOverlayView(bay: bay, layout: layout, stageOrigin: stage.origin)
                     }
@@ -134,16 +134,29 @@ public struct AidaLandscapeAmpHeadView: View {
                 .frame(height: geom.cabSlot.height)
             }
 
-            // TUNER Button
-            topTunerButton(layout: layout, geom: geom)
-                .frame(minWidth: geom.ultraCompact ? 50 : geom.tunerRect.width, maxWidth: geom.ultraCompact ? 56 : geom.tunerRect.width)
-                .frame(height: geom.tunerRect.height)
-                .layoutPriority(1)
+            // FINE-TUNE ⌄ Header Dropdown Trigger
+            topDropdownTriggerButton(
+                title: geom.ultraCompact ? "TUNE" : "FINE-TUNE",
+                active: viewModel.activeBay == .fineTune,
+                layout: layout,
+                geom: geom
+            ) {
+                viewModel.toggleBay(.fineTune)
+            }
+            .frame(width: geom.fineTuneRect.width, height: geom.fineTuneRect.height)
+            .layoutPriority(1)
 
-            // DRUMS Split-Button
-            topDrumsSplitButton(layout: layout, geom: geom)
-                .frame(width: geom.drumsRect.width, height: geom.drumsRect.height)
-                .layoutPriority(1)
+            // CAB IR ⌄ Header Dropdown Trigger
+            topDropdownTriggerButton(
+                title: geom.ultraCompact ? "CAB" : "CAB IR",
+                active: viewModel.activeBay == .cabIR,
+                layout: layout,
+                geom: geom
+            ) {
+                viewModel.toggleBay(.cabIR)
+            }
+            .frame(width: geom.cabIrRect.width, height: geom.cabIrRect.height)
+            .layoutPriority(1)
 
             // RIGS Button (when stage width >= 820 pt)
             if let rigsRect = geom.rigsRect {
@@ -392,137 +405,51 @@ public struct AidaLandscapeAmpHeadView: View {
         )
     }
 
-    private func topTunerButton(layout: AidaStageLayout, geom: AidaTopBarGeometry) -> some View {
-        let active = viewModel.activeBay == .tuner || viewModel.plainValue(address: AidaExtParamAddr.tunerActive) > 0.5
-        return Button {
-            viewModel.toggleBay(.tuner)
+    private func topDropdownTriggerButton(
+        title: String,
+        active: Bool,
+        layout: AidaStageLayout,
+        geom: AidaTopBarGeometry,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button {
+            action()
         } label: {
             HStack(spacing: geom.ultraCompact ? 2 : 4) {
-                Image(systemName: "tuningfork")
-                    .font(.system(size: geom.ultraCompact ? 9 : 11.5, weight: .semibold))
-                    .foregroundStyle(active ? AidaTheme.tunerInTune : AidaTheme.silkscreenBrass)
-                Text("TUNER")
+                Text(title)
                     .font(AidaTheme.compactSilkscreenFont(geom.ultraCompact ? 8.5 : layout.uiFontPx(0.0072), weight: .bold))
-                    .foregroundStyle(active ? AidaTheme.silkscreenIvory : AidaTheme.silkscreenBrass)
+                    .foregroundStyle(active ? AidaTheme.acidLimeBright : AidaTheme.silkscreenBrass)
                     .lineLimit(1)
                     .minimumScaleFactor(0.75)
+                Image(systemName: active ? "chevron.up" : "chevron.down")
+                    .font(.system(size: geom.ultraCompact ? 7.5 : 8.5, weight: .bold))
+                    .foregroundStyle(active ? AidaTheme.acidLimeFocus : AidaTheme.silkscreenMuted)
             }
-            .padding(.horizontal, geom.ultraCompact ? 3 : 5)
+            .padding(.horizontal, geom.ultraCompact ? 4 : 7)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(active ? AidaTheme.pillActiveOlive : AidaTheme.slotRecess, in: RoundedRectangle(cornerRadius: 5))
             .overlay(
                 RoundedRectangle(cornerRadius: 5)
-                    .strokeBorder(active ? AidaTheme.tunerInTune : AidaTheme.slotBorder, lineWidth: active ? 1.25 : 1.0)
+                    .strokeBorder(active ? AidaTheme.acidLimeFocus : AidaTheme.slotBorder, lineWidth: active ? 1.25 : 1.0)
             )
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("Chromatic Tuner")
+        .accessibilityLabel("\(title) Panel")
         .accessibilityValue(active ? "Open" : "Closed")
     }
 
-    private func topDrumsSplitButton(layout: AidaStageLayout, geom: AidaTopBarGeometry) -> some View {
-        let playing = viewModel.isDrumPlaying
-        let bayOpen = viewModel.activeBay == .drums
-        let hostSync = viewModel.isDrumHostSyncEffective
-        let beatFlash = CGFloat(min(max(viewModel.drumUi.beatLedFlash, 0.0), 1.0))
-        let fill: Color = (bayOpen || playing)
-            ? (hostSync && playing ? AidaTheme.drumHostSyncFill : AidaTheme.pillActiveOlive)
-            : AidaTheme.slotRecess
-        let border: Color = (bayOpen || playing)
-            ? (hostSync && playing ? AidaTheme.drumHostSyncAccent : AidaTheme.acidLimeFocus)
-            : AidaTheme.slotBorder
-
-        return HStack(spacing: 0) {
-            // Left half: Play/Stop + pulsing beat LED
-            Button {
-                viewModel.toggleDrumPlay()
-            } label: {
-                HStack(spacing: 3) {
-                    Circle()
-                        .fill(playing ? (beatFlash > 0.35 ? AidaTheme.acidLimeBright : AidaTheme.acidLimeFocus) : AidaTheme.pillBypassedLed)
-                        .frame(width: playing ? 5.2 + beatFlash * 1.4 : 4.6, height: playing ? 5.2 + beatFlash * 1.4 : 4.6)
-                        .shadow(color: playing && beatFlash > 0.1 ? AidaTheme.acidLimeFocus.opacity(Double(beatFlash) * 0.7) : .clear, radius: 3)
-                    Text(playing ? "■" : "▶")
-                        .font(.system(size: geom.ultraCompact ? 8.5 : 9.5, weight: .bold))
-                        .foregroundStyle(playing ? AidaTheme.acidLimeFocus : AidaTheme.silkscreenBrass)
-                }
-                .frame(width: geom.drumsPlayRect.width, height: geom.drumsRect.height)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel(playing ? "Stop Drum Machine" : "Start Drum Machine")
-
-            Rectangle()
-                .fill(AidaTheme.barBorder)
-                .frame(width: 1, height: max(geom.drumsRect.height - 6, 10))
-
-            // Right half: DRUMS + optional BPM readout
-            Button {
-                viewModel.toggleBay(.drums)
-            } label: {
-                HStack(spacing: 4) {
-                    Text("DRUMS")
-                        .font(AidaTheme.compactSilkscreenFont(layout.uiFontPx(0.0072), weight: .bold))
-                        .foregroundStyle((bayOpen || playing) ? AidaTheme.silkscreenIvory : AidaTheme.silkscreenBrass)
-                        .lineLimit(1)
-
-                    if geom.showDrumsBpm {
-                        Rectangle()
-                            .fill(AidaTheme.barBorder)
-                            .frame(width: 1, height: max(geom.drumsRect.height - 10, 8))
-                        Text("\(Int(viewModel.drumEffectiveBpm.rounded()))")
-                            .font(AidaTheme.compactMonoFont(layout.uiFontPx(0.0074)))
-                            .foregroundStyle(
-                                hostSync
-                                    ? AidaTheme.drumHostSyncAccent
-                                    : (playing ? AidaTheme.acidLimeFocus : AidaTheme.silkscreenMuted)
-                            )
-                            .lineLimit(1)
-                    }
-                }
-                .padding(.horizontal, geom.showDrumsBpm ? 5 : 3)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Open or Close Drum Sequencer Bay")
-        }
-        .background(fill, in: RoundedRectangle(cornerRadius: 5))
-        .overlay(
-            RoundedRectangle(cornerRadius: 5)
-                .strokeBorder(border, lineWidth: (bayOpen || playing) ? 1.25 : 1.0)
-        )
-    }
-
-    // MARK: - Zone 2: Horizontal Acid-Lime Signal-Chain Strip
+    // MARK: - Zone 2: Dead-Centered Horizontal Acid-Lime Signal-Chain Strip
 
     @ViewBuilder
     private func signalChainStrip(layout: AidaStageLayout, stageOrigin: CGPoint) -> some View {
-        let hasStandalone = (standaloneAudio != nil)
-        let geom = layout.computeSignalChainGeometry(hasStandaloneArm: hasStandalone)
+        let geom = layout.computeSignalChainGeometry()
         let ox = stageOrigin.x
         let oy = stageOrigin.y
         let globalOn = !viewModel.isGlobalBypassed
         let eqPre = viewModel.plainValue(.eqPos) > 0.5
 
         ZStack(alignment: .topLeading) {
-            // Connecting wire from Standalone Arm Pill to IN meter
-            if let armRect = geom.standaloneArmRect, let audio = standaloneAudio {
-                let wireActive = audio.isInputEnabled && !audio.permissionDenied
-                Rectangle()
-                    .fill(wireActive ? AidaTheme.acidLimeFocus : AidaTheme.barBorder)
-                    .frame(width: max(geom.inMeterRect.minX - armRect.maxX, 0), height: 2)
-                    .position(
-                        x: (armRect.maxX + geom.inMeterRect.minX) * 0.5 - ox,
-                        y: geom.wireY - oy
-                    )
-
-                standaloneArmPill(audio: audio, rect: armRect, compact: geom.compactMode, layout: layout)
-                    .frame(width: armRect.width, height: armRect.height)
-                    .position(x: armRect.midX - ox, y: armRect.midY - oy)
-            }
-
             // Main horizontal wire (left half bright lime, right half olive)
             let wireMid = (geom.wireLeft + geom.wireRight) * 0.5
             Rectangle()
@@ -535,7 +462,7 @@ public struct AidaLandscapeAmpHeadView: View {
                 .frame(width: max(geom.wireRight - wireMid, 0), height: 2)
                 .position(x: (wireMid + geom.wireRight) * 0.5 - ox, y: geom.wireY - oy)
 
-            // 7 Flow Chevrons
+            // 5 Flow Chevrons between the 6 pills
             let chevColor = viewModel.isGlobalBypassed ? AidaTheme.silkscreenMuted : AidaTheme.acidLimeFocus
             ForEach(Array(geom.chevronXs.enumerated()), id: \.offset) { _, cx in
                 Image(systemName: "chevron.right")
@@ -543,32 +470,6 @@ public struct AidaLandscapeAmpHeadView: View {
                     .foregroundStyle(chevColor)
                     .position(x: cx - ox, y: geom.wireY - oy)
             }
-
-            // IN Meter
-            AidaComp3SegmentedMeter(
-                tag: "IN",
-                dbText: viewModel.inMeterDbText,
-                normalizedLevel: viewModel.meterSnapshot.in_normalized,
-                colorCode: viewModel.meterSnapshot.in_color,
-                ledOnLeft: true,
-                compact: geom.compactMode,
-                showDbText: !geom.compactMode
-            )
-            .frame(width: geom.inMeterRect.width, height: geom.inMeterRect.height)
-            .position(x: geom.inMeterRect.midX - ox, y: geom.inMeterRect.midY - oy)
-
-            // OUT Meter
-            AidaComp3SegmentedMeter(
-                tag: "OUT",
-                dbText: viewModel.outMeterDbText,
-                normalizedLevel: viewModel.meterSnapshot.out_normalized,
-                colorCode: viewModel.meterSnapshot.out_color,
-                ledOnLeft: false,
-                compact: geom.compactMode,
-                showDbText: !geom.compactMode
-            )
-            .frame(width: geom.outMeterRect.width, height: geom.outMeterRect.height)
-            .position(x: geom.outMeterRect.midX - ox, y: geom.outMeterRect.midY - oy)
 
             // 6 Interactive Stage Pills (`GATE`, `NEURAL AMP` <-> `TONE EQ`, `CAB IR`, `DELAY`, `REVERB`)
             let gateRect = geom.pillRects[0]
@@ -620,53 +521,6 @@ public struct AidaLandscapeAmpHeadView: View {
                 .frame(width: reverbRect.width, height: reverbRect.height)
                 .position(x: reverbRect.midX - ox, y: reverbRect.midY - oy)
         }
-    }
-
-    private func standaloneArmPill(
-        audio: AidaStandaloneAudioManager,
-        rect: CGRect,
-        compact: Bool,
-        layout: AidaStageLayout
-    ) -> some View {
-        let active = audio.isInputEnabled && !audio.permissionDenied
-        let denied = audio.permissionDenied
-        let ledColor: Color = denied
-            ? AidaTheme.meterRed
-            : (active ? AidaTheme.acidLimeBright : AidaTheme.silkscreenMuted)
-        let label: String = if denied {
-            "MIC DENIED"
-        } else if active {
-            (rect.width < 126 || compact) ? "INPUT ON" : "AUDIO INPUT ON"
-        } else {
-            (rect.width < 126 || compact) ? "INPUT" : "ENABLE AUDIO INPUT"
-        }
-
-        return Button {
-            audio.toggleAudioInput()
-            AidaHaptics.lightTap()
-        } label: {
-            HStack(spacing: compact ? 4 : 6) {
-                Circle()
-                    .fill(active || denied ? ledColor : Color.clear)
-                    .overlay(Circle().strokeBorder(ledColor, lineWidth: 1.2))
-                    .frame(width: 6.5, height: 6.5)
-                Text(label)
-                    .font(AidaTheme.compactSilkscreenFont(layout.uiFontPx(0.0072), weight: .bold))
-                    .foregroundStyle(active ? AidaTheme.silkscreenIvory : AidaTheme.silkscreenBrass)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.75)
-            }
-            .padding(.horizontal, compact ? 5 : 8)
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(active ? AidaTheme.pillActiveOlive : AidaTheme.pillSurface, in: RoundedRectangle(cornerRadius: 6))
-            .overlay(
-                RoundedRectangle(cornerRadius: 6)
-                    .strokeBorder(denied ? AidaTheme.meterRed : (active ? AidaTheme.acidLimeFocus : AidaTheme.pillBorder), lineWidth: 1.2)
-            )
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel(active ? "Mute Audio Input" : "Enable Audio Input")
     }
 
     private func stageTogglePill(
@@ -882,6 +736,14 @@ public struct AidaLandscapeAmpHeadView: View {
                 .allowsHitTesting(false)
             }
         }
+        .overlay(alignment: .bottom) {
+            if bayOpen {
+                RoundedRectangle(cornerRadius: 1)
+                    .fill(borderColor)
+                    .frame(height: 2.5)
+                    .padding(.horizontal, 4)
+            }
+        }
         .overlay(
             RoundedRectangle(cornerRadius: 6)
                 .strokeBorder(borderColor, lineWidth: bayOpen ? 1.5 : 1.1)
@@ -889,7 +751,7 @@ public struct AidaLandscapeAmpHeadView: View {
         .shadow(color: .black.opacity(0.45), radius: 2, x: 0, y: 1.5)
     }
 
-    // MARK: - Zone 3: Amp-Head Cabinet, Baffle & Faceplate Controls
+    // MARK: - Zone 3: Amp-Head Cabinet, Baffle & Dynamic 5-Bay Faceplate Controls
 
     @ViewBuilder
     private func ampHeadCabinet(layout: AidaStageLayout, stageOrigin: CGPoint) -> some View {
@@ -898,6 +760,20 @@ public struct AidaLandscapeAmpHeadView: View {
         let fp = layout.faceplateBand
         let ox = stageOrigin.x
         let oy = stageOrigin.y
+
+        // Clean inner brushed bronze faceplate bounds (masks baked PNG dividers/lines)
+        let innerLeft = cab.minX - ox + cab.width * 0.044
+        let innerRight = cab.minX - ox + cab.width * 0.956
+        let innerTop = layout.faceplateY(0.6400) - oy
+        let innerBot = layout.faceplateY(0.8960) - oy
+        let innerW = max(innerRight - innerLeft, 10)
+        let innerH = max(innerBot - innerTop, 10)
+
+        // Unified horizontal center axis (`0.7660`) and bottom label baseline (`0.8660`)
+        let controlCy = layout.faceplateY(0.7660) - oy
+        let topLabelY = layout.faceplateY(0.6920) - oy
+        let bottomLabelY = layout.faceplateY(0.8660) - oy
+        let hdrY = layout.faceplateY(0.6620) - oy
 
         ZStack(alignment: .topLeading) {
             // 3-slice Amp-Head Chassis Plate (`amp-head-chassis`)
@@ -910,6 +786,16 @@ public struct AidaLandscapeAmpHeadView: View {
             )
             .frame(width: cab.width, height: cab.height)
             .position(x: cab.midX - ox, y: cab.midY - oy)
+
+            // Mask blank metal badge plate under MASTER on lower-right tolex rail
+            let badgeLeft = cab.minX - ox + cab.width * 0.818
+            let badgeW = cab.width * 0.116
+            let badgeTop = layout.faceplateY(0.8980) - oy
+            let badgeBot = layout.faceplateY(0.9740) - oy
+            let badgeH = max(badgeBot - badgeTop, 4)
+            tolexBadgeMaskPatch(width: badgeW, height: badgeH)
+                .frame(width: badgeW, height: badgeH)
+                .position(x: badgeLeft + badgeW * 0.5, y: badgeTop + badgeH * 0.5)
 
             // 3-slice Acid-Lime Triangle Baffle Plate (`lime-triangle-baffle`)
             let bevelH = max(baffle.height * 0.06, 6.0)
@@ -941,185 +827,348 @@ public struct AidaLandscapeAmpHeadView: View {
             .frame(width: baffle.width, height: baffle.height)
             .position(x: baffle.midX - ox, y: baffle.midY - oy)
 
-            // 5 Faceplate Section Headers (`POWER & INPUT`, `NEURAL`, `TONE STACK`, `POWER AMP`, `MASTER`)
-            let hdrY = layout.faceplateY(0.6643) - oy
-            let hdrFontSz = layout.isCompactLandscape ? max(7.0, layout.scale * 13.5) : layout.uiFontPx(0.0080)
-            let hdrFont = AidaTheme.compactSilkscreenFont(hdrFontSz, weight: .bold)
-            ForEach(AidaStageLayout.sectionHeaders) { hdr in
-                Text(hdr.title)
-                    .font(hdrFont)
-                    .foregroundStyle(AidaTheme.silkscreenBrass)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.8)
-                    .position(x: cab.minX - ox + cab.width * hdr.xFrac, y: hdrY)
+            // Clean brushed dark-bronze inner faceplate surface
+            RoundedRectangle(cornerRadius: 3)
+                .fill(
+                    LinearGradient(
+                        colors: [
+                            Color(red: 0x24 / 255.0, green: 0x1E / 255.0, blue: 0x13 / 255.0),
+                            Color(red: 0x1A / 255.0, green: 0x15 / 255.0, blue: 0x0C / 255.0),
+                            Color(red: 0x21 / 255.0, green: 0x1B / 255.0, blue: 0x10 / 255.0)
+                        ],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 3)
+                        .strokeBorder(Color(red: 0x45 / 255.0, green: 0x3B / 255.0, blue: 0x24 / 255.0).opacity(0.65), lineWidth: 1)
+                )
+                .frame(width: innerW, height: innerH)
+                .position(x: innerLeft + innerW * 0.5, y: innerTop + innerH * 0.5)
+                .allowsHitTesting(false)
+
+            // 4 Dynamic Vertical Bay Dividers (`0.244`, `0.402`, `0.710`, `0.868`)
+            ForEach(AidaStageLayout.faceplateDividers, id: \.self) { divFrac in
+                Rectangle()
+                    .fill(
+                        LinearGradient(
+                            colors: [
+                                Color.clear,
+                                Color(red: 0x7A / 255.0, green: 0x6C / 255.0, blue: 0x48 / 255.0).opacity(0.55),
+                                Color.clear
+                            ],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
+                    )
+                    .frame(width: 1.2, height: innerH * 0.84)
+                    .position(x: cab.minX - ox + cab.width * divFrac, y: innerTop + innerH * 0.5)
+                    .allowsHitTesting(false)
             }
 
-            // Faceted Emerald Pilot Jewel (indicator-only, paired with ON/BYP switch)
-            let jewelSize = min(layout.pilotJewel.width, layout.pilotJewel.height)
-            AidaComp3PilotJewel(viewModel: viewModel, size: max(jewelSize, 18.0), isInteractive: false)
-                .position(x: layout.pilotJewel.midX - ox, y: layout.pilotJewel.midY - oy)
+            // 5 Dynamic Section Headers with Flanking Hairline Brass Rules
+            let hdrFontSz = layout.isCompactLandscape ? max(7.0, layout.scale * 13.0) : layout.uiFontPx(0.0076)
+            let hdrFont = AidaTheme.compactSilkscreenFont(hdrFontSz, weight: .bold)
+            ForEach(AidaStageLayout.faceplateBays) { bay in
+                let bayLeft = cab.minX - ox + cab.width * bay.leftFrac + 8
+                let bayRight = cab.minX - ox + cab.width * bay.rightFrac - 8
+                let bayW = max(bayRight - bayLeft, 24)
+                HStack(spacing: 5) {
+                    Rectangle()
+                        .fill(Color(red: 0x6E / 255.0, green: 0x62 / 255.0, blue: 0x42 / 255.0).opacity(0.55))
+                        .frame(height: 1)
+                    Text(bay.title)
+                        .font(hdrFont)
+                        .foregroundStyle(AidaTheme.silkscreenBrass)
+                        .lineLimit(1)
+                        .fixedSize()
+                    Rectangle()
+                        .fill(Color(red: 0x6E / 255.0, green: 0x62 / 255.0, blue: 0x42 / 255.0).opacity(0.55))
+                        .frame(height: 1)
+                }
+                .frame(width: bayW)
+                .position(x: bayLeft + bayW * 0.5, y: hdrY)
+                .allowsHitTesting(false)
+            }
 
-            // 3 Chrome Hex-Nut Bat Switches (`ON/BYP`, `PRE/POST`, `PEAK/BP`)
-            let swCenterY = layout.faceplateY(0.698) + layout.faceplateH(0.152) * 0.5 - oy
-            let swPlateSize = max(min(layout.stage.width * 0.029, layout.faceplateBand.height * 0.24), 18.0)
-            let swFontSize = layout.isCompactLandscape ? 8.5 : 10.5
+            // Faceted Emerald Pilot Jewel (centered dead-on `controlCy` at `0.0880`)
+            let jewelSize = min(layout.pilotJewel.width, layout.pilotJewel.height)
+            AidaComp3PilotJewel(viewModel: viewModel, size: max(jewelSize, 20.0), isInteractive: false)
+                .position(x: cab.minX - ox + cab.width * 0.0880, y: controlCy)
+
+            // 3 Sculpted 3D Acid-Lime Vertical Pill Switches (`ON/BYP`, `PRE/POST`, `PEAK/BP`)
+            let swHeight = max(min(layout.stage.width * 0.040, layout.faceplateBand.height * 0.31), 28.0)
+            let lblFontSz = layout.isCompactLandscape ? max(7.5, layout.scale * 13.5) : layout.uiFontPx(0.0076)
             ForEach(AidaStageLayout.faceplateSwitches) { sw in
+                let swX = cab.minX - ox + cab.width * sw.xFrac
+                let rawHigh = viewModel.plainValue(address: sw.address) > 0.5
+                let isUp = sw.invertUpPole ? rawHigh : !rawHigh
+                let isPowerSw = (sw.address == AidaParamAddr.globalBypass.rawValue)
+
+                // Top pole label
+                Text(sw.topPoleLabel)
+                    .font(AidaTheme.compactSilkscreenFont(lblFontSz, weight: .bold))
+                    .foregroundStyle(isUp ? (isPowerSw ? AidaTheme.acidLimeFocus : AidaTheme.silkscreenIvory) : AidaTheme.silkscreenMuted)
+                    .lineLimit(1)
+                    .position(x: swX, y: topLabelY)
+                    .allowsHitTesting(false)
+
+                // 3D Green Pill Switch centered dead-on `controlCy`
                 AidaComp3BatSwitch(
                     viewModel: viewModel,
                     address: sw.address,
                     topPoleLabel: sw.topPoleLabel,
                     bottomPoleLabel: sw.bottomPoleLabel,
                     invertUpPole: sw.invertUpPole,
-                    switchSize: swPlateSize,
-                    fontSize: swFontSize,
-                    minHitWidth: max(swPlateSize, 26),
-                    minHitHeight: max(swPlateSize + 20, 42)
+                    switchSize: swHeight,
+                    fontSize: lblFontSz,
+                    minHitWidth: max(swHeight * 0.7, 30),
+                    minHitHeight: max(swHeight + 8, 40),
+                    showPoleLabels: false
                 )
-                .position(x: cab.minX - ox + cab.width * sw.xFrac, y: swCenterY)
+                .position(x: swX, y: controlCy)
+
+                // Bottom pole label aligned with all 9 knob labels on `bottomLabelY`
+                Text(sw.bottomPoleLabel)
+                    .font(AidaTheme.compactSilkscreenFont(lblFontSz, weight: .bold))
+                    .foregroundStyle(!isUp ? AidaTheme.silkscreenIvory : AidaTheme.silkscreenMuted)
+                    .lineLimit(1)
+                    .position(x: swX, y: bottomLabelY)
+                    .allowsHitTesting(false)
             }
 
-            // 9 Cream Bakelite Rotary Knobs (`INPUT`, `PARAM 1`, `PARAM 2`, `BASS`, `MID`, `TREBLE`, `DEPTH`, `PRESENCE`, `OUTPUT`)
-            let knobTopY = layout.faceplateY(0.688)
-            let knobRowCenterY = knobTopY + layout.faceplateH(0.195) * 0.5 - oy
-            let knobDialSize = min(layout.stage.width * 0.036, layout.faceplateBand.height * 0.34)
+            // 9 Large Cream Bakelite Rotary Knobs (uniform `0.068` rhythm, centered dead-on `controlCy`,
+            // bottom labels aligned on `bottomLabelY`, drag-only floating value tooltips)
+            let knobDialSize = max(min(layout.stage.width * 0.052, layout.faceplateBand.height * 0.44), 26.0)
             ForEach(AidaStageLayout.faceplateKnobs) { spec in
+                let kx = cab.minX - ox + cab.width * spec.xFrac
+                let locked = viewModel.isLocked(address: spec.address)
+
                 AidaTouchRotaryKnob(
                     viewModel: viewModel,
                     address: spec.address,
                     label: spec.label,
                     scaleStyle: spec.scale,
-                    dialSize: max(knobDialSize, 22.0),
-                    compactMode: true
+                    dialSize: knobDialSize,
+                    compactMode: true,
+                    tooltipOnlyReadout: true,
+                    hideBottomLabel: true
                 )
-                .position(x: cab.minX - ox + cab.width * spec.xFrac, y: knobRowCenterY)
+                .position(x: kx, y: controlCy)
+
+                Text(spec.label)
+                    .font(AidaTheme.compactSilkscreenFont(lblFontSz, weight: .bold))
+                    .foregroundStyle(locked ? AidaTheme.knobLocked : AidaTheme.silkscreenIvory)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+                    .position(x: kx, y: bottomLabelY)
+                    .allowsHitTesting(false)
             }
         }
     }
 
-    // MARK: - Zone 4: Bottom `FINE-TUNE` Bar
+    /// Samples clean black tolex from `amp-head-chassis` (`u = 0.450..0.566`, `v = 0.898..0.974`)
+    /// to seamlessly cover the blank metal badge plate under `MASTER`.
+    @ViewBuilder
+    private func tolexBadgeMaskPatch(width: CGFloat, height: CGFloat) -> some View {
+        let baseImg = AidaTheme.plateUIImage(.ampHeadChassis)
+        if let cg = baseImg.cgImage {
+            let cropRect = CGRect(
+                x: CGFloat(cg.width) * 0.450,
+                y: CGFloat(cg.height) * 0.898,
+                width: max(CGFloat(cg.width) * 0.116, 1),
+                height: max(CGFloat(cg.height) * 0.076, 1)
+            ).integral
+            if let sub = cg.cropping(to: cropRect) {
+                Image(uiImage: UIImage(cgImage: sub, scale: baseImg.scale, orientation: baseImg.imageOrientation))
+                    .resizable()
+                    .interpolation(.high)
+                    .allowsHitTesting(false)
+            } else {
+                Color(red: 0x16 / 255.0, green: 0x16 / 255.0, blue: 0x14 / 255.0)
+                    .allowsHitTesting(false)
+            }
+        } else {
+            Color(red: 0x16 / 255.0, green: 0x16 / 255.0, blue: 0x14 / 255.0)
+                .allowsHitTesting(false)
+        }
+    }
+
+    // MARK: - Zone 4: TONEX-Style Bottom Utility Bar
 
     @ViewBuilder
-    private func bottomFineTuneBar(layout: AidaStageLayout, stageOrigin: CGPoint) -> some View {
+    private func bottomUtilityBar(layout: AidaStageLayout, stageOrigin: CGPoint) -> some View {
         let bar = layout.bottomBar
         let ox = stageOrigin.x
         let oy = stageOrigin.y
         let compact = layout.isCompactLandscape
-        let showRules = layout.stage.width >= 780.0
-        let showVersion = layout.stage.width >= 820.0
-        let fontSz = compact ? max(layout.scale * 14.5, 8.5) : layout.uiFontPx(0.0070)
-        let trimTrackW: CGFloat = compact
-            ? max(24.0, layout.scale * 48.0)
-            : max(36.0, layout.scale * 48.0)
+        let knobSz: CGFloat = compact ? 26.0 : 32.0
+        let btnH: CGFloat = compact ? 26.0 : 30.0
+        let fontSz: CGFloat = compact ? 9.0 : 10.5
+        let playing = viewModel.isDrumPlaying
+        let drumsOpen = viewModel.activeBay == .drums
+        let hostSync = viewModel.isDrumHostSyncEffective
+        let beatFlash = CGFloat(min(max(viewModel.drumUi.beatLedFlash, 0.0), 1.0))
 
-        VStack(spacing: compact ? 2 : 4) {
-            // Top title row: "FINE-TUNE" flanked by hairlines
-            HStack(spacing: 8) {
-                if showRules {
-                    Rectangle().fill(AidaTheme.barBorder).frame(height: 1)
-                        .frame(maxWidth: layout.stage.width * 0.19)
-                }
-                Text("FINE-TUNE")
-                    .font(AidaTheme.compactSilkscreenFont(layout.uiFontPx(0.0084), weight: .bold))
-                    .foregroundStyle(AidaTheme.silkscreenBrass)
-                if showRules {
-                    Rectangle().fill(AidaTheme.barBorder).frame(height: 1)
-                        .frame(maxWidth: layout.stage.width * 0.19)
-                }
+        HStack(spacing: compact ? 6 : 10) {
+            // LEFT: INPUT Rotary Knob + Horizontal IN LED Meter
+            HStack(spacing: compact ? 4 : 7) {
+                AidaBottomBarRotaryKnob(viewModel: viewModel, address: AidaParamAddr.inLevel.rawValue, size: knobSz)
+                AidaBottomBarHorizontalMeter(
+                    label: "INPUT",
+                    normalizedLevel: viewModel.meterSnapshot.in_normalized,
+                    colorCode: viewModel.meterSnapshot.in_color,
+                    compact: compact
+                )
             }
-            .padding(.top, compact ? 2 : 4)
+            .fixedSize()
 
-            // Bottom controls row
-            HStack(spacing: compact ? max(3.0, layout.scale * 7.0) : max(6.0, layout.scale * 8.0)) {
-                // DC 35 HZ LED toggle
-                let dcActive = viewModel.plainValue(.dcBlocker) > 0.5
+            // EXPANDING LEFT UTILITY BUTTON: RIGS & PRESETS
+            Button {
+                viewModel.showRigsSheet = true
+                AidaHaptics.lightTap()
+            } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: "square.stack.3d.up.fill")
+                        .font(.system(size: compact ? 10 : 11.5, weight: .semibold))
+                        .foregroundStyle(viewModel.showRigsSheet ? AidaTheme.acidLimeFocus : AidaTheme.silkscreenBrass)
+                    Text(compact ? "RIGS" : "RIGS & PRESETS")
+                        .font(AidaTheme.compactSilkscreenFont(fontSz, weight: .bold))
+                        .foregroundStyle(viewModel.showRigsSheet ? AidaTheme.silkscreenIvory : AidaTheme.silkscreenBrass)
+                        .lineLimit(1)
+                }
+                .frame(maxWidth: .infinity)
+                .frame(height: btnH)
+                .background(viewModel.showRigsSheet ? AidaTheme.pillActiveOlive : AidaTheme.slotRecess, in: RoundedRectangle(cornerRadius: 5))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 5)
+                        .strokeBorder(viewModel.showRigsSheet ? AidaTheme.acidLimeFocus : AidaTheme.slotBorder, lineWidth: 1)
+                )
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Rigs and Presets")
+
+            // CENTER: Always-Visible Inline Chromatic Tuner (`[⑂]  ||||||||  E2  ||||||||`)
+            AidaInlineTunerStrip(viewModel: viewModel, compact: compact)
+                .fixedSize()
+
+            // EXPANDING RIGHT DRUMS CLUSTER (Start/Pause + Stop + Expanding DRUMS · BPM button)
+            HStack(spacing: 0) {
+                // Dedicated Start / Pause (`▶` / `❚❚`)
                 Button {
-                    viewModel.toggleSwitch(.dcBlocker)
-                    AidaHaptics.lightTap()
+                    viewModel.toggleDrumPlay()
                 } label: {
-                    HStack(spacing: 4) {
+                    HStack(spacing: 3) {
                         Circle()
-                            .fill(dcActive ? AidaTheme.acidLimeFocus : Color.clear)
-                            .overlay(
-                                Circle()
-                                    .strokeBorder(dcActive ? AidaTheme.acidLimeFocus : AidaTheme.silkscreenMuted, lineWidth: 1.1)
-                            )
-                            .frame(width: 6, height: 6)
-                        Text(compact ? "DC35" : "DC 35 HZ")
-                            .font(AidaTheme.compactSilkscreenFont(fontSz, weight: .bold))
-                            .foregroundStyle(dcActive ? AidaTheme.silkscreenIvory : AidaTheme.silkscreenBrass)
-                            .lineLimit(1)
-                            .fixedSize()
+                            .fill(playing ? (beatFlash > 0.35 ? AidaTheme.acidLimeBright : AidaTheme.acidLimeFocus) : AidaTheme.pillBypassedLed)
+                            .frame(width: 5, height: 5)
+                        Image(systemName: playing ? "pause.fill" : "play.fill")
+                            .font(.system(size: compact ? 9 : 10.5, weight: .bold))
+                            .foregroundStyle(playing ? AidaTheme.acidLimeBright : AidaTheme.silkscreenIvory)
                     }
-                    .padding(.horizontal, compact ? 5 : 7)
-                    .frame(height: compact ? 20 : 24)
-                    .background(AidaTheme.pillSurface, in: RoundedRectangle(cornerRadius: 4))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 4)
-                            .strokeBorder(dcActive ? Color(red: 0x6F / 255.0, green: 0x94 / 255.0, blue: 0x1D / 255.0) : AidaTheme.slotBorder, lineWidth: 1)
-                    )
+                    .frame(width: compact ? 28 : 34, height: btnH)
+                    .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("DC 35 Hz High-Pass Blocker")
+                .accessibilityLabel(playing ? "Pause Drums" : "Play Drums")
 
                 Rectangle()
                     .fill(AidaTheme.barBorder)
-                    .frame(width: 1, height: compact ? 14 : 18)
+                    .frame(width: 1, height: btnH - 8)
 
-                // 5 Trim Sliders (`BFREQ`, `MFREQ`, `MID Q`, `TFREQ`, `ANTI-ALIAS`)
-                ForEach(AidaStageLayout.fineTuneTrims) { trim in
-                    let trimLabel: String = if compact {
-                        switch trim.address {
-                        case 6: "BF"
-                        case 8: "MF"
-                        case 9: "Q"
-                        case 12: "TF"
-                        default: "AA"
-                        }
-                    } else {
-                        trim.label
-                    }
-                    AidaComp3TrimSlider(
-                        viewModel: viewModel,
-                        address: trim.address,
-                        label: trimLabel,
-                        trackWidth: trimTrackW,
-                        fontSize: fontSz,
-                        compact: compact
-                    )
-                }
-
-                // OS: 1x | 2x | 4x Oversampling Pill
-                oversamplingPill(compact: compact, fontSize: fontSz)
-
-                // RESET button
+                // Dedicated Stop (`■` — rewinds to bar 1)
                 Button {
-                    viewModel.resetAllParameters()
-                    AidaHaptics.mediumImpact()
+                    viewModel.stopDrumPlayback()
                 } label: {
-                    Text("RESET")
-                        .font(AidaTheme.compactSilkscreenFont(fontSz, weight: .bold))
-                        .foregroundStyle(AidaTheme.silkscreenBrass)
-                        .lineLimit(1)
-                        .fixedSize()
-                        .padding(.horizontal, compact ? 5 : 7)
-                        .frame(height: compact ? 20 : 24)
-                        .background(AidaTheme.slotRecess, in: RoundedRectangle(cornerRadius: 4))
-                        .overlay(RoundedRectangle(cornerRadius: 4).strokeBorder(AidaTheme.slotBorder, lineWidth: 1))
+                    Image(systemName: "stop.fill")
+                        .font(.system(size: compact ? 8.5 : 10, weight: .bold))
+                        .foregroundStyle(playing ? AidaTheme.silkscreenIvory : AidaTheme.silkscreenMuted)
+                        .frame(width: compact ? 24 : 28, height: btnH)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("Reset all parameters")
+                .accessibilityLabel("Stop Drums and Rewind")
 
-                if showVersion {
-                    Text("v1.2.0")
-                        .font(AidaTheme.compactMonoFont(fontSz))
-                        .foregroundStyle(AidaTheme.silkscreenMuted)
-                        .lineLimit(1)
-                        .fixedSize()
+                Rectangle()
+                    .fill(AidaTheme.barBorder)
+                    .frame(width: 1, height: btnH - 8)
+
+                // Expanding DRUMS · BPM Bay Trigger
+                Button {
+                    viewModel.toggleBay(.drums)
+                } label: {
+                    HStack(spacing: 5) {
+                        Text("DRUMS")
+                            .font(AidaTheme.compactSilkscreenFont(fontSz, weight: .bold))
+                            .foregroundStyle((drumsOpen || playing) ? AidaTheme.silkscreenIvory : AidaTheme.silkscreenBrass)
+                            .lineLimit(1)
+                        Text("·")
+                            .foregroundStyle(AidaTheme.silkscreenMuted)
+                        Text("\(Int(viewModel.drumEffectiveBpm.rounded())) BPM")
+                            .font(AidaTheme.compactMonoFont(fontSz))
+                            .foregroundStyle(
+                                hostSync
+                                    ? AidaTheme.drumHostSyncAccent
+                                    : (playing ? AidaTheme.acidLimeFocus : AidaTheme.silkscreenBrass)
+                            )
+                            .lineLimit(1)
+                    }
+                    .padding(.horizontal, 6)
+                    .frame(maxWidth: .infinity)
+                    .frame(height: btnH)
+                    .contentShape(Rectangle())
                 }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Open Drum Sequencer")
             }
-            .padding(.horizontal, compact ? 6 : 10)
-            .padding(.bottom, compact ? 2 : 4)
+            .background(
+                (drumsOpen || playing)
+                    ? (hostSync && playing ? AidaTheme.drumHostSyncFill : AidaTheme.pillActiveOlive)
+                    : AidaTheme.slotRecess,
+                in: RoundedRectangle(cornerRadius: 5)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 5)
+                    .strokeBorder(
+                        (drumsOpen || playing)
+                            ? (hostSync && playing ? AidaTheme.drumHostSyncAccent : AidaTheme.acidLimeFocus)
+                            : AidaTheme.slotBorder,
+                        lineWidth: (drumsOpen || playing) ? 1.2 : 1.0
+                    )
+            )
+
+            // RESET Button
+            Button {
+                viewModel.resetAllParameters()
+                AidaHaptics.mediumImpact()
+            } label: {
+                Text("RESET")
+                    .font(AidaTheme.compactSilkscreenFont(fontSz, weight: .bold))
+                    .foregroundStyle(AidaTheme.silkscreenBrass)
+                    .lineLimit(1)
+                    .padding(.horizontal, compact ? 6 : 9)
+                    .frame(height: btnH)
+                    .background(AidaTheme.slotRecess, in: RoundedRectangle(cornerRadius: 5))
+                    .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(AidaTheme.slotBorder, lineWidth: 1))
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Reset all parameters")
+            .fixedSize()
+
+            // RIGHT: OUTPUT Rotary Knob + Horizontal OUT LED Meter
+            HStack(spacing: compact ? 4 : 7) {
+                AidaBottomBarRotaryKnob(viewModel: viewModel, address: AidaParamAddr.outLevel.rawValue, size: knobSz)
+                AidaBottomBarHorizontalMeter(
+                    label: "OUTPUT",
+                    normalizedLevel: viewModel.meterSnapshot.out_normalized,
+                    colorCode: viewModel.meterSnapshot.out_color,
+                    compact: compact
+                )
+            }
+            .fixedSize()
         }
+        .padding(.horizontal, compact ? 8 : 14)
         .frame(width: bar.width, height: bar.height)
         .background(AidaTheme.footerCharcoal)
         .overlay(alignment: .top) {
@@ -1128,86 +1177,92 @@ public struct AidaLandscapeAmpHeadView: View {
         .position(x: bar.midX - ox, y: bar.midY - oy)
     }
 
-    private func oversamplingPill(compact: Bool, fontSize: CGFloat) -> some View {
-        let cur = viewModel.oversamplingFactor
-        return HStack(spacing: 1) {
-            if !compact {
-                Text("OS:")
-                    .font(AidaTheme.compactSilkscreenFont(fontSize, weight: .bold))
-                    .foregroundStyle(AidaTheme.silkscreenMuted)
-                    .padding(.leading, 4)
-                    .padding(.trailing, 2)
-            }
-            ForEach([(0, "1x"), (1, "2x"), (2, "4x")], id: \.0) { factor, title in
-                let selected = (cur == factor)
-                Button {
-                    viewModel.oversamplingFactor = factor
-                } label: {
-                    Text(title)
-                        .font(AidaTheme.compactMonoFont(fontSize, weight: .bold))
-                        .foregroundStyle(selected ? AidaTheme.acidLimeFocus : AidaTheme.silkscreenMuted)
-                        .padding(.horizontal, compact ? 4 : 6)
-                        .frame(height: compact ? 18 : 22)
-                        .background(selected ? AidaTheme.pillActiveOlive : Color.clear, in: RoundedRectangle(cornerRadius: 3))
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Oversampling \(title)")
-            }
-        }
-        .padding(1)
-        .background(AidaTheme.slotRecess, in: RoundedRectangle(cornerRadius: 4))
-        .overlay(RoundedRectangle(cornerRadius: 4).strokeBorder(AidaTheme.slotBorder, lineWidth: 1))
-    }
-
-    // MARK: - Landscape Comp 3 Overlay Dispatcher
+    // MARK: - Landscape TONEX Drop-Down & Modal Overlay Dispatcher
 
     @ViewBuilder
     private func activeOverlayView(bay: AidaActiveBay, layout: AidaStageLayout, stageOrigin: CGPoint) -> some View {
         let ox = stageOrigin.x
         let oy = stageOrigin.y
-        let backdropTop = (bay == .tuner) ? layout.topBar.maxY : layout.ampHeadUnit.minY
-        let backdropHeight = max(layout.stage.maxY - backdropTop, 100)
+        let dropTop = layout.signalChainStrip.maxY - oy
+        let isFullModal = (bay == .drums || bay == .rigs)
 
-        ZStack(alignment: .top) {
-            // Dimmed backdrop over Zone 3 + Zone 4 (leaving Zone 1 & Zone 2 clickable)
-            Rectangle()
-                .fill(Color(red: 8 / 255.0, green: 8 / 255.0, blue: 7 / 255.0).opacity(0.75))
-                .frame(width: layout.stage.width, height: backdropHeight)
-                .contentShape(Rectangle())
-                .onTapGesture {
-                    viewModel.closeAllBays()
-                }
-                .position(
-                    x: layout.stage.midX - ox,
-                    y: backdropTop - oy + backdropHeight * 0.5
-                )
+        ZStack(alignment: .topLeading) {
+            // Only full-stage modals (Drums, Rigs) dim the background; TONEX top drop-downs
+            // leave the Amp Head 100% visible and directly touch-operable underneath!
+            if isFullModal {
+                let backdropTop = layout.ampHeadUnit.minY
+                let backdropHeight = max(layout.stage.maxY - backdropTop, 100)
+                Rectangle()
+                    .fill(Color(red: 8 / 255.0, green: 8 / 255.0, blue: 7 / 255.0).opacity(0.75))
+                    .frame(width: layout.stage.width, height: backdropHeight)
+                    .contentShape(Rectangle())
+                    .onTapGesture {
+                        viewModel.closeAllBays()
+                    }
+                    .position(
+                        x: layout.stage.midX - ox,
+                        y: backdropTop - oy + backdropHeight * 0.5
+                    )
+            }
 
             switch bay {
             case .gate:
-                let rect = AidaStageLayout.subRect(of: layout.ampHeadUnit, left: 0.025, top: 0.035, width: 0.950, height: 0.930)
+                let dropH: CGFloat = viewModel.gateAdvancedOpen
+                    ? min(214, layout.ampHeadUnit.height * 0.56)
+                    : min(126, layout.ampHeadUnit.height * 0.34)
                 AidaGateBayOverlay(viewModel: viewModel, layout: layout)
-                    .frame(width: rect.width, height: rect.height)
-                    .position(x: rect.midX - ox, y: rect.midY - oy)
+                    .frame(width: layout.stage.width, height: dropH)
+                    .shadow(color: .black.opacity(0.65), radius: 14, x: 0, y: 8)
+                    .position(x: layout.stage.midX - ox, y: dropTop + dropH * 0.5)
 
             case .delay:
-                let rect = AidaStageLayout.subRect(of: layout.ampHeadUnit, left: 0.025, top: 0.035, width: 0.950, height: 0.930)
+                let dropH: CGFloat = viewModel.delayAdvancedOpen
+                    ? min(224, layout.ampHeadUnit.height * 0.58)
+                    : min(132, layout.ampHeadUnit.height * 0.36)
                 AidaDelayBayOverlay(viewModel: viewModel, layout: layout)
-                    .frame(width: rect.width, height: rect.height)
-                    .position(x: rect.midX - ox, y: rect.midY - oy)
+                    .frame(width: layout.stage.width, height: dropH)
+                    .shadow(color: .black.opacity(0.65), radius: 14, x: 0, y: 8)
+                    .position(x: layout.stage.midX - ox, y: dropTop + dropH * 0.5)
 
             case .reverb:
-                let rect = AidaStageLayout.subRect(of: layout.ampHeadUnit, left: 0.025, top: 0.035, width: 0.950, height: 0.930)
+                let dropH: CGFloat = viewModel.reverbAdvancedOpen
+                    ? min(232, layout.ampHeadUnit.height * 0.60)
+                    : min(132, layout.ampHeadUnit.height * 0.36)
                 AidaReverbBayOverlay(viewModel: viewModel, layout: layout)
-                    .frame(width: rect.width, height: rect.height)
-                    .position(x: rect.midX - ox, y: rect.midY - oy)
+                    .frame(width: layout.stage.width, height: dropH)
+                    .shadow(color: .black.opacity(0.65), radius: 14, x: 0, y: 8)
+                    .position(x: layout.stage.midX - ox, y: dropTop + dropH * 0.5)
+
+            case .fineTune:
+                let dropH: CGFloat = min(132, layout.ampHeadUnit.height * 0.36)
+                AidaFineTuneDropDownOverlay(viewModel: viewModel, layout: layout)
+                    .frame(width: layout.stage.width, height: dropH)
+                    .shadow(color: .black.opacity(0.65), radius: 14, x: 0, y: 8)
+                    .position(x: layout.stage.midX - ox, y: dropTop + dropH * 0.5)
+
+            case .cabIR:
+                let dropH: CGFloat = min(124, layout.ampHeadUnit.height * 0.34)
+                AidaCabIrDropDownOverlay(viewModel: viewModel, layout: layout)
+                    .frame(width: layout.stage.width, height: dropH)
+                    .shadow(color: .black.opacity(0.65), radius: 14, x: 0, y: 8)
+                    .position(x: layout.stage.midX - ox, y: dropTop + dropH * 0.5)
 
             case .tuner:
-                let modalW = min(max(layout.stage.width * 0.52, 380), min(layout.stage.width - 24, 580))
-                let modalH = min(max(layout.stage.height * 0.72, 270), layout.stage.maxY - layout.topBar.maxY - 16)
-                let modalY = layout.topBar.maxY + (layout.stage.maxY - layout.topBar.maxY) * 0.5 - oy
+                let dropH: CGFloat = min(158, layout.ampHeadUnit.height * 0.42)
                 AidaTunerModalOverlay(viewModel: viewModel, layout: layout)
+                    .frame(width: layout.stage.width, height: dropH)
+                    .shadow(color: .black.opacity(0.65), radius: 14, x: 0, y: 8)
+                    .position(x: layout.stage.midX - ox, y: dropTop + dropH * 0.5)
+
+            case .standaloneSettings:
+                let modalW = min(max(layout.stage.width * 0.36, 350), min(layout.stage.width - 24, 460))
+                let modalH = min(286, layout.stage.maxY - layout.topBar.maxY - 24)
+                let topY = layout.topBar.maxY - oy + 6
+                let rightX = layout.stage.maxX - ox - 10
+                AidaStandaloneSettingsOverlay(viewModel: viewModel, standaloneAudio: standaloneAudio, layout: layout)
                     .frame(width: modalW, height: modalH)
-                    .position(x: layout.stage.midX - ox, y: modalY)
+                    .shadow(color: .black.opacity(0.70), radius: 16, x: 0, y: 10)
+                    .position(x: rightX - modalW * 0.5, y: topY + modalH * 0.5)
 
             case .drums:
                 let bayLeft = layout.ampHeadUnit.minX + layout.ampHeadUnit.width * 0.025
@@ -1218,14 +1273,6 @@ public struct AidaLandscapeAmpHeadView: View {
                 AidaDrumBayOverlay(viewModel: viewModel, layout: layout)
                     .frame(width: bayW, height: bayH)
                     .position(x: bayLeft - ox + bayW * 0.5, y: bayTop - oy + bayH * 0.5)
-
-            case .standaloneSettings:
-                let modalW = min(max(layout.stage.width * 0.48, 380), min(layout.stage.width - 24, 620))
-                let modalH = min(max(layout.ampHeadUnit.height * 0.96, 260), layout.stage.maxY - layout.ampHeadUnit.minY - 12)
-                let modalY = layout.ampHeadUnit.minY - oy + modalH * 0.5 + 6
-                AidaStandaloneSettingsOverlay(viewModel: viewModel, standaloneAudio: standaloneAudio, layout: layout)
-                    .frame(width: modalW, height: modalH)
-                    .position(x: layout.stage.midX - ox, y: modalY)
 
             case .rigs:
                 let modalW = min(max(layout.stage.width * 0.48, 380), min(layout.stage.width - 24, 580))
