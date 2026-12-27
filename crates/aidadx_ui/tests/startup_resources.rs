@@ -185,23 +185,25 @@ fn knob_cream_filmstrip_decodes_and_preserves_fixed_world_space_lighting() {
             KNOB_CREAM_FILMSTRIP.sheet_height
         )
     );
-    assert_eq!(KNOB_CREAM_FILMSTRIP.frame_count, 64);
+    assert_eq!(KNOB_CREAM_FILMSTRIP.frame_count, 81);
+    assert_eq!((KNOB_CREAM_FILMSTRIP.cols, KNOB_CREAM_FILMSTRIP.rows), (9, 9));
 
     // Check frame UV mapping at extremes and midpoint.
     let (idx0, uv0) = KNOB_CREAM_FILMSTRIP.frame_uv(0.0);
     let (idx_mid, _) = KNOB_CREAM_FILMSTRIP.frame_uv(0.5);
     let (idx_max, uv_max) = KNOB_CREAM_FILMSTRIP.frame_uv(1.0);
     assert_eq!(idx0, 0);
-    assert!(idx_mid == 31 || idx_mid == 32);
-    assert_eq!(idx_max, 63);
-    assert!(uv0[0] > 0.0 && uv0[1] > 0.0 && uv0[2] < 0.125 && uv0[3] < 0.125);
-    assert!(uv_max[0] > 0.875 && uv_max[1] > 0.875 && uv_max[2] < 1.0 && uv_max[3] < 1.0);
+    assert_eq!(idx_mid, 40);
+    assert_eq!(idx_max, 80);
+    let cell = 1.0 / 9.0;
+    assert!(uv0[0] > 0.0 && uv0[1] > 0.0 && uv0[2] < cell && uv0[3] < cell);
+    assert!(uv_max[0] > 1.0 - cell && uv_max[1] > 1.0 - cell && uv_max[2] < 1.0 && uv_max[3] < 1.0);
 
-    // Verify fixed top-left studio lighting across -135°, 0°, and +135°:
-    // the upper-left quadrant of each knob cell must have higher mean luminance than the
-    // lower-right quadrant, proving shadows & highlights stay anchored in world space.
+    // Verify fixed top studio lighting across -135°, 0°, and +135°:
+    // the upper half of each knob cell must have higher mean luminance than the
+    // lower half, proving shadows & highlights stay anchored in world space.
     let fs = KNOB_CREAM_FILMSTRIP.frame_size;
-    for frame_idx in [0u32, 31, 63] {
+    for frame_idx in [0u32, 40, 80] {
         let col = frame_idx % KNOB_CREAM_FILMSTRIP.cols;
         let row = frame_idx / KNOB_CREAM_FILMSTRIP.cols;
         let ox = col * fs;
@@ -210,36 +212,36 @@ fn knob_cream_filmstrip_decodes_and_preserves_fixed_world_space_lighting() {
         // Cell corner must be transparent cutout.
         assert_eq!(sheet.pixel(ox, oy)[3], 0);
 
-        let mut tl_sum = 0.0_f64;
-        let mut tl_cnt = 0u64;
-        let mut br_sum = 0.0_f64;
-        let mut br_cnt = 0u64;
+        let mut top_sum = 0.0_f64;
+        let mut top_cnt = 0u64;
+        let mut bot_sum = 0.0_f64;
+        let mut bot_cnt = 0u64;
 
-        for dy in 12..(fs - 12) {
-            for dx in 12..(fs - 12) {
+        for dy in 24..(fs - 24) {
+            for dx in 24..(fs - 24) {
                 let px = sheet.pixel(ox + dx, oy + dy);
-                if px[3] < 200 {
+                if px[3] < 220 {
                     continue;
                 }
                 let lum = 0.299 * px[0] as f64 + 0.587 * px[1] as f64 + 0.114 * px[2] as f64;
                 // Exclude the dark black pointer bar & triangle inlay so we measure the Bakelite lighting.
-                if lum < 90.0 {
+                if lum < 115.0 {
                     continue;
                 }
-                if dx < fs / 2 && dy < fs / 2 {
-                    tl_sum += lum;
-                    tl_cnt += 1;
-                } else if dx >= fs / 2 && dy >= fs / 2 {
-                    br_sum += lum;
-                    br_cnt += 1;
+                if dy < fs / 2 {
+                    top_sum += lum;
+                    top_cnt += 1;
+                } else {
+                    bot_sum += lum;
+                    bot_cnt += 1;
                 }
             }
         }
-        let tl_mean = tl_sum / tl_cnt.max(1) as f64;
-        let br_mean = br_sum / br_cnt.max(1) as f64;
+        let top_mean = top_sum / top_cnt.max(1) as f64;
+        let bot_mean = bot_sum / bot_cnt.max(1) as f64;
         assert!(
-            tl_mean > br_mean + 3.0,
-            "frame {frame_idx}: top-left mean luminance ({tl_mean:.1}) should exceed bottom-right ({br_mean:.1})"
+            top_mean > bot_mean + 3.0,
+            "frame {frame_idx}: top half mean luminance ({top_mean:.1}) should exceed bottom half ({bot_mean:.1})"
         );
     }
 }

@@ -949,7 +949,8 @@ public struct AidaLandscapeAmpHeadView: View {
                     dialSize: knobDialSize,
                     compactMode: true,
                     tooltipOnlyReadout: true,
-                    hideBottomLabel: true
+                    hideBottomLabel: true,
+                    style: .creamBakelite
                 )
                 .position(x: kx, y: controlCy)
 

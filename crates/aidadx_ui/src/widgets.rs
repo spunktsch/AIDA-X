@@ -181,29 +181,18 @@ impl<'a> AidaKnob<'a> {
             model.params.bypass,
         );
 
-        // 2. Stationary dark anodized collar & directional studio drop shadow (matches top-left key light)
+        // 2. Stationary dark anodized collar behind knob body
         let body_size = dial_size * 0.84;
         let body_radius = body_size * 0.5;
-        // Soft outer penumbra + tight contact shadow offset toward bottom-right
-        ui.painter().circle_filled(
-            dial_center + Vec2::new(2.2 * scale, 4.6 * scale),
-            body_radius * 0.99,
-            Color32::from_black_alpha(if locked { 70 } else { 125 }),
-        );
-        ui.painter().circle_filled(
-            dial_center + Vec2::new(1.0 * scale, 2.4 * scale),
-            body_radius * 0.95,
-            Color32::from_black_alpha(if locked { 100 } else { 185 }),
-        );
         ui.painter().circle_filled(
             dial_center,
-            body_radius * 0.94,
+            body_radius * 0.90,
             Color32::from_rgb(0x12, 0x0F, 0x0A),
         );
 
-        // 3. 64-frame 3D-lit cream Bakelite filmstrip (`knob-cream-filmstrip.png`) with fixed
-        //    world-space top-left studio lighting, raymarched flute shadows, and recessed pointer.
-        //    Falls back to rotated single plate if a custom PlateTextureSet omitted the filmstrip.
+        // 3. 81-frame (9×9, 256×256/frame) zero-averaging harmonic-delit cream Bakelite sprite sheet
+        //    (`knob-cream-strip.png`) with stationary studio lighting & directional cast shadow (0% CPU).
+        //    Falls back to rotated single plate if a custom PlateTextureSet omitted the strip.
         let tint = if locked {
             Color32::from_rgba_unmultiplied(128, 125, 118, 112)
         } else {
@@ -224,30 +213,6 @@ impl<'a> AidaKnob<'a> {
                 angle,
                 tint,
             );
-
-            // 4. Fallback stationary world-space rim arcs when filmstrip is unavailable
-            if !locked {
-                let rim_r = body_radius * 0.955;
-                draw_arc_stroke(
-                    ui.painter(),
-                    dial_center,
-                    rim_r,
-                    -165.0_f32.to_radians(),
-                    -25.0_f32.to_radians(),
-                    Stroke::new(
-                        (1.2 * scale).max(0.8),
-                        Color32::from_rgba_unmultiplied(255, 252, 240, 36),
-                    ),
-                );
-                draw_arc_stroke(
-                    ui.painter(),
-                    dial_center,
-                    rim_r,
-                    15.0_f32.to_radians(),
-                    155.0_f32.to_radians(),
-                    Stroke::new((1.8 * scale).max(1.0), Color32::from_black_alpha(78)),
-                );
-            }
         }
 
         // Note: Active/focused feedback is communicated by the floating Acid-Lime live-value pill
@@ -2072,15 +2037,17 @@ fn draw_tonex_bottom_level_knob(
     );
     let angle = start_rad + sweep_rad * norm;
     let p0 = Pos2::new(c.x + angle.cos() * (cap_r * 0.22), c.y + angle.sin() * (cap_r * 0.22));
+    let p_mid = Pos2::new(c.x + angle.cos() * (cap_r * 0.54), c.y + angle.sin() * (cap_r * 0.54));
     let p1 = Pos2::new(c.x + angle.cos() * (cap_r * 0.84), c.y + angle.sin() * (cap_r * 0.84));
+    painter.line_segment([p0, p_mid], Stroke::new(1.8_f32, SILKSCREEN_IVORY.to_color32()));
     painter.line_segment(
-        [p0, p1],
+        [p_mid, p1],
         Stroke::new(
-            2.1_f32,
+            2.3_f32,
             if resp.hovered() || resp.dragged() {
                 ACID_LIME_BRIGHT.to_color32()
             } else {
-                SILKSCREEN_IVORY.to_color32()
+                ACID_LIME.to_color32()
             },
         ),
     );
@@ -3136,26 +3103,30 @@ fn paint_tonex_arc_knob(
         );
     }
 
-    // Crisp pointer line
+    // Crisp pointer stem + glowing neon accent tip (unified across Desktop & iOS dark knobs)
     let ptr_angle = start_rad + sweep_rad * norm.clamp(0.0, 1.0);
     let p0 = Pos2::new(
         center.x + ptr_angle.cos() * (r * 0.22),
         center.y + ptr_angle.sin() * (r * 0.22),
     );
+    let p_mid = Pos2::new(
+        center.x + ptr_angle.cos() * (r * 0.54),
+        center.y + ptr_angle.sin() * (r * 0.54),
+    );
     let p1 = Pos2::new(
-        center.x + ptr_angle.cos() * (r * 0.78),
-        center.y + ptr_angle.sin() * (r * 0.78),
+        center.x + ptr_angle.cos() * (r * 0.80),
+        center.y + ptr_angle.sin() * (r * 0.80),
     );
     painter.line_segment(
-        [p0, p1],
+        [p0, p_mid],
         Stroke::new(
-            if is_primary { 2.4_f32 } else { 2.0_f32 },
-            if hovered_or_dragged {
-                accent
-            } else {
-                SILKSCREEN_IVORY.to_color32()
-            },
+            if is_primary { 2.2_f32 } else { 1.8_f32 },
+            SILKSCREEN_IVORY.to_color32(),
         ),
+    );
+    painter.line_segment(
+        [p_mid, p1],
+        Stroke::new(if is_primary { 2.6_f32 } else { 2.2_f32 }, accent),
     );
 
     // Label strictly below the knob ring (zero collision!)
@@ -6902,6 +6873,7 @@ pub(crate) fn paint_circular_textured_disc(
     painter.add(Shape::mesh(mesh));
 }
 
+#[allow(dead_code)]
 fn draw_arc_stroke(
     painter: &egui::Painter,
     center: Pos2,
@@ -7950,23 +7922,61 @@ fn draw_drum_bay_row1_header(
     }
     x += rate_rect.width() + gap;
 
-    // Right-aligned: [SRC: MIDI/GRID (when MIDI loaded)] [GRID | MIDI | MIXER] [CLOSE]
-    let close_w = if compact { 54.0 } else { 62.0 };
+    // Right-aligned: [SRC: MIDI/GRID (when MIDI loaded)] [GRID | MIDI | MIXER] [X]
+    let close_w = h;
     let close_rect = Rect::from_min_size(
         Pos2::new(rect.right() - close_w, rect.top()),
         Vec2::new(close_w, h),
     );
-    let close_resp = draw_drum_pill_btn(
-        ui,
+    let close_resp = ui
+        .interact(
+            close_rect,
+            Id::new("drum_bay_close"),
+            Sense::click().union(Sense::focusable_noninteractive()),
+        )
+        .on_hover_text("Close Drum Sequencer Bay (Esc) — groove keeps playing");
+    ui.painter().rect_filled(
         close_rect,
-        Id::new("drum_bay_close"),
-        "CLOSE",
-        false,
-        SILKSCREEN_IVORY.to_color32(),
-        SLOT_RECESS.to_color32(),
-        false,
-        false,
-        "Close Drum Sequencer Bay (Esc) — groove keeps playing",
+        Rounding::same(4.0),
+        if close_resp.hovered() {
+            Color32::from_rgb(0x2D, 0x2E, 0x29)
+        } else {
+            SLOT_RECESS.to_color32()
+        },
+    );
+    ui.painter().rect_stroke(
+        close_rect,
+        Rounding::same(4.0),
+        Stroke::new(
+            1.0_f32,
+            if close_resp.hovered() {
+                SLOT_BORDER_HOVER.to_color32()
+            } else {
+                SLOT_BORDER.to_color32()
+            },
+        ),
+    );
+    if close_resp.has_focus() {
+        ui.painter().rect_stroke(
+            close_rect.expand(1.5),
+            Rounding::same(5.0),
+            Stroke::new(1.5_f32, ACID_LIME_BRIGHT.to_color32()),
+        );
+    }
+    let xc = close_rect.center();
+    let xr = 4.5_f32;
+    let x_col = if close_resp.hovered() {
+        SILKSCREEN_IVORY.to_color32()
+    } else {
+        SILKSCREEN_MUTED.to_color32()
+    };
+    ui.painter().line_segment(
+        [Pos2::new(xc.x - xr, xc.y - xr), Pos2::new(xc.x + xr, xc.y + xr)],
+        Stroke::new(1.5_f32, x_col),
+    );
+    ui.painter().line_segment(
+        [Pos2::new(xc.x + xr, xc.y - xr), Pos2::new(xc.x - xr, xc.y + xr)],
+        Stroke::new(1.5_f32, x_col),
     );
     if drum_btn_activated(ui, &close_resp) {
         model.set_drum_bay_open(false, sink);
@@ -10479,21 +10489,16 @@ fn draw_drum_bus_knob(
         center.x + ptr_angle.cos() * (r * 0.22),
         center.y + ptr_angle.sin() * (r * 0.22),
     );
+    let p_mid = Pos2::new(
+        center.x + ptr_angle.cos() * (r * 0.54),
+        center.y + ptr_angle.sin() * (r * 0.54),
+    );
     let p1 = Pos2::new(
-        center.x + ptr_angle.cos() * (r * 0.78),
-        center.y + ptr_angle.sin() * (r * 0.78),
+        center.x + ptr_angle.cos() * (r * 0.82),
+        center.y + ptr_angle.sin() * (r * 0.82),
     );
-    painter.line_segment(
-        [p0, p1],
-        Stroke::new(
-            2.0_f32,
-            if resp.hovered() || resp.dragged() {
-                accent
-            } else {
-                SILKSCREEN_IVORY.to_color32()
-            },
-        ),
-    );
+    painter.line_segment([p0, p_mid], Stroke::new(1.7_f32, SILKSCREEN_IVORY.to_color32()));
+    painter.line_segment([p_mid, p1], Stroke::new(2.2_f32, accent));
 
     // Right stacked label + tabular mono readout (zero vertical collision even at 960x540!)
     let text_left = center.x + arc_r + 6.5;

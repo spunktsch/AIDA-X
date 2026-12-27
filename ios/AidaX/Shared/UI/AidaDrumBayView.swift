@@ -254,19 +254,19 @@ public struct AidaDrumBayOverlay: View {
             .background(AidaTheme.slotRecess, in: RoundedRectangle(cornerRadius: 4))
             .overlay(RoundedRectangle(cornerRadius: 4).strokeBorder(AidaTheme.slotBorder, lineWidth: 1))
 
-            // CLOSE
+            // Close (X)
             Button {
                 viewModel.closeAllBays()
             } label: {
-                Text("CLOSE")
-                    .font(AidaTheme.compactSilkscreenFont(compact ? 9.5 : 10.5, weight: .bold))
+                Image(systemName: "xmark")
+                    .font(.system(size: compact ? 10.5 : 12.0, weight: .semibold))
                     .foregroundStyle(AidaTheme.silkscreenIvory)
-                    .padding(.horizontal, compact ? 6 : 8)
-                    .frame(height: rowH)
+                    .frame(width: rowH, height: rowH)
                     .background(AidaTheme.slotRecess, in: RoundedRectangle(cornerRadius: 4))
                     .overlay(RoundedRectangle(cornerRadius: 4).strokeBorder(AidaTheme.slotBorder, lineWidth: 1))
             }
             .buttonStyle(.plain)
+            .accessibilityLabel("Close")
         }
     }
 
@@ -1231,8 +1231,17 @@ public struct AidaDrumStageView: View {
                         .toolbar {
                             if let onDismiss {
                                 ToolbarItem(placement: .topBarTrailing) {
-                                    Button("Done") { onDismiss() }
-                                        .foregroundStyle(AidaTheme.acidLimeFocus)
+                                    Button {
+                                        onDismiss()
+                                    } label: {
+                                        Image(systemName: "xmark")
+                                            .font(.system(size: 13, weight: .semibold))
+                                            .foregroundStyle(AidaTheme.silkscreenIvory)
+                                            .frame(width: 30, height: 30)
+                                            .background(AidaTheme.slotRecess, in: RoundedRectangle(cornerRadius: 6))
+                                            .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(AidaTheme.slotBorder, lineWidth: 1))
+                                    }
+                                    .accessibilityLabel("Close")
                                 }
                             }
                         }

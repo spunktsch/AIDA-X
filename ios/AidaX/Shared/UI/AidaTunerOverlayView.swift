@@ -52,14 +52,18 @@ public struct AidaTunerOverlayView: View {
                         .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(AidaTheme.slotBorder, lineWidth: 1))
                 }
                 Spacer()
-                Button("Done") {
+                Button {
                     onDismiss()
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(AidaTheme.silkscreenIvory)
+                        .frame(width: 44, height: 44)
+                        .background(AidaTheme.slotRecess, in: RoundedRectangle(cornerRadius: 8))
+                        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(AidaTheme.slotBorder, lineWidth: 1))
                 }
-                .font(AidaTheme.silkscreenFont(13, weight: .bold))
-                .foregroundStyle(AidaTheme.acidLimeFocus)
-                .frame(minWidth: 68, minHeight: 44)
-                .background(AidaTheme.pillActiveOlive, in: RoundedRectangle(cornerRadius: 10))
-                .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(AidaTheme.acidLimeFocus, lineWidth: 1))
+                .buttonStyle(.plain)
+                .accessibilityLabel("Close")
             }
 
             // Needle / Strobe Mode & Accidentals (# / b)

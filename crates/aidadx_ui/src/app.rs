@@ -157,7 +157,17 @@ impl PlateTextureSet {
             handles.push(handle);
         }
 
-        let filmstrip = crate::assets::decode_knob_cream_filmstrip()?;
+        let mut filmstrip = crate::assets::decode_knob_cream_filmstrip()?;
+        let max_side = ctx.input(|i| i.max_texture_side).max(2048);
+        if (filmstrip.width as usize) > max_side || (filmstrip.height as usize) > max_side {
+            if let Some(fitted) = filmstrip
+                .generate_mipmaps()
+                .into_iter()
+                .find(|m| (m.width as usize) <= max_side && (m.height as usize) <= max_side)
+            {
+                filmstrip = fitted;
+            }
+        }
         let filmstrip_img = ColorImage::from_rgba_unmultiplied(
             [filmstrip.width as usize, filmstrip.height as usize],
             &filmstrip.pixels,
