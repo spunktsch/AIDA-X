@@ -55,15 +55,19 @@ use crate::model::{
     REVERB_MOD_EQ_KNOBS, REVERB_SHAPE_KNOBS, STANDALONE_BUFFER_SIZES, TUNER_REF_A4_STEP_HZ,
 };
 use crate::theme::{
-    self, gate_state_color, meter_color_rgba, reverb_era_colors, LogicalRect, StageLayout,
-    ACID_LIME, ACID_LIME_BRIGHT, BAR_BORDER, DELAY_ACTIVE_FILL, DELAY_HOST_SYNC_ACCENT,
-    DELAY_HOST_SYNC_FILL, DELAY_LED_ON, DELAY_PULSE_CORE, DELAY_SELF_OSC_WARN, DIAL_NUMERAL_STROKE,
-    DIAL_TICK_MINOR, DRUM_HOST_SYNC_ACCENT, DRUM_HOST_SYNC_FILL, DRUM_MUTE_RED, DRUM_SOLO_AMBER,
-    DRUM_STEP_ACCENT, DRUM_STEP_GHOST, DRUM_STEP_NORMAL, FOOTER_CHARCOAL,
-    GATE_GR_FILL_DEEP, GATE_GR_FILL_START, GATE_KEY_RING, GATE_THRESH_MARKER, HEADER_CHARCOAL,
-    METER_GREEN, METER_RED, METER_UNLIT, METER_WELL, PILL_ACTIVE_OLIVE, PILL_BORDER, PILL_SURFACE,
-    SIGNAL_WIRE_OLIVE, SILKSCREEN_BRASS, SILKSCREEN_IVORY, SILKSCREEN_MUTED, SLOT_BORDER, SLOT_BORDER_HOVER, SLOT_RECESS, STAGE_OBSIDIAN, TUNER_AMBER, TUNER_CRIMSON,
-    TUNER_HOLD_DIM, TUNER_IN_TUNE, TUNER_MUTE_CRIMSON_BG,
+    self, gate_state_color, meter_color_rgba, reverb_era_colors, LogicalRect, RgbaColor,
+    StageLayout, ACID_LIME, ACID_LIME_BRIGHT, BAR_BORDER, BLOCK_AMP_COLOR, BLOCK_AMP_FILL,
+    BLOCK_CAB_COLOR, BLOCK_CAB_FILL, BLOCK_DELAY_COLOR, BLOCK_DELAY_FILL, BLOCK_EQ_COLOR,
+    BLOCK_EQ_FILL, BLOCK_GATE_COLOR, BLOCK_GATE_FILL, BLOCK_REVERB_COLOR, BLOCK_REVERB_FILL,
+    DELAY_ACTIVE_FILL, DELAY_HOST_SYNC_ACCENT, DELAY_HOST_SYNC_FILL, DELAY_LED_ON,
+    DELAY_PULSE_CORE, DELAY_SELF_OSC_WARN, DIAL_NUMERAL_STROKE, DIAL_TICK_MINOR,
+    DRUM_HOST_SYNC_ACCENT, DRUM_HOST_SYNC_FILL, DRUM_MUTE_RED, DRUM_SOLO_AMBER, DRUM_STEP_ACCENT,
+    DRUM_STEP_GHOST, DRUM_STEP_NORMAL, FOOTER_CHARCOAL, GATE_GR_FILL_DEEP, GATE_GR_FILL_START,
+    GATE_KEY_RING, GATE_THRESH_MARKER, HEADER_CHARCOAL, METER_GREEN, METER_RED, METER_UNLIT,
+    METER_WELL, PILL_ACTIVE_OLIVE, PILL_BORDER, PILL_SURFACE, SIGNAL_WIRE_OLIVE, SILKSCREEN_BRASS,
+    SILKSCREEN_IVORY, SILKSCREEN_MUTED, SLOT_BORDER, SLOT_BORDER_HOVER, SLOT_RECESS,
+    STAGE_OBSIDIAN, TUNER_AMBER, TUNER_CRIMSON, TUNER_HOLD_DIM, TUNER_IN_TUNE,
+    TUNER_MUTE_CRIMSON_BG,
 };
 
 // ==================== 1. AIDA KNOB ====================
@@ -771,6 +775,8 @@ impl<'a> AidaSignalChainStrip<'a> {
             Id::new("chain_neural_amp"),
             "NEURAL AMP",
             global_on && !model.params.net_bypass,
+            BLOCK_AMP_COLOR,
+            BLOCK_AMP_FILL,
             ParameterIndex::NETBYPASS,
             model,
             sink,
@@ -782,6 +788,8 @@ impl<'a> AidaSignalChainStrip<'a> {
             Id::new("chain_tone_eq"),
             model.tone_eq_node_label(),
             global_on && !model.params.eq_bypass,
+            BLOCK_EQ_COLOR,
+            BLOCK_EQ_FILL,
             ParameterIndex::EQBYPASS,
             model,
             sink,
@@ -793,6 +801,8 @@ impl<'a> AidaSignalChainStrip<'a> {
             Id::new("chain_cab_ir"),
             "CAB IR",
             global_on && !model.params.cabsim_bypass,
+            BLOCK_CAB_COLOR,
+            BLOCK_CAB_FILL,
             ParameterIndex::CABSIMBYPASS,
             model,
             sink,
@@ -4505,18 +4515,12 @@ fn draw_gate_chain_pill(
     );
 
     let fill = if engaged {
-        PILL_ACTIVE_OLIVE.to_color32()
+        BLOCK_GATE_FILL.to_color32()
     } else {
         PILL_SURFACE.to_color32()
     };
-    let border = if model.gate_bay_open {
-        ACID_LIME_BRIGHT.to_color32()
-    } else if engaged {
-        if model.gate_state == GateState::HoldRelease {
-            TUNER_AMBER.to_color32()
-        } else {
-            ACID_LIME.to_color32()
-        }
+    let border = if model.gate_bay_open || engaged {
+        BLOCK_GATE_COLOR.to_color32()
     } else if power_resp.hovered() || body_resp.hovered() {
         SLOT_BORDER_HOVER.to_color32()
     } else {
@@ -5379,27 +5383,28 @@ fn draw_reverb_chain_pill(
         Sense::click().union(Sense::focusable_noninteractive()),
     );
 
-    // Tail activity Acid-Lime glow halo (active during reverb processing & TRAILS decay)
+    // Tail activity Magenta glow halo (active during reverb processing & TRAILS decay)
     if tail_glow > 0.02 {
+        let [r, g, b, _] = BLOCK_REVERB_COLOR.0;
         ui.painter().rect_stroke(
             rect.expand(1.5),
             Rounding::same(7.0),
             Stroke::new(
                 1.4 + tail_glow * 1.4,
-                Color32::from_rgba_unmultiplied(0x9E, 0xF9, 0x02, (tail_glow * 150.0) as u8),
+                Color32::from_rgba_unmultiplied(r, g, b, (tail_glow * 150.0) as u8),
             ),
         );
     }
 
     let fill = if engaged {
-        PILL_ACTIVE_OLIVE.to_color32()
+        BLOCK_REVERB_FILL.to_color32()
     } else {
         PILL_SURFACE.to_color32()
     };
     let border = if model.reverb_bay_open {
         era_accent
     } else if engaged {
-        ACID_LIME.to_color32()
+        BLOCK_REVERB_COLOR.to_color32()
     } else if power_resp.hovered() || body_resp.hovered() {
         SLOT_BORDER_HOVER.to_color32()
     } else {
@@ -6070,27 +6075,26 @@ fn draw_delay_chain_pill(
         Sense::click().union(Sense::focusable_noninteractive()),
     );
 
-    // Tail activity Acid-Lime glow halo (active during delay processing & TRAILS decay)
+    // Tail activity Cyan glow halo (active during delay processing & TRAILS decay)
     if tail_glow > 0.02 {
+        let [r, g, b, _] = BLOCK_DELAY_COLOR.0;
         ui.painter().rect_stroke(
             rect.expand(1.5),
             Rounding::same(7.0),
             Stroke::new(
                 1.4 + tail_glow * 1.4,
-                Color32::from_rgba_unmultiplied(0x9E, 0xF9, 0x02, (tail_glow * 150.0) as u8),
+                Color32::from_rgba_unmultiplied(r, g, b, (tail_glow * 150.0) as u8),
             ),
         );
     }
 
     let fill = if engaged {
-        PILL_ACTIVE_OLIVE.to_color32()
+        BLOCK_DELAY_FILL.to_color32()
     } else {
         PILL_SURFACE.to_color32()
     };
-    let border = if model.delay_bay_open {
-        DELAY_PULSE_CORE.to_color32()
-    } else if engaged {
-        DELAY_LED_ON.to_color32()
+    let border = if model.delay_bay_open || engaged {
+        BLOCK_DELAY_COLOR.to_color32()
     } else if power_resp.hovered() || body_resp.hovered() {
         SLOT_BORDER_HOVER.to_color32()
     } else {
@@ -6534,6 +6538,7 @@ fn draw_silkscreen_stroke_numeral(
 }
 
 #[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)]
 fn draw_stage_toggle_pill(
     ui: &mut Ui,
     layout: &StageLayout,
@@ -6541,6 +6546,8 @@ fn draw_stage_toggle_pill(
     id: Id,
     label: &str,
     active: bool,
+    accent: RgbaColor,
+    active_fill: RgbaColor,
     param: ParameterIndex,
     model: &mut UiModel,
     sink: &mut dyn ParamEditSink,
@@ -6560,10 +6567,10 @@ fn draw_stage_toggle_pill(
 
     let (bg, border, text_col, led_col) = if active {
         (
-            PILL_ACTIVE_OLIVE.to_color32(),
-            ACID_LIME.to_color32(),
+            active_fill.to_color32(),
+            accent.to_color32(),
             SILKSCREEN_IVORY.to_color32(),
-            ACID_LIME_BRIGHT.to_color32(),
+            accent.to_color32(),
         )
     } else {
         (
