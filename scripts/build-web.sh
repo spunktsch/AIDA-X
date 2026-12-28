@@ -59,7 +59,7 @@ OUT_DIR="$REPO_ROOT/dist/web-${VARIANT}-${SIMD_SUFFIX}"
 rm -rf "$OUT_DIR"
 mkdir -p "$OUT_DIR/dsp" "$OUT_DIR/pkg"
 
-DSP_EXPORTS='["_aidax_web_dsp_alloc","_aidax_web_dsp_dealloc","_aidax_web_dsp_create","_aidax_web_dsp_destroy","_aidax_web_dsp_prepare","_aidax_web_dsp_reset","_aidax_web_dsp_set_param","_aidax_web_dsp_get_param","_aidax_web_dsp_set_bypass","_aidax_web_dsp_load_model_bytes","_aidax_web_dsp_load_cabinet_bytes","_aidax_web_dsp_process_stereo","_aidax_web_dsp_meter_in","_aidax_web_dsp_meter_out","_aidax_web_dsp_model_input_size","_aidax_web_dsp_last_error_ptr","_aidax_web_dsp_last_error_len"]'
+DSP_EXPORTS='["_aidax_web_dsp_alloc","_aidax_web_dsp_dealloc","_aidax_web_dsp_create","_aidax_web_dsp_destroy","_aidax_web_dsp_prepare","_aidax_web_dsp_reset","_aidax_web_dsp_set_param","_aidax_web_dsp_get_param","_aidax_web_dsp_set_extended_param","_aidax_web_dsp_get_extended_param","_aidax_web_dsp_set_internal_bpm","_aidax_web_dsp_set_bypass","_aidax_web_dsp_load_model_bytes","_aidax_web_dsp_load_cabinet_bytes","_aidax_web_dsp_process_stereo","_aidax_web_dsp_meter_in","_aidax_web_dsp_meter_out","_aidax_web_dsp_delay_tail_level","_aidax_web_dsp_reverb_tail_level","_aidax_web_dsp_reverb2_tail_level","_aidax_web_dsp_gate_gr_db","_aidax_web_dsp_gate_state","_aidax_web_dsp_model_input_size","_aidax_web_dsp_last_error_ptr","_aidax_web_dsp_last_error_len"]'
 
 echo "==> [1/4] Building & linking aidadx_web_dsp (wasm32-unknown-emscripten, standalone reactor, ${SIMD_SUFFIX})"
 RUSTFLAGS="$RUSTFLAGS_EXTRA" cargo build -p aidadx_web_dsp \

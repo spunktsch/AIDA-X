@@ -12,7 +12,11 @@ fn ios_bundle_omits_web_woff2_slices_and_exports_valid_xcassets_catalog() {
         stats.fonts_woff2_bytes, 0,
         "iOS build must omit Web-only WOFF2 font slices"
     );
-    assert_eq!(stats.plates_bytes, 2_820_966);
+    let expected_plates_bytes: usize = PlateAssetId::ALL
+        .iter()
+        .map(|id| id.descriptor().png_bytes.len())
+        .sum();
+    assert_eq!(stats.plates_bytes, expected_plates_bytes);
     assert_eq!(stats.fonts_ttf_bytes, 265_068);
     assert!(
         (13_932..=14_500).contains(&stats.svgs_bytes),

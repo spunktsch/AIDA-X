@@ -230,7 +230,7 @@ public struct AidaAmpHeadView: View {
         }
     }
 
-    // MARK: - Zone 2: Full-Width 6-Pill Signal-Chain Strip (ZERO Horizontal Scroll)
+    // MARK: - Zone 2: Full-Width 7-Pill Signal-Chain Strip (MOD Dwarf Palette, ZERO Horizontal Scroll)
 
     private func portraitSignalChainStrip(compact: Bool, isIpadPortrait: Bool) -> some View {
         let eqPre = viewModel.plainValue(.eqPos) > 0.5
@@ -241,7 +241,8 @@ public struct AidaAmpHeadView: View {
                 (.amp, "AMP"),
                 (.cab, "CAB"),
                 (.delay, "DLY"),
-                (.reverb, "REV")
+                (.reverb, isIpadPortrait ? "REV 1" : "R1"),
+                (.reverb2, isIpadPortrait ? "REV 2" : "R2")
             ]
             : [
                 (.gate, "GATE"),
@@ -249,7 +250,8 @@ public struct AidaAmpHeadView: View {
                 (.eq, "EQ"),
                 (.cab, "CAB"),
                 (.delay, "DLY"),
-                (.reverb, "REV")
+                (.reverb, isIpadPortrait ? "REV 1" : "R1"),
+                (.reverb2, isIpadPortrait ? "REV 2" : "R2")
             ]
         let pillH: CGFloat = compact ? 32 : (isIpadPortrait ? 40 : 36)
 
@@ -263,17 +265,13 @@ public struct AidaAmpHeadView: View {
                     case .cab: return viewModel.activeBay == .cabIR
                     case .delay: return viewModel.activeBay == .delay
                     case .reverb: return viewModel.activeBay == .reverb
+                    case .reverb2: return viewModel.activeBay == .reverb2
                     case .amp: return viewModel.activeBay == nil
                     }
                 }()
-                let ledColor: Color = {
-                    if isBypassed { return AidaTheme.pillBypassedLed }
-                    if block == .reverb { return viewModel.activeReverbEraColor }
-                    if block == .gate && viewModel.gateGainReductionNormalized > 0.08 { return AidaTheme.warnAmber }
-                    return AidaTheme.acidLimeFocus
-                }()
-                let activeFill: Color = block == .reverb ? viewModel.activeReverbEraFill : AidaTheme.pillActiveOlive
-                let activeStroke: Color = block == .reverb ? viewModel.activeReverbEraColor : AidaTheme.pillActiveStroke
+                let ledColor: Color = isBypassed ? AidaTheme.pillBypassedLed : block.dwarfAccentColor
+                let activeFill: Color = block.dwarfActiveFill
+                let activeStroke: Color = block.dwarfAccentColor
 
                 Button {
                     AidaHaptics.lightTap()
@@ -291,6 +289,8 @@ public struct AidaAmpHeadView: View {
                         viewModel.toggleBay(.delay)
                     case .reverb:
                         viewModel.toggleBay(.reverb)
+                    case .reverb2:
+                        viewModel.toggleBay(.reverb2)
                     }
                 } label: {
                     HStack(spacing: isIpadPortrait ? 5 : 3) {
@@ -732,7 +732,8 @@ public struct AidaAmpHeadView: View {
             case .gate: return ("NOISE GATE", .gate)
             case .cabIR: return ("CAB IR & SPATIAL", .cab)
             case .delay: return ("STEREO DELAY", .delay)
-            case .reverb: return ("STUDIO REVERB", .reverb)
+            case .reverb: return ("REVERB 1 · AETHER", .reverb)
+            case .reverb2: return ("REVERB 2 · TAJ MAHAL", .reverb2)
             case .fineTune: return ("FINE-TUNE & EQ FREQ", .eq)
             default: return ("SETTINGS", nil)
             }
@@ -802,6 +803,8 @@ public struct AidaAmpHeadView: View {
                         AidaDelayStageView(viewModel: viewModel, isWide: isIpadPortrait, isCompact: !isIpadPortrait, embedded: true)
                     case .reverb:
                         AidaReverbStageView(viewModel: viewModel, isWide: isIpadPortrait, isCompact: !isIpadPortrait, embedded: true)
+                    case .reverb2:
+                        portraitReverb2DropdownBody(isIpadPortrait: isIpadPortrait)
                     case .fineTune:
                         portraitFineTuneDropdownBody()
                     default:
@@ -817,6 +820,56 @@ public struct AidaAmpHeadView: View {
             Rectangle().fill(AidaTheme.acidLimeFocus.opacity(0.75)).frame(height: 1.5)
         }
         .shadow(color: .black.opacity(0.78), radius: 18, x: 0, y: 12)
+    }
+
+    private func portraitReverb2DropdownBody(isIpadPortrait: Bool) -> some View {
+        let active = !viewModel.isBlockBypassed(.reverb2)
+        let accent = active ? AidaTheme.blockReverb2 : AidaTheme.silkscreenMuted
+        let fill = active ? AidaTheme.blockReverb2Fill : AidaTheme.pillSurface
+        let knobSz: CGFloat = isIpadPortrait ? 46 : 38
+
+        return VStack(spacing: 10) {
+            HStack(spacing: 8) {
+                Menu {
+                    ForEach(AidaTajMahalPreset.allCases) { preset in
+                        Button(preset.rawValue) {
+                            viewModel.applyReverb2Preset(preset)
+                        }
+                    }
+                } label: {
+                    HStack(spacing: 4) {
+                        Text("PRESETS")
+                            .font(AidaTheme.compactMonoFont(10.5))
+                            .foregroundStyle(AidaTheme.silkscreenIvory)
+                        Image(systemName: "chevron.down")
+                            .font(.system(size: 8.5, weight: .bold))
+                            .foregroundStyle(AidaTheme.silkscreenBrass)
+                    }
+                    .padding(.horizontal, 9)
+                    .frame(height: 26)
+                    .background(AidaTheme.slotRecess, in: RoundedRectangle(cornerRadius: 5))
+                    .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(AidaTheme.slotBorder, lineWidth: 1))
+                }
+                Spacer()
+                AidaExtTogglePill(viewModel: viewModel, address: AidaExtParamAddr.reverb2Vintage, label: "VINTAGE", activeColor: accent, activeFill: fill)
+                AidaExtTogglePill(viewModel: viewModel, address: AidaExtParamAddr.reverb2Trails, label: "TRAILS", activeColor: accent, activeFill: fill)
+            }
+
+            HStack(spacing: isIpadPortrait ? 18 : 10) {
+                AidaTonexArcKnob(viewModel: viewModel, address: AidaExtParamAddr.reverb2Mix, label: "MIX", dialSize: knobSz, accentColor: accent)
+                AidaTonexArcKnob(viewModel: viewModel, address: AidaExtParamAddr.reverb2PreDelay, label: "PRE-DELAY", dialSize: knobSz, accentColor: accent)
+                AidaTonexArcKnob(viewModel: viewModel, address: AidaExtParamAddr.reverb2Decay, label: "DECAY", dialSize: knobSz, accentColor: accent)
+                AidaTonexArcKnob(viewModel: viewModel, address: AidaExtParamAddr.reverb2Diffusion, label: "DIFFUSION", dialSize: knobSz, accentColor: accent)
+            }
+
+            Rectangle().fill(AidaTheme.barBorder).frame(height: 1)
+
+            HStack(spacing: isIpadPortrait ? 18 : 12) {
+                AidaTonexArcKnob(viewModel: viewModel, address: AidaExtParamAddr.reverb2ChorusSpeed, label: "CH SPEED", dialSize: knobSz - 4, accentColor: accent)
+                AidaTonexArcKnob(viewModel: viewModel, address: AidaExtParamAddr.reverb2ChorusDepth, label: "CH DEPTH", dialSize: knobSz - 4, accentColor: accent)
+                AidaTonexArcKnob(viewModel: viewModel, address: AidaExtParamAddr.reverb2ChorusFeedback, label: "CH FDBK", dialSize: knobSz - 4, accentColor: accent)
+            }
+        }
     }
 
     private func portraitRecessedSlot(

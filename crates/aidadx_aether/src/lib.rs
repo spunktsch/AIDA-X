@@ -10,6 +10,7 @@
 //!
 //! [Dougal-s/Aether]: https://github.com/Dougal-s/Aether
 
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 use std::ptr::NonNull;
 
 /// C-ABI parameter block mapped directly onto Dougal-s/Aether's DSP stages.
@@ -105,6 +106,7 @@ impl Default for AetherParams {
     }
 }
 
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 mod ffi {
     use super::AetherParams;
 
@@ -132,15 +134,18 @@ mod ffi {
 }
 
 /// Owned handle to a C++ `AidadxAetherReverb` instance.
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 pub struct AetherReverb {
     raw: NonNull<ffi::AidadxAetherReverb>,
     sample_rate: f32,
 }
 
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 // SAFETY: All state is owned per instance with no shared globals; all mutation
 // happens through `&mut self`.
 unsafe impl Send for AetherReverb {}
 
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 impl AetherReverb {
     /// Allocates and prepares a new Aether reverb engine for `sample_rate`.
     /// Non-RT (allocates internal ring buffers).
@@ -245,10 +250,58 @@ impl AetherReverb {
     }
 }
 
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 impl Drop for AetherReverb {
     fn drop(&mut self) {
         // SAFETY: `self.raw` was allocated by `aidadx_aether_create`.
         unsafe { ffi::aidadx_aether_destroy(self.raw.as_ptr()) };
+    }
+}
+
+/// Zero-C++ stub for UI-only `wasm32-unknown-unknown` builds (`aidadx_web`).
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+pub struct AetherReverb {
+    sample_rate: f32,
+}
+
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+impl AetherReverb {
+    pub fn new(sample_rate: f32) -> Self {
+        Self { sample_rate }
+    }
+
+    pub fn sample_rate(&self) -> f32 {
+        self.sample_rate
+    }
+
+    pub fn clear(&mut self) {}
+
+    pub fn set_params(&mut self, _params: &AetherParams) {}
+
+    pub fn process_stereo(
+        &mut self,
+        _in_l: &[f32],
+        _in_r: &[f32],
+        out_l: &mut [f32],
+        out_r: &mut [f32],
+    ) {
+        out_l.fill(0.0);
+        out_r.fill(0.0);
+    }
+
+    pub fn process_stereo_with_early(
+        &mut self,
+        _in_l: &[f32],
+        _in_r: &[f32],
+        out_l: &mut [f32],
+        out_r: &mut [f32],
+        early_l: &mut [f32],
+        early_r: &mut [f32],
+    ) {
+        out_l.fill(0.0);
+        out_r.fill(0.0);
+        early_l.fill(0.0);
+        early_r.fill(0.0);
     }
 }
 

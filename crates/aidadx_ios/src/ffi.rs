@@ -49,10 +49,11 @@ use aidadx_core::pipeline::{
     TunerProcessor, DEFAULT_CABINET_WAV, DEFAULT_MODEL_JSON, DEFAULT_TUNER_RING_CAPACITY,
     DELAY_MODE_ID, DELAY_PARAMETERS, DELAY_PARAM_COUNT, DELAY_SUBDIV_ID, GATE_MODE_ID,
     GATE_PARAMETERS, GATE_PARAM_COUNT, GATE_POS_ID, INPUT_PARAMETER_COUNT, OVERSAMPLING_DESCRIPTOR,
-    OVERSAMPLING_ID, PARAMETERS, PARAMETER_COUNT, REVERB_COLOR_ID, REVERB_MODE_ID,
-    REVERB_PARAMETERS, REVERB_PARAM_COUNT, STATE_DEFAULT_FILE, STATE_KEY_CABINET, STATE_KEY_MODEL,
-    TUNER_ACCIDENTALS_ID, TUNER_ACTIVE_ID, TUNER_DISPLAY_ID, TUNER_PARAMETERS, TUNER_PARAM_COUNT,
-    TUNER_REF_A4_DEFAULT, TUNER_REF_A4_ID,
+    OVERSAMPLING_ID, PARAMETERS, PARAMETER_COUNT, REVERB2_BYPASS_ID, REVERB2_PARAMETERS,
+    REVERB2_PARAM_COUNT, REVERB2_TRAILS_ID, REVERB_COLOR_ID, REVERB_MODE_ID, REVERB_PARAMETERS,
+    REVERB_PARAM_COUNT, SPATIAL_IR_INPUT_PARAMETERS, SPATIAL_IR_INPUT_PARAM_COUNT,
+    STATE_DEFAULT_FILE, STATE_KEY_CABINET, STATE_KEY_MODEL, TUNER_ACCIDENTALS_ID, TUNER_ACTIVE_ID,
+    TUNER_DISPLAY_ID, TUNER_PARAMETERS, TUNER_PARAM_COUNT, TUNER_REF_A4_DEFAULT, TUNER_REF_A4_ID,
 };
 use aidadx_ui::model::{
     extended_normalized_to_plain, extended_param_descriptor, extended_plain_to_normalized,
@@ -63,15 +64,24 @@ use serde::{Deserialize, Serialize};
 
 /// First canonical extended parameter ID (`GATE_BYPASS_ID`).
 pub const EXTENDED_PARAM_FIRST_ID: u32 = 24;
-/// Last canonical extended parameter ID (`DRUM_PATTERN_IDX_ID`).
-pub const EXTENDED_PARAM_LAST_ID: u32 = 86;
-/// Total number of extended DSP/FX parameters (`11 + 5 + 16 + 20 + 1 + 10 = 63`).
+/// Last canonical extended parameter ID (`REVERB2_TRAILS_ID`).
+pub const EXTENDED_PARAM_LAST_ID: u32 = REVERB2_TRAILS_ID;
+/// Total number of extended DSP/FX parameters (`11 + 5 + 16 + 20 + 1 + 10 + 7 + 10 = 80`).
 pub const EXTENDED_PARAM_COUNT: usize = GATE_PARAM_COUNT
     + TUNER_PARAM_COUNT
     + DELAY_PARAM_COUNT
     + REVERB_PARAM_COUNT
     + 1
-    + DRUM_PARAM_COUNT;
+    + DRUM_PARAM_COUNT
+    + SPATIAL_IR_INPUT_PARAM_COUNT
+    + REVERB2_PARAM_COUNT;
+/// Canonical extended parameter IDs exposed to iOS AUv3 & Standalone (`24..=93` + `98..=107`).
+pub const EXTENDED_PARAM_IDS: [u32; EXTENDED_PARAM_COUNT] = [
+    24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47,
+    48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71,
+    72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 98, 99,
+    100, 101, 102, 103, 104, 105, 106, 107,
+];
 
 const DEFAULT_MANUAL_BPM: f64 = 120.0;
 const MIN_BPM: f64 = 20.0;
@@ -165,8 +175,10 @@ pub struct AidaIosTelemetrySnapshot {
     pub tuner_locked: bool,
     /// Stereo Delay wet tail level (`0.0` when silent/idle).
     pub delay_tail_level: f32,
-    /// Vintage Reverb wet tail level (`0.0` when silent/idle).
+    /// Reverb 1 (Aether) wet tail level (`0.0` when silent/idle).
     pub reverb_tail_level: f32,
+    /// Reverb 2 (NHE Taj Mahal) wet tail level (`0.0` when silent/idle).
+    pub reverb2_tail_level: f32,
     /// Active tempo in BPM (host tempo when synced, else manual Tap-Tempo BPM).
     pub active_bpm: f64,
     /// `true` when AUv3 host transport supplied a valid tempo & playback is rolling.
@@ -335,7 +347,7 @@ impl AtomicIosParams {
             AtomicU32::new(v.to_bits())
         });
         let ext_values = std::array::from_fn(|slot| {
-            let id = EXTENDED_PARAM_FIRST_ID + slot as u32;
+            let id = EXTENDED_PARAM_IDS[slot];
             let default = ios_extended_param_descriptor(id).map_or(0.0, |d| d.default);
             let v = initial.get_extended_param(id).unwrap_or(default);
             AtomicU32::new(v.to_bits())
@@ -408,7 +420,7 @@ impl AtomicIosParams {
             let _ = snap.set(idx, f32::from_bits(slot.load(Ordering::Relaxed)));
         }
         for (i, slot) in self.ext_values.iter().enumerate() {
-            let id = EXTENDED_PARAM_FIRST_ID + i as u32;
+            let id = EXTENDED_PARAM_IDS[i];
             let _ = snap.set_extended_param(id, f32::from_bits(slot.load(Ordering::Relaxed)));
         }
         snap
@@ -425,7 +437,7 @@ impl AtomicIosParams {
             let _ = target.set(idx, f32::from_bits(slot.load(Ordering::Relaxed)));
         }
         for (i, slot) in self.ext_values.iter().enumerate() {
-            let id = EXTENDED_PARAM_FIRST_ID + i as u32;
+            let id = EXTENDED_PARAM_IDS[i];
             let _ = target.set_extended_param(id, f32::from_bits(slot.load(Ordering::Relaxed)));
         }
         *last_gen = gen;
@@ -702,8 +714,10 @@ fn parameter_index_from_u32(address: u32) -> Option<ParameterIndex> {
 
 #[inline]
 const fn extended_slot_from_id(id: u32) -> Option<usize> {
-    if id >= EXTENDED_PARAM_FIRST_ID && id <= EXTENDED_PARAM_LAST_ID {
+    if id >= EXTENDED_PARAM_FIRST_ID && id <= 93 {
         Some((id - EXTENDED_PARAM_FIRST_ID) as usize)
+    } else if id >= REVERB2_BYPASS_ID && id <= REVERB2_TRAILS_ID {
+        Some(70 + (id - REVERB2_BYPASS_ID) as usize)
     } else {
         None
     }
@@ -740,7 +754,16 @@ fn extended_descriptor_by_slot(slot: u32) -> Option<&'static ExtendedParamDescri
     if idx == 0 {
         return Some(&OVERSAMPLING_DESCRIPTOR);
     }
-    DRUM_PARAMETERS.get(idx - 1)
+    let idx = idx - 1;
+    if idx < DRUM_PARAM_COUNT {
+        return DRUM_PARAMETERS.get(idx);
+    }
+    let idx = idx - DRUM_PARAM_COUNT;
+    if idx < SPATIAL_IR_INPUT_PARAM_COUNT {
+        return SPATIAL_IR_INPUT_PARAMETERS.get(idx);
+    }
+    let idx = idx - SPATIAL_IR_INPUT_PARAM_COUNT;
+    REVERB2_PARAMETERS.get(idx)
 }
 
 fn extended_enum_count(id: u32) -> u32 {
@@ -1461,6 +1484,7 @@ pub unsafe extern "C" fn aidadx_ios_graph_poll_telemetry(
         tuner_locked: tuner.locked,
         delay_tail_level: this.outputs.delay_tail_level(),
         reverb_tail_level: this.outputs.reverb_tail_level(),
+        reverb2_tail_level: this.outputs.reverb2_tail_level(),
         active_bpm: transport.tempo_bpm.unwrap_or(DEFAULT_MANUAL_BPM),
         host_playing: transport.is_playing,
         latency_samples: this.params.latency_samples.load(Ordering::Acquire),

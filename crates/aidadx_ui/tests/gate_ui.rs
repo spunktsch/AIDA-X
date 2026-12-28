@@ -6,7 +6,7 @@ use aidadx_core::pipeline::{
     EngineOutputs, GateMode, GateParamId, GatePosition, GateState, ParameterIndex,
     DELAY_PARAMETERS, DRUM_PARAMETERS, GATE_ATTACK_ID, GATE_BYPASS_ID, GATE_HOLD_ID, GATE_HYST_ID,
     GATE_LOOKAHEAD_ID, GATE_MODE_ID, GATE_PARAMETERS, GATE_POS_ID, GATE_RANGE_ID, GATE_RELEASE_ID,
-    GATE_SC_HPF_ID, GATE_THRESH_ID, REVERB_PARAMETERS, TUNER_PARAMETERS,
+    GATE_SC_HPF_ID, GATE_THRESH_ID, REVERB2_PARAMETERS, REVERB_PARAMETERS, TUNER_PARAMETERS,
 };
 use aidadx_ui::model::{
     extended_normalized_to_plain, extended_param_descriptor, extended_plain_to_normalized,
@@ -249,6 +249,7 @@ fn reset_all_parameters_resets_all_11_gate_params_and_gate_reset_preserves_bypas
             + TUNER_PARAMETERS.len()
             + DELAY_PARAMETERS.len()
             + REVERB_PARAMETERS.len()
+            + REVERB2_PARAMETERS.len()
             + DRUM_PARAMETERS.len()
     );
 }
@@ -466,7 +467,7 @@ mod headless_gate_egui_tests {
         // Warmup frame
         let out = run_frame_sized(&ctx, &mut app, &mut model, &mut sink, size, vec![]);
         let texts = collect_texts(&out);
-        for pill_label in ["GATE", "NEURAL AMP", "TONE EQ", "CAB IR", "DELAY", "REVERB"] {
+        for pill_label in ["GATE", "NEURAL AMP", "TONE EQ", "CAB IR", "DELAY", "REVERB 1", "REVERB 2"] {
             assert!(
                 texts.iter().any(|(t, _)| t == pill_label),
                 "missing signal chain pill '{pill_label}'"

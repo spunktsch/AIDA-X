@@ -4,8 +4,8 @@
  * Exposes:
  *  - Comp 3 HiDPI PNG plate & TrueType TTF font byte-slice accessors (`TICKET-014`)
  *  - Dynamic `AUParameterTree` introspection directly from `aidadx_core::pipeline`
- *    (legacy `0..=23` + extended DSP/FX `24..=86`: Gate, Tuner, Stereo Delay, Vintage Reverb,
- *     Oversampling `76`, Drum Machine `77..=86`)
+ *    (legacy `0..=23` + extended DSP/FX `24..=86`: Gate, Tuner, Stereo Delay, Reverb 1 Aether,
+ *     Oversampling `76`, Drum Machine `77..=86`, Spatial IR `87..=93`, Reverb 2 Taj Mahal `98..=107`)
  *  - Lock-free real-time stereo `AudioGraph` DSP (`create`, `destroy`, `prepare`, `reset`,
  *    `process_stereo`), atomic parameter & transport bridges, PDC latency query, 60 fps
  *    meters + Gate/Tuner/Delay/Reverb/Drum/CPU telemetry polling, Drum Machine assets &
@@ -27,7 +27,7 @@ extern "C" {
 /* Opaque handle owning the real-time AudioGraph, lock-free parameter/transport bridge, and FileLoader. */
 typedef struct AidaIosGraph AidaIosGraph;
 
-/* Static metadata for one AIDA-X parameter (`0..=23` legacy or `24..=86` extended). */
+/* Static metadata for one AIDA-X parameter (`0..=23` legacy or `24..=107` extended). */
 typedef struct AidaIosParamDescriptor {
     uint32_t address;
     char symbol[32];
@@ -72,6 +72,7 @@ typedef struct AidaIosTelemetrySnapshot {
     bool tuner_locked;
     float delay_tail_level;
     float reverb_tail_level;
+    float reverb2_tail_level;
     double active_bpm;
     bool host_playing;
     uint32_t latency_samples;
@@ -124,7 +125,7 @@ void aidadx_ios_graph_process_stereo(AidaIosGraph *handle,
                                      float *out_right,
                                      uint32_t frames);
 
-/* --- Wait-Free Parameters (`0..=86`), Transport, PDC Latency & 60 fps Telemetry --- */
+/* --- Wait-Free Parameters (`0..=107`), Transport, PDC Latency & 60 fps Telemetry --- */
 bool aidadx_ios_graph_set_param(const AidaIosGraph *handle, uint32_t address, float plain_value);
 float aidadx_ios_graph_get_param(const AidaIosGraph *handle, uint32_t address);
 void aidadx_ios_graph_set_transport(const AidaIosGraph *handle,
