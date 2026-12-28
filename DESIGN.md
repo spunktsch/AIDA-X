@@ -28,6 +28,13 @@ colors:
   silkscreen-ivory: "#dbd8ce"
   silkscreen-brass: "#cfc7b2"
   silkscreen-muted: "#a6a59c"
+  block-gate: "#f5a623"
+  block-amp: "#9ef902"
+  block-eq: "#f04e4e"
+  block-cab: "#e8dfc8"
+  block-delay: "#7ce8ff"
+  block-reverb1: "#c77dff"
+  block-reverb2: "#4da6ff"
 typography:
   display:
     fontFamily: "Lexend, SF Pro Display, system-ui, sans-serif"
@@ -144,3 +151,17 @@ Map: graphics/fonts/barlow-condensed-700-latin.woff2
 Map: graphics/fonts/jetbrains-mono-500-latin.woff2
 Map: docs/ui-preview/
 Full: .impeccable/design-full.md (read a section when you need its detail)
+
+## Signal-Chain Block Palette (1:1 MOD Dwarf HMI LED ↔ UI)
+
+Mirrors `mode_aidax.c` on MOD Dwarf (all 7 discrete RGB-LED colors):
+
+| Block | Dwarf RGB-LED | Accent Hex | Active Pill Fill |
+| :--- | :--- | :--- | :--- |
+| **GATE** | `YELLOW` | `#F5A623` (Amber) | `#2F230C` |
+| **NEURAL AMP** | `GREEN` | `#9EF902` (Acid-Lime) | `#2A3911` |
+| **TONE EQ** | `RED` | `#F04E4E` (Crimson) | `#311414` |
+| **CAB IR** | `WHITE` | `#E8DFC8` (Silkscreen) | `#2A2823` |
+| **DELAY** | `CYAN` | `#7CE8FF` (Cyan) | `#12272F` |
+| **REVERB 1** (Aether) | `MAGENTA` | `#C77DFF` (Purple/Magenta) | `#271734` |
+| **REVERB 2** (Taj Mahal) | `BLUE` | `#4DA6FF` (Cobalt Blue) | `#122336` |

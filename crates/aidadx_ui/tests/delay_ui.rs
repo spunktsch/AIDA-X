@@ -313,6 +313,7 @@ fn ui_model_delay_methods_tap_host_override_and_reset_preserves_bypass() {
             + TUNER_PARAMETERS.len()
             + DELAY_PARAMETERS.len()
             + REVERB_PARAMETERS.len()
+            + aidadx_core::pipeline::REVERB2_PARAMETERS.len()
             + DRUM_PARAMETERS.len()
     );
 }

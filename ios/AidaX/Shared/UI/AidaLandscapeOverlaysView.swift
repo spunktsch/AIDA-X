@@ -145,8 +145,18 @@ public struct AidaDelayBayOverlay: View {
         let knobSz: CGFloat = compact ? 34 : 42
         let active = !viewModel.isBlockBypassed(.delay)
         let synced = viewModel.plainValue(address: AidaExtParamAddr.delaySync) > 0.5
-        let modeLabels = viewModel.specsByAddress[AidaExtParamAddr.delayMode]?.enumLabels ?? ["Digital", "Analog", "Tape", "Ping-Pong"]
+        let modeLabels = viewModel.specsByAddress[AidaExtParamAddr.delayMode]?.enumLabels
+            ?? ["DIGITAL", "TAPE", "BBD", "PING-PONG", "DUAL"]
         let curModeIdx = min(max(Int(viewModel.plainValue(address: AidaExtParamAddr.delayMode).rounded()), 0), max(modeLabels.count - 1, 0))
+        let isDual = curModeIdx == 4
+        let accent = active ? AidaTheme.acidLimeFocus : AidaTheme.silkscreenMuted
+        let syncAccent = active
+            ? (viewModel.isHostTempoActive ? AidaTheme.delayHostSyncAccent : AidaTheme.acidLimeFocus)
+            : AidaTheme.silkscreenMuted
+        let syncFill = active
+            ? (viewModel.isHostTempoActive ? AidaTheme.delayHostSyncFill : AidaTheme.pillActiveOlive)
+            : AidaTheme.pillSurface
+        let trailsFill = active ? AidaTheme.pillActiveOlive : AidaTheme.pillSurface
 
         VStack(spacing: compact ? 6 : 8) {
             HStack(spacing: compact ? 8 : 14) {
@@ -157,7 +167,7 @@ public struct AidaDelayBayOverlay: View {
                 VStack(alignment: .leading, spacing: 3) {
                     Text("STEREO DELAY")
                         .font(AidaTheme.condensedFont(compact ? 11.5 : 13, extraBold: true))
-                        .foregroundStyle(AidaTheme.silkscreenIvory)
+                        .foregroundStyle(active ? AidaTheme.silkscreenIvory : AidaTheme.silkscreenMuted)
 
                     Menu {
                         ForEach(Array(modeLabels.enumerated()), id: \.offset) { idx, name in
@@ -173,7 +183,7 @@ public struct AidaDelayBayOverlay: View {
                         }
                     } label: {
                         HStack(spacing: 4) {
-                            Text(modeLabels.indices.contains(curModeIdx) ? modeLabels[curModeIdx] : "Digital")
+                            Text(modeLabels.indices.contains(curModeIdx) ? modeLabels[curModeIdx] : "TAPE")
                                 .font(AidaTheme.compactMonoFont(10))
                                 .foregroundStyle(AidaTheme.silkscreenIvory)
                                 .lineLimit(1)
@@ -191,63 +201,93 @@ public struct AidaDelayBayOverlay: View {
 
                 Spacer(minLength: 4)
 
-                HStack(spacing: compact ? 8 : 16) {
+                HStack(spacing: compact ? 10 : 18) {
                     AidaTonexArcKnob(
                         viewModel: viewModel,
                         address: synced ? AidaExtParamAddr.delaySubdiv : AidaExtParamAddr.delayTimeMs,
-                        label: synced ? "SUBDIV" : "TIME",
-                        dialSize: knobSz
+                        label: synced ? "DIVISION" : "TIME",
+                        dialSize: knobSz,
+                        accentColor: accent
                     )
                     AidaTonexArcKnob(
                         viewModel: viewModel,
                         address: AidaExtParamAddr.delayFeedback,
                         label: "FEEDBACK",
                         dialSize: knobSz,
-                        warnAbove: 100.0
+                        accentColor: accent,
+                        warnAbove: active ? 100.0 : nil
                     )
-                    AidaTonexArcKnob(viewModel: viewModel, address: AidaExtParamAddr.delayMix, label: "MIX", dialSize: knobSz)
-                    AidaTonexArcKnob(viewModel: viewModel, address: AidaExtParamAddr.delayLoCut, label: "LOW CUT", dialSize: knobSz)
-                    AidaTonexArcKnob(viewModel: viewModel, address: AidaExtParamAddr.delayHiCut, label: "HIGH CUT", dialSize: knobSz)
+                    AidaTonexArcKnob(viewModel: viewModel, address: AidaExtParamAddr.delayMix, label: "MIX", dialSize: knobSz, accentColor: accent)
+                    AidaTonexArcKnob(viewModel: viewModel, address: AidaExtParamAddr.delayDuck, label: "DUCK", dialSize: knobSz, accentColor: accent)
                 }
 
                 Spacer(minLength: 4)
 
-                HStack(spacing: 5) {
-                    AidaExtTogglePill(
-                        viewModel: viewModel,
-                        address: AidaExtParamAddr.delaySync,
-                        label: "SYNC",
-                        activeColor: AidaTheme.delayHostSyncAccent,
-                        activeFill: AidaTheme.delayHostSyncFill
-                    )
-                    AidaExtTogglePill(
-                        viewModel: viewModel,
-                        address: AidaExtParamAddr.delayTrails,
-                        label: "TRAILS",
-                        activeColor: AidaTheme.acidLimeFocus,
-                        activeFill: AidaTheme.pillActiveOlive
-                    )
-                    tonexMoreButton(expanded: viewModel.delayAdvancedOpen) {
-                        viewModel.delayAdvancedOpen.toggle()
+                VStack(alignment: .trailing, spacing: 5) {
+                    HStack(spacing: 5) {
+                        Button {
+                            viewModel.handleTapTempo()
+                            AidaHaptics.lightTap()
+                        } label: {
+                            HStack(spacing: 4) {
+                                Circle()
+                                    .fill(active ? AidaTheme.acidLimeFocus : AidaTheme.silkscreenMuted)
+                                    .frame(width: 5, height: 5)
+                                Text("TAP \(Int(viewModel.activeBpm.rounded()))")
+                                    .font(AidaTheme.compactMonoFont(9.5))
+                                    .foregroundStyle(active ? AidaTheme.silkscreenIvory : AidaTheme.silkscreenMuted)
+                            }
+                            .padding(.horizontal, 7)
+                            .frame(height: 24)
+                            .background(AidaTheme.slotRecess, in: RoundedRectangle(cornerRadius: 4))
+                            .overlay(RoundedRectangle(cornerRadius: 4).strokeBorder(AidaTheme.slotBorder, lineWidth: 1))
+                        }
+                        .buttonStyle(.plain)
+
+                        tonexResetButton {
+                            for addr in AidaExtParamAddr.delayMode...AidaExtParamAddr.delayTrails {
+                                viewModel.resetToDefault(address: addr)
+                            }
+                        }
+                        AidaTonexCloseButton { viewModel.closeAllBays() }
                     }
-                    tonexResetButton {
-                        for addr in AidaExtParamAddr.delayMode...AidaExtParamAddr.delayTrails {
-                            viewModel.resetToDefault(address: addr)
+                    HStack(spacing: 5) {
+                        AidaExtTogglePill(
+                            viewModel: viewModel,
+                            address: AidaExtParamAddr.delaySync,
+                            label: "SYNC",
+                            activeColor: syncAccent,
+                            activeFill: syncFill
+                        )
+                        AidaExtTogglePill(
+                            viewModel: viewModel,
+                            address: AidaExtParamAddr.delayTrails,
+                            label: "TRAILS",
+                            activeColor: accent,
+                            activeFill: trailsFill
+                        )
+                        tonexMoreButton(expanded: viewModel.delayAdvancedOpen) {
+                            viewModel.delayAdvancedOpen.toggle()
                         }
                     }
-                    AidaTonexCloseButton { viewModel.closeAllBays() }
                 }
             }
 
             if viewModel.delayAdvancedOpen {
                 Rectangle().fill(AidaTheme.barBorder).frame(height: 1)
                 HStack(spacing: compact ? 10 : 18) {
-                    AidaTonexArcKnob(viewModel: viewModel, address: AidaExtParamAddr.delayRatio, label: "L/R RATIO", dialSize: compact ? 32 : 38)
-                    AidaTonexArcKnob(viewModel: viewModel, address: AidaExtParamAddr.delayModRate, label: "MOD RATE", dialSize: compact ? 32 : 38)
-                    AidaTonexArcKnob(viewModel: viewModel, address: AidaExtParamAddr.delayModDepth, label: "MOD DEPTH", dialSize: compact ? 32 : 38)
-                    AidaTonexArcKnob(viewModel: viewModel, address: AidaExtParamAddr.delayDrive, label: "DRIVE", dialSize: compact ? 32 : 38)
-                    AidaTonexArcKnob(viewModel: viewModel, address: AidaExtParamAddr.delayDuck, label: "DUCK", dialSize: compact ? 32 : 38)
-                    AidaTonexArcKnob(viewModel: viewModel, address: AidaExtParamAddr.delayWidth, label: "WIDTH", dialSize: compact ? 32 : 38)
+                    let subSz: CGFloat = compact ? 32 : 38
+                    AidaTonexArcKnob(viewModel: viewModel, address: AidaExtParamAddr.delayLoCut, label: "LO CUT", dialSize: subSz, accentColor: accent)
+                    AidaTonexArcKnob(viewModel: viewModel, address: AidaExtParamAddr.delayHiCut, label: "HI CUT", dialSize: subSz, accentColor: accent)
+                    Rectangle().fill(AidaTheme.barBorder.opacity(0.7)).frame(width: 1, height: 42)
+                    AidaTonexArcKnob(viewModel: viewModel, address: AidaExtParamAddr.delayModRate, label: "MOD RATE", dialSize: subSz, accentColor: accent)
+                    AidaTonexArcKnob(viewModel: viewModel, address: AidaExtParamAddr.delayModDepth, label: "MOD DEPTH", dialSize: subSz, accentColor: accent)
+                    Rectangle().fill(AidaTheme.barBorder.opacity(0.7)).frame(width: 1, height: 42)
+                    AidaTonexArcKnob(viewModel: viewModel, address: AidaExtParamAddr.delayDrive, label: "DRIVE", dialSize: subSz, accentColor: accent)
+                    AidaTonexArcKnob(viewModel: viewModel, address: AidaExtParamAddr.delayWidth, label: "WIDTH", dialSize: subSz, accentColor: accent)
+                    if isDual {
+                        AidaTonexArcKnob(viewModel: viewModel, address: AidaExtParamAddr.delayRatio, label: "RATIO", dialSize: subSz, accentColor: accent)
+                    }
                     Spacer(minLength: 0)
                 }
             }
@@ -256,8 +296,8 @@ public struct AidaDelayBayOverlay: View {
         .padding(.vertical, compact ? 8 : 12)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Color(red: 0x1D / 255.0, green: 0x1D / 255.0, blue: 0x1B / 255.0))
-        .overlay(alignment: .bottom) {
-            Rectangle().fill(AidaTheme.acidLimeFocus.opacity(0.65)).frame(height: 1.5)
+        .overlay(alignment: .top) {
+            Rectangle().fill(accent.opacity(active ? 0.75 : 0.30)).frame(height: 1.5)
         }
     }
 }
@@ -279,7 +319,12 @@ public struct AidaReverbBayOverlay: View {
         let active = !viewModel.isBlockBypassed(.reverb)
         let eraAccent = viewModel.activeReverbEraColor
         let eraFill = viewModel.activeReverbEraFill
-        let modeLabels = viewModel.specsByAddress[AidaExtParamAddr.reverbMode]?.enumLabels ?? ["Concert Hall", "Plate", "Room", "Spring"]
+        let accent = active ? eraAccent : AidaTheme.silkscreenMuted
+        let fill = active ? eraFill : AidaTheme.pillSurface
+        let freezeAccent = active ? AidaTheme.freezeCyan : AidaTheme.silkscreenMuted
+        let freezeFill = active ? AidaTheme.freezeFill : AidaTheme.pillSurface
+        let modeLabels = viewModel.specsByAddress[AidaExtParamAddr.reverbMode]?.enumLabels
+            ?? ["CONCERT HALL", "PLATE", "ROOM", "CHAMBER", "AMBIENCE", "DIRTY HALL", "NONLIN", "CATHEDRAL", "TAJ MAHAL"]
         let curModeIdx = min(max(Int(viewModel.plainValue(address: AidaExtParamAddr.reverbMode).rounded()), 0), max(modeLabels.count - 1, 0))
 
         VStack(spacing: compact ? 6 : 8) {
@@ -291,7 +336,7 @@ public struct AidaReverbBayOverlay: View {
                 VStack(alignment: .leading, spacing: 3) {
                     Text("VINTAGE REVERB")
                         .font(AidaTheme.condensedFont(compact ? 11.5 : 13, extraBold: true))
-                        .foregroundStyle(AidaTheme.silkscreenIvory)
+                        .foregroundStyle(active ? AidaTheme.silkscreenIvory : AidaTheme.silkscreenMuted)
 
                     Menu {
                         ForEach(Array(modeLabels.enumerated()), id: \.offset) { idx, name in
@@ -307,7 +352,7 @@ public struct AidaReverbBayOverlay: View {
                         }
                     } label: {
                         HStack(spacing: 4) {
-                            Text(modeLabels.indices.contains(curModeIdx) ? modeLabels[curModeIdx] : "Hall")
+                            Text(modeLabels.indices.contains(curModeIdx) ? modeLabels[curModeIdx] : "CONCERT HALL")
                                 .font(AidaTheme.compactMonoFont(10))
                                 .foregroundStyle(AidaTheme.silkscreenIvory)
                                 .lineLimit(1)
@@ -326,64 +371,70 @@ public struct AidaReverbBayOverlay: View {
                 Spacer(minLength: 4)
 
                 HStack(spacing: compact ? 8 : 16) {
-                    AidaTonexArcKnob(viewModel: viewModel, address: AidaExtParamAddr.reverbMix, label: "MIX", dialSize: knobSz, accentColor: eraAccent)
-                    AidaTonexArcKnob(viewModel: viewModel, address: AidaExtParamAddr.reverbPreDelay, label: "PRE-DELAY", dialSize: knobSz, accentColor: eraAccent)
-                    AidaTonexArcKnob(viewModel: viewModel, address: AidaExtParamAddr.reverbDecay, label: "DECAY", dialSize: knobSz, accentColor: eraAccent)
-                    AidaTonexArcKnob(viewModel: viewModel, address: AidaExtParamAddr.reverbSize, label: "SIZE", dialSize: knobSz, accentColor: eraAccent)
+                    AidaTonexArcKnob(viewModel: viewModel, address: AidaExtParamAddr.reverbMix, label: "MIX", dialSize: knobSz, accentColor: accent)
+                    AidaTonexArcKnob(viewModel: viewModel, address: AidaExtParamAddr.reverbPreDelay, label: "PRE-DELAY", dialSize: knobSz, accentColor: accent)
+                    AidaTonexArcKnob(viewModel: viewModel, address: AidaExtParamAddr.reverbDecay, label: "DECAY", dialSize: knobSz, accentColor: accent)
+                    AidaTonexArcKnob(viewModel: viewModel, address: AidaExtParamAddr.reverbSize, label: "SIZE", dialSize: knobSz, accentColor: accent)
                 }
 
                 Spacer(minLength: 4)
 
-                HStack(spacing: 5) {
-                    AidaExtSegmentedControl(
-                        viewModel: viewModel,
-                        address: AidaExtParamAddr.reverbColor,
-                        fallbackLabels: ["70s", "80s", "NOW"],
-                        activeColor: eraAccent,
-                        activeFill: eraFill
-                    )
-                    AidaExtTogglePill(
-                        viewModel: viewModel,
-                        address: AidaExtParamAddr.reverbFreeze,
-                        label: "FREEZE",
-                        activeColor: AidaTheme.freezeCyan,
-                        activeFill: AidaTheme.freezeFill
-                    )
-                    AidaExtTogglePill(
-                        viewModel: viewModel,
-                        address: AidaExtParamAddr.reverbTrails,
-                        label: "TRAILS",
-                        activeColor: eraAccent,
-                        activeFill: eraFill
-                    )
-                    tonexMoreButton(expanded: viewModel.reverbAdvancedOpen) {
-                        viewModel.reverbAdvancedOpen.toggle()
+                VStack(alignment: .trailing, spacing: 5) {
+                    HStack(spacing: 5) {
+                        AidaExtTogglePill(
+                            viewModel: viewModel,
+                            address: AidaExtParamAddr.reverbFreeze,
+                            label: "FREEZE",
+                            activeColor: freezeAccent,
+                            activeFill: freezeFill
+                        )
+                        tonexResetButton {
+                            for addr in AidaExtParamAddr.reverbMode...AidaExtParamAddr.reverbTrails {
+                                viewModel.resetToDefault(address: addr)
+                            }
+                        }
+                        AidaTonexCloseButton { viewModel.closeAllBays() }
                     }
-                    tonexResetButton {
-                        for addr in AidaExtParamAddr.reverbMode...AidaExtParamAddr.reverbTrails {
-                            viewModel.resetToDefault(address: addr)
+                    HStack(spacing: 5) {
+                        AidaExtSegmentedControl(
+                            viewModel: viewModel,
+                            address: AidaExtParamAddr.reverbColor,
+                            fallbackLabels: ["1970s", "1980s", "NOW"],
+                            activeColor: accent,
+                            activeFill: fill
+                        )
+                        AidaExtTogglePill(
+                            viewModel: viewModel,
+                            address: AidaExtParamAddr.reverbTrails,
+                            label: "TRAILS",
+                            activeColor: accent,
+                            activeFill: fill
+                        )
+                        tonexMoreButton(expanded: viewModel.reverbAdvancedOpen) {
+                            viewModel.reverbAdvancedOpen.toggle()
                         }
                     }
-                    AidaTonexCloseButton { viewModel.closeAllBays() }
                 }
             }
 
             if viewModel.reverbAdvancedOpen {
                 Rectangle().fill(AidaTheme.barBorder).frame(height: 1)
-                ScrollView(.horizontal, showsIndicators: false) {
+                ScrollView(.horizontal, showsIndicators: true) {
                     HStack(spacing: compact ? 10 : 14) {
                         let subSz: CGFloat = compact ? 30 : 36
-                        AidaTonexArcKnob(viewModel: viewModel, address: AidaExtParamAddr.reverbDampHf, label: "HI FREQ", dialSize: subSz, accentColor: eraAccent)
-                        AidaTonexArcKnob(viewModel: viewModel, address: AidaExtParamAddr.reverbDampHs, label: "HI SHELF", dialSize: subSz, accentColor: eraAccent)
-                        AidaTonexArcKnob(viewModel: viewModel, address: AidaExtParamAddr.reverbDampBf, label: "BASS FRQ", dialSize: subSz, accentColor: eraAccent)
-                        AidaTonexArcKnob(viewModel: viewModel, address: AidaExtParamAddr.reverbDampBm, label: "BASS MLT", dialSize: subSz, accentColor: eraAccent)
-                        AidaTonexArcKnob(viewModel: viewModel, address: AidaExtParamAddr.reverbAttack, label: "ATTACK", dialSize: subSz, accentColor: eraAccent)
-                        AidaTonexArcKnob(viewModel: viewModel, address: AidaExtParamAddr.reverbDiffEarly, label: "EARLY", dialSize: subSz, accentColor: eraAccent)
-                        AidaTonexArcKnob(viewModel: viewModel, address: AidaExtParamAddr.reverbDiffLate, label: "LATE", dialSize: subSz, accentColor: eraAccent)
-                        AidaTonexArcKnob(viewModel: viewModel, address: AidaExtParamAddr.reverbModRate, label: "MOD RATE", dialSize: subSz, accentColor: eraAccent)
-                        AidaTonexArcKnob(viewModel: viewModel, address: AidaExtParamAddr.reverbModDepth, label: "MOD DPTH", dialSize: subSz, accentColor: eraAccent)
-                        AidaTonexArcKnob(viewModel: viewModel, address: AidaExtParamAddr.reverbLoCut, label: "LOW CUT", dialSize: subSz, accentColor: eraAccent)
-                        AidaTonexArcKnob(viewModel: viewModel, address: AidaExtParamAddr.reverbHiCut, label: "HIGH CUT", dialSize: subSz, accentColor: eraAccent)
+                        AidaTonexArcKnob(viewModel: viewModel, address: AidaExtParamAddr.reverbDampHf, label: "HIGH FREQ", dialSize: subSz, accentColor: accent)
+                        AidaTonexArcKnob(viewModel: viewModel, address: AidaExtParamAddr.reverbDampHs, label: "HIGH SHELF", dialSize: subSz, accentColor: accent)
+                        AidaTonexArcKnob(viewModel: viewModel, address: AidaExtParamAddr.reverbDampBf, label: "BASS FREQ", dialSize: subSz, accentColor: accent)
+                        AidaTonexArcKnob(viewModel: viewModel, address: AidaExtParamAddr.reverbDampBm, label: "BASS MULT", dialSize: subSz, accentColor: accent)
+                        Rectangle().fill(AidaTheme.barBorder.opacity(0.7)).frame(width: 1, height: 40)
+                        AidaTonexArcKnob(viewModel: viewModel, address: AidaExtParamAddr.reverbAttack, label: "ATTACK", dialSize: subSz, accentColor: accent)
+                        AidaTonexArcKnob(viewModel: viewModel, address: AidaExtParamAddr.reverbDiffEarly, label: "EARLY DIFF", dialSize: subSz, accentColor: accent)
+                        AidaTonexArcKnob(viewModel: viewModel, address: AidaExtParamAddr.reverbDiffLate, label: "LATE DIFF", dialSize: subSz, accentColor: accent)
+                        Rectangle().fill(AidaTheme.barBorder.opacity(0.7)).frame(width: 1, height: 40)
+                        AidaTonexArcKnob(viewModel: viewModel, address: AidaExtParamAddr.reverbModRate, label: "MOD RATE", dialSize: subSz, accentColor: accent)
+                        AidaTonexArcKnob(viewModel: viewModel, address: AidaExtParamAddr.reverbModDepth, label: "MOD DEPTH", dialSize: subSz, accentColor: accent)
+                        AidaTonexArcKnob(viewModel: viewModel, address: AidaExtParamAddr.reverbLoCut, label: "LOW CUT", dialSize: subSz, accentColor: accent)
+                        AidaTonexArcKnob(viewModel: viewModel, address: AidaExtParamAddr.reverbHiCut, label: "HIGH CUT", dialSize: subSz, accentColor: accent)
                     }
                 }
             }
@@ -392,8 +443,8 @@ public struct AidaReverbBayOverlay: View {
         .padding(.vertical, compact ? 8 : 12)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Color(red: 0x1D / 255.0, green: 0x1D / 255.0, blue: 0x1B / 255.0))
-        .overlay(alignment: .bottom) {
-            Rectangle().fill(eraAccent.opacity(0.75)).frame(height: 1.5)
+        .overlay(alignment: .top) {
+            Rectangle().fill(accent.opacity(active ? 0.75 : 0.30)).frame(height: 1.5)
         }
     }
 }
@@ -941,6 +992,8 @@ public struct AidaStandaloneSettingsOverlay: View {
     var standaloneAudio: AidaStandaloneAudioManager?
     let layout: AidaStageLayout
 
+    @State private var selectedTab: Int = 0
+
     public init(
         viewModel: AidaViewModel,
         standaloneAudio: AidaStandaloneAudioManager?,
@@ -949,6 +1002,7 @@ public struct AidaStandaloneSettingsOverlay: View {
         self.viewModel = viewModel
         self.standaloneAudio = standaloneAudio
         self.layout = layout
+        self._selectedTab = State(initialValue: standaloneAudio != nil ? 0 : 1)
     }
 
     public var body: some View {
@@ -956,13 +1010,13 @@ public struct AidaStandaloneSettingsOverlay: View {
 
         VStack(alignment: .leading, spacing: compact ? 6 : 10) {
             HStack(spacing: 8) {
-                Text("AUDIO & I/O SETTINGS")
+                Text(selectedTab == 0 ? "SETTINGS · AUDIO I/O" : (selectedTab == 1 ? "SETTINGS · FINE-TUNE" : "SETTINGS · CAB IR"))
                     .font(AidaTheme.condensedFont(compact ? 12 : 13.5, extraBold: true))
                     .foregroundStyle(AidaTheme.silkscreenIvory)
 
                 Spacer()
 
-                if let audio = standaloneAudio {
+                if selectedTab == 0, let audio = standaloneAudio {
                     Button {
                         audio.refreshAvailableInputs()
                         AidaHaptics.lightTap()
@@ -978,20 +1032,69 @@ public struct AidaStandaloneSettingsOverlay: View {
                     .buttonStyle(.plain)
                 }
 
-                AidaTonexCloseButton { viewModel.closeAllBays() }
+                Button {
+                    viewModel.closeAllBays()
+                    AidaHaptics.lightTap()
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(AidaTheme.silkscreenIvory)
+                        .frame(width: 24, height: 24)
+                        .background(AidaTheme.slotRecess, in: RoundedRectangle(cornerRadius: 5))
+                        .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(AidaTheme.slotBorder, lineWidth: 1))
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Close")
             }
 
-            if let audio = standaloneAudio {
-                StandaloneSettingsBody(audio: audio, viewModel: viewModel, compact: compact)
+            // Segmented Settings Tabs (`AUDIO I/O` | `FINE-TUNE` | `CAB IR`)
+            HStack(spacing: 6) {
+                if standaloneAudio != nil {
+                    settingsTabPill("AUDIO I/O", tag: 0)
+                }
+                settingsTabPill("FINE-TUNE", tag: 1)
+                settingsTabPill("CAB IR", tag: 2)
+            }
+
+            if selectedTab == 1 {
+                AidaFineTuneDropDownOverlay(viewModel: viewModel, layout: layout)
+            } else if selectedTab == 2 {
+                AidaCabIrDropDownOverlay(viewModel: viewModel, layout: layout)
             } else {
-                Text("Running in AUv3 host mode. Audio devices and buffer sizes are managed by the host DAW.")
-                    .font(AidaTheme.compactSilkscreenFont(11, weight: .regular))
-                    .foregroundStyle(AidaTheme.silkscreenMuted)
+                audioSettingsBody(compact: compact)
             }
         }
-        .padding(compact ? 10 : 14)
-        .background(Color(red: 0x1D / 255.0, green: 0x1D / 255.0, blue: 0x1B / 255.0), in: RoundedRectangle(cornerRadius: 8))
-        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(AidaTheme.acidLimeFocus.opacity(0.55), lineWidth: 1.2))
+        .padding(compact ? 10 : 12)
+        .background(Color(red: 0x1C / 255.0, green: 0x1C / 255.0, blue: 0x1A / 255.0), in: RoundedRectangle(cornerRadius: 8))
+        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(AidaTheme.barBorder, lineWidth: 1.2))
+    }
+
+    @ViewBuilder
+    private func settingsTabPill(_ title: String, tag: Int) -> some View {
+        let active = selectedTab == tag
+        Button {
+            selectedTab = tag
+            AidaHaptics.lightTap()
+        } label: {
+            Text(title)
+                .font(AidaTheme.compactSilkscreenFont(10.0, weight: .bold))
+                .foregroundStyle(active ? AidaTheme.silkscreenIvory : AidaTheme.silkscreenBrass)
+                .frame(maxWidth: .infinity, minHeight: 24)
+                .background(active ? AidaTheme.pillActiveOlive : AidaTheme.slotRecess, in: RoundedRectangle(cornerRadius: 5))
+                .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(active ? AidaTheme.acidLimeFocus : AidaTheme.slotBorder, lineWidth: active ? 1.2 : 1.0))
+        }
+        .buttonStyle(.plain)
+    }
+
+    @ViewBuilder
+    private func audioSettingsBody(compact: Bool) -> some View {
+        if let audio = standaloneAudio {
+            StandaloneSettingsBody(audio: audio, viewModel: viewModel, compact: compact)
+        } else {
+            Text("Running in AUv3 host mode. Audio devices and buffer sizes are managed by the host DAW.")
+                .font(AidaTheme.compactSilkscreenFont(11, weight: .regular))
+                .foregroundStyle(AidaTheme.silkscreenMuted)
+        }
     }
 }
 
@@ -1246,6 +1349,275 @@ public struct AidaLandscapeRigsInfoOverlay: View {
             Text(value)
                 .font(AidaTheme.compactMonoFont(11))
                 .foregroundStyle(AidaTheme.silkscreenIvory)
+        }
+    }
+}
+
+/// Collapsible Zone 1 `PRESETS` Manager Drop-Down Overlay for iOS Landscape (`44 pt` touch targets,
+/// inline full-rig save, persistent `viewModel.userRigs`, and 2-step delete safety).
+public struct AidaPresetManagerDropDownOverlay: View {
+    @ObservedObject var viewModel: AidaViewModel
+    let layout: AidaStageLayout
+
+    @State private var selectedSection: Int = 0 // 0 = Factory Presets, 1 = User Presets
+    @State private var draftName: String = ""
+    @State private var armedDeleteId: UUID?
+    @State private var statusNotice: String?
+
+    public init(viewModel: AidaViewModel, layout: AidaStageLayout) {
+        self.viewModel = viewModel
+        self.layout = layout
+    }
+
+    private var trimmedDraft: String {
+        draftName.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private var willOverwrite: Bool {
+        !trimmedDraft.isEmpty && viewModel.userRigs.contains(where: {
+            $0.name.caseInsensitiveCompare(trimmedDraft) == .orderedSame
+        })
+    }
+
+    public var body: some View {
+        let compact = layout.isCompactLandscape
+        let statusLabel = viewModel.presetDirty
+            ? "● \(viewModel.activePresetName)*"
+            : "● \(viewModel.activePresetName)"
+
+        VStack(alignment: .leading, spacing: compact ? 8 : 10) {
+            // 1. Header Row
+            HStack(spacing: 8) {
+                Text("PRESET MANAGER")
+                    .font(AidaTheme.condensedFont(compact ? 12 : 13.5, extraBold: true))
+                    .foregroundStyle(AidaTheme.silkscreenIvory)
+                Text(statusLabel)
+                    .font(AidaTheme.compactMonoFont(10.5))
+                    .foregroundStyle(viewModel.presetDirty ? AidaTheme.meterYellow : AidaTheme.acidLimeFocus)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                if viewModel.presetDirty && viewModel.isActiveUserPreset() {
+                    Button {
+                        if viewModel.saveCurrentRig(name: viewModel.activePresetName) {
+                            statusNotice = "Updated '\(viewModel.activePresetName)'"
+                            AidaHaptics.lightTap()
+                        }
+                    } label: {
+                        Text("UPDATE")
+                            .font(AidaTheme.compactSilkscreenFont(9.5, weight: .bold))
+                            .foregroundStyle(AidaTheme.silkscreenIvory)
+                            .padding(.horizontal, 10)
+                            .frame(minHeight: 32)
+                            .background(AidaTheme.pillActiveOlive, in: RoundedRectangle(cornerRadius: 5))
+                            .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(AidaTheme.meterYellow, lineWidth: 1))
+                    }
+                    .buttonStyle(.plain)
+                }
+                Spacer()
+                AidaTonexCloseButton {
+                    armedDeleteId = nil
+                    viewModel.closeAllBays()
+                }
+            }
+
+            // 2. Inline Save Bar (`44 pt` height)
+            HStack(spacing: 8) {
+                TextField("Save current rig as preset…", text: $draftName)
+                    .textFieldStyle(.plain)
+                    .font(AidaTheme.compactSilkscreenFont(11.5, weight: .regular))
+                    .foregroundStyle(AidaTheme.silkscreenIvory)
+                    .padding(.horizontal, 10)
+                    .frame(minHeight: 44)
+                    .background(AidaTheme.slotRecess, in: RoundedRectangle(cornerRadius: 6))
+                    .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(AidaTheme.slotBorder, lineWidth: 1))
+                    .submitLabel(.done)
+                    .onSubmit { saveDraft() }
+
+                Button {
+                    saveDraft()
+                } label: {
+                    Text(willOverwrite ? "OVERWRITE" : "+ SAVE")
+                        .font(AidaTheme.compactSilkscreenFont(10.5, weight: .bold))
+                        .foregroundStyle(AidaTheme.silkscreenIvory)
+                        .padding(.horizontal, 14)
+                        .frame(minWidth: 88, minHeight: 44)
+                        .background(AidaTheme.pillActiveOlive, in: RoundedRectangle(cornerRadius: 6))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 6)
+                                .strokeBorder(willOverwrite ? AidaTheme.meterYellow : AidaTheme.acidLimeFocus, lineWidth: 1.2)
+                        )
+                }
+                .buttonStyle(.plain)
+            }
+
+            if let notice = statusNotice {
+                Text(notice)
+                    .font(AidaTheme.compactMonoFont(10.0))
+                    .foregroundStyle(AidaTheme.silkscreenBrass)
+            }
+
+            // 3. Section Switcher: FACTORY PRESETS | USER PRESETS (count) (`44 pt` height)
+            HStack(spacing: 6) {
+                sectionTabButton(title: "FACTORY PRESETS", count: AidaViewModel.factoryPresets.count, tag: 0)
+                sectionTabButton(title: "USER PRESETS", count: viewModel.userRigs.count, tag: 1)
+            }
+
+            // 4. Scrollable `44 pt` Preset List
+            ScrollView {
+                LazyVStack(spacing: 6) {
+                    if selectedSection == 0 {
+                        ForEach(AidaViewModel.factoryPresets) { preset in
+                            let active = viewModel.activePresetName == preset.name && !viewModel.presetDirty
+                            Button {
+                                armedDeleteId = nil
+                                statusNotice = nil
+                                viewModel.applyFactoryPreset(preset)
+                                AidaHaptics.lightTap()
+                            } label: {
+                                HStack(spacing: 8) {
+                                    Text(preset.name)
+                                        .font(AidaTheme.compactSilkscreenFont(11.5, weight: .bold))
+                                        .foregroundStyle(active ? AidaTheme.silkscreenIvory : AidaTheme.silkscreenBrass)
+                                        .lineLimit(1)
+                                    Spacer(minLength: 4)
+                                    let fx = preset.fxBadges
+                                    let meta = fx.isEmpty ? preset.category : "\(fx.joined(separator: "·")) · \(preset.category)"
+                                    Text(meta)
+                                        .font(AidaTheme.compactMonoFont(9.5))
+                                        .foregroundStyle(active ? AidaTheme.acidLimeFocus : AidaTheme.silkscreenMuted)
+                                }
+                                .padding(.horizontal, 12)
+                                .frame(maxWidth: .infinity, minHeight: 44)
+                                .background(active ? AidaTheme.pillActiveOlive : AidaTheme.slotRecess, in: RoundedRectangle(cornerRadius: 6))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 6)
+                                        .strokeBorder(active ? AidaTheme.acidLimeFocus : AidaTheme.slotBorder, lineWidth: active ? 1.2 : 1.0)
+                                )
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    } else if viewModel.userRigs.isEmpty {
+                        Text("No user presets yet. Enter a name above to save your full rig (Amp, Cab, EQ & FX).")
+                            .font(AidaTheme.compactSilkscreenFont(11.0, weight: .regular))
+                            .foregroundStyle(AidaTheme.silkscreenMuted)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.vertical, 10)
+                    } else {
+                        ForEach(viewModel.userRigs) { rig in
+                            let active = viewModel.activePresetName == rig.name && !viewModel.presetDirty
+                            let armed = armedDeleteId == rig.id
+                            HStack(spacing: 8) {
+                                Button {
+                                    armedDeleteId = nil
+                                    statusNotice = nil
+                                    viewModel.loadUserRig(rig)
+                                    AidaHaptics.lightTap()
+                                } label: {
+                                    HStack(spacing: 8) {
+                                        VStack(alignment: .leading, spacing: 2) {
+                                            Text(rig.name)
+                                                .font(AidaTheme.compactSilkscreenFont(11.5, weight: .bold))
+                                                .foregroundStyle(active ? AidaTheme.silkscreenIvory : AidaTheme.silkscreenBrass)
+                                                .lineLimit(1)
+                                            Text("\(rig.modelName) · \(rig.cabinetName)")
+                                                .font(AidaTheme.compactMonoFont(9.0))
+                                                .foregroundStyle(AidaTheme.silkscreenMuted)
+                                                .lineLimit(1)
+                                        }
+                                        Spacer(minLength: 4)
+                                    }
+                                    .padding(.horizontal, 12)
+                                    .frame(maxWidth: .infinity, minHeight: 44)
+                                    .background(active ? AidaTheme.pillActiveOlive : AidaTheme.slotRecess, in: RoundedRectangle(cornerRadius: 6))
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 6)
+                                            .strokeBorder(active ? AidaTheme.acidLimeFocus : AidaTheme.slotBorder, lineWidth: active ? 1.2 : 1.0)
+                                    )
+                                }
+                                .buttonStyle(.plain)
+
+                                Button {
+                                    if armed {
+                                        viewModel.deleteUserRig(id: rig.id)
+                                        armedDeleteId = nil
+                                        statusNotice = "Deleted '\(rig.name)'"
+                                        AidaHaptics.lightTap()
+                                    } else {
+                                        armedDeleteId = rig.id
+                                        AidaHaptics.lightTap()
+                                    }
+                                } label: {
+                                    Text(armed ? "DEL?" : "×")
+                                        .font(AidaTheme.compactSilkscreenFont(armed ? 10.0 : 14.0, weight: .bold))
+                                        .foregroundStyle(armed ? AidaTheme.silkscreenIvory : AidaTheme.silkscreenMuted)
+                                        .frame(minWidth: armed ? 52 : 44, minHeight: 44)
+                                        .background(armed ? AidaTheme.meterRed.opacity(0.45) : AidaTheme.slotRecess, in: RoundedRectangle(cornerRadius: 6))
+                                        .overlay(
+                                            RoundedRectangle(cornerRadius: 6)
+                                                .strokeBorder(armed ? AidaTheme.meterRed : AidaTheme.slotBorder, lineWidth: 1.0)
+                                        )
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityLabel(armed ? "Confirm delete \(rig.name)" : "Delete \(rig.name)")
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 5. Library & File Import CTA (`44 pt` height)
+            Button {
+                armedDeleteId = nil
+                viewModel.closeAllBays()
+                viewModel.showRigsSheet = true
+                AidaHaptics.lightTap()
+            } label: {
+                Text("PRESETS LIBRARY & FILE IMPORT…")
+                    .font(AidaTheme.compactSilkscreenFont(10.5, weight: .bold))
+                    .foregroundStyle(AidaTheme.acidLimeFocus)
+                    .frame(maxWidth: .infinity, minHeight: 44)
+                    .background(AidaTheme.pillActiveOlive, in: RoundedRectangle(cornerRadius: 6))
+                    .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(AidaTheme.acidLimeFocus, lineWidth: 1))
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(compact ? 10 : 12)
+        .background(Color(red: 0x1C / 255.0, green: 0x1C / 255.0, blue: 0x1A / 255.0), in: RoundedRectangle(cornerRadius: 8))
+        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(AidaTheme.barBorder, lineWidth: 1.2))
+    }
+
+    private func sectionTabButton(title: String, count: Int, tag: Int) -> some View {
+        let active = selectedSection == tag
+        return Button {
+            selectedSection = tag
+            armedDeleteId = nil
+            AidaHaptics.lightTap()
+        } label: {
+            Text("\(title) (\(count))")
+                .font(AidaTheme.compactSilkscreenFont(10.0, weight: .bold))
+                .foregroundStyle(active ? AidaTheme.silkscreenIvory : AidaTheme.silkscreenMuted)
+                .frame(maxWidth: .infinity, minHeight: 44)
+                .background(active ? AidaTheme.pillActiveOlive : AidaTheme.slotRecess, in: RoundedRectangle(cornerRadius: 6))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 6)
+                        .strokeBorder(active ? AidaTheme.acidLimeFocus : AidaTheme.slotBorder, lineWidth: active ? 1.2 : 1.0)
+                )
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func saveDraft() {
+        let name = trimmedDraft
+        guard !name.isEmpty else {
+            statusNotice = "Enter a preset name to save"
+            return
+        }
+        let existed = willOverwrite
+        if viewModel.saveCurrentRig(name: name) {
+            draftName = ""
+            selectedSection = 1
+            statusNotice = existed ? "Updated '\(name)'" : "Saved '\(name)'"
+            AidaHaptics.lightTap()
         }
     }
 }

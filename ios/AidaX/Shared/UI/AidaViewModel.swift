@@ -88,6 +88,7 @@ public enum AidaActiveBay: String, Equatable, Hashable, Identifiable {
     case reverb
     case fineTune
     case cabIR
+    case presets
     case drums
     case tuner
     case standaloneSettings
@@ -1036,7 +1037,41 @@ public final class AidaViewModel: ObservableObject {
     @Published public private(set) var cabinetErrorBanner: String?
     @Published public private(set) var loaderErrorBanner: String?
     @Published public private(set) var userRigs: [AidaUserRig] = []
+    @Published public var activePresetName: String = "Init"
+    @Published public var presetDirty: Bool = false
     @Published public var drumUi = DrumUiState()
+
+    public struct AidaFactoryPreset: Identifiable, Equatable {
+        public let id: String
+        public let name: String
+        public let category: String
+        public let inputDb: Float
+        public let bassDb: Float
+        public let midDb: Float
+        public let trebleDb: Float
+        public let depthDb: Float
+        public let presenceDb: Float
+        public let outputDb: Float
+        public let gateBypass: Bool
+        public let delayBypass: Bool
+        public let reverbBypass: Bool
+
+        public var fxBadges: [String] {
+            var out: [String] = []
+            if !gateBypass { out.append("GATE") }
+            if !delayBypass { out.append("DLY") }
+            if !reverbBypass { out.append("REV") }
+            return out
+        }
+    }
+
+    public static let factoryPresets: [AidaFactoryPreset] = [
+        AidaFactoryPreset(id: "clean", name: "California Clean", category: "CLEAN", inputDb: 0.0, bassDb: 1.0, midDb: -0.5, trebleDb: 1.5, depthDb: 0.5, presenceDb: 1.0, outputDb: 0.0, gateBypass: true, delayBypass: true, reverbBypass: false),
+        AidaFactoryPreset(id: "crunch", name: "British Crunch", category: "CRUNCH", inputDb: 3.0, bassDb: 1.5, midDb: 2.5, trebleDb: 2.0, depthDb: 1.0, presenceDb: 2.5, outputDb: -1.5, gateBypass: false, delayBypass: true, reverbBypass: false),
+        AidaFactoryPreset(id: "highgain", name: "Modern High-Gain", category: "LEAD", inputDb: 5.5, bassDb: 2.0, midDb: 1.0, trebleDb: 3.0, depthDb: 2.5, presenceDb: 3.0, outputDb: -3.0, gateBypass: false, delayBypass: true, reverbBypass: true),
+        AidaFactoryPreset(id: "djent", name: "Tight Djent", category: "METAL", inputDb: 6.5, bassDb: -1.0, midDb: 2.5, trebleDb: 3.5, depthDb: 1.5, presenceDb: 4.0, outputDb: -3.5, gateBypass: false, delayBypass: true, reverbBypass: true),
+        AidaFactoryPreset(id: "ambient", name: "Ambient Lead", category: "FX", inputDb: 4.0, bassDb: 0.5, midDb: 2.0, trebleDb: 1.5, depthDb: 1.0, presenceDb: 1.5, outputDb: -2.0, gateBypass: false, delayBypass: false, reverbBypass: false),
+    ]
 
     public weak var standaloneAudio: AidaStandaloneAudioManager?
     private weak var audioUnit: AidaAudioUnit?
@@ -1044,6 +1079,7 @@ public final class AidaViewModel: ObservableObject {
     private var observerToken: AUParameterObserverToken?
     private var tapTracker = AidaTapTempoTracker()
     private var pendingSessionSaveWork: DispatchWorkItem?
+    private var isApplyingPreset: Bool = false
 
     private static let userRigsDefaultsKey = "aida_x_user_rigs_v1"
     private static let recentModelDirsKey = "aidadx_recent_model_dirs_v1"
@@ -1172,7 +1208,7 @@ public final class AidaViewModel: ObservableObject {
                 focusedBlock = .cab
             case .drums:
                 showDrumsSheet = true
-            case .rigs:
+            case .rigs, .presets:
                 showRigsSheet = true
             case .standaloneSettings:
                 showFineTuneSheet = true
@@ -1536,6 +1572,9 @@ public final class AidaViewModel: ObservableObject {
             } else {
                 param.value = plain
             }
+        }
+        if !isApplyingPreset {
+            presetDirty = true
         }
         scheduleStandaloneSessionSave(immediate: false)
     }
@@ -2372,9 +2411,59 @@ public final class AidaViewModel: ObservableObject {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.25, execute: work)
     }
 
-    // MARK: - User Rig Persistence (`0..=86` + model/IR/drum paths)
+    // MARK: - Presets & User Preset Persistence (`0..=86` + model/IR/drum paths)
 
-    public func saveCurrentRig(name: String) {
+    public func applyFactoryPreset(_ preset: AidaFactoryPreset) {
+        isApplyingPreset = true
+        setPlainValue(.inLevel, plain: preset.inputDb)
+        setPlainValue(.bass, plain: preset.bassDb)
+        setPlainValue(.mid, plain: preset.midDb)
+        setPlainValue(.treble, plain: preset.trebleDb)
+        setPlainValue(.depth, plain: preset.depthDb)
+        setPlainValue(.presence, plain: preset.presenceDb)
+        setPlainValue(.outLevel, plain: preset.outputDb)
+        setPlainValue(address: AidaExtParamAddr.gateBypass, plain: preset.gateBypass ? 1.0 : 0.0)
+        setPlainValue(address: AidaExtParamAddr.delayBypass, plain: preset.delayBypass ? 1.0 : 0.0)
+        setPlainValue(address: AidaExtParamAddr.reverbBypass, plain: preset.reverbBypass ? 1.0 : 0.0)
+        isApplyingPreset = false
+        activePresetName = preset.name
+        presetDirty = false
+    }
+
+    public func stepPreset(delta: Int) {
+        enum Entry {
+            case factory(AidaFactoryPreset)
+            case user(AidaUserRig)
+            var name: String {
+                switch self {
+                case .factory(let p): return p.name
+                case .user(let r): return r.name
+                }
+            }
+        }
+        var all: [Entry] = Self.factoryPresets.map { .factory($0) }
+        all.append(contentsOf: userRigs.map { .user($0) })
+        guard !all.isEmpty else { return }
+        let idx: Int
+        if let cur = all.firstIndex(where: { $0.name == activePresetName }) {
+            idx = ((cur + delta) % all.count + all.count) % all.count
+        } else {
+            idx = delta >= 0 ? 0 : (all.count - 1)
+        }
+        switch all[idx] {
+        case .factory(let p): applyFactoryPreset(p)
+        case .user(let r): loadUserRig(r)
+        }
+    }
+
+    public func isActiveUserPreset() -> Bool {
+        userRigs.contains(where: { $0.name == activePresetName })
+    }
+
+    @discardableResult
+    public func saveCurrentRig(name: String) -> Bool {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
         let modelName = modelPresets.indices.contains(selectedModelIndex)
             ? modelPresets[selectedModelIndex].displayName
             : "default"
@@ -2382,39 +2471,67 @@ public final class AidaViewModel: ObservableObject {
             ? cabinetPresets[selectedCabinetIndex].displayName
             : "default"
         let stateJson = audioUnit?.exportStateJsonString() ?? "{}"
-        let rig = AidaUserRig(
-            name: name,
-            stateJson: stateJson,
-            modelName: modelName,
-            cabinetName: cabinetName,
-            updatedAt: Date()
-        )
-        userRigs.insert(rig, at: 0)
+        if let existingIdx = userRigs.firstIndex(where: { $0.name.caseInsensitiveCompare(trimmed) == .orderedSame }) {
+            let existingId = userRigs[existingIdx].id
+            userRigs[existingIdx] = AidaUserRig(
+                id: existingId,
+                name: trimmed,
+                stateJson: stateJson,
+                modelName: modelName,
+                cabinetName: cabinetName,
+                updatedAt: Date()
+            )
+        } else {
+            let rig = AidaUserRig(
+                name: trimmed,
+                stateJson: stateJson,
+                modelName: modelName,
+                cabinetName: cabinetName,
+                updatedAt: Date()
+            )
+            userRigs.insert(rig, at: 0)
+        }
         persistUserRigs()
+        activePresetName = trimmed
+        presetDirty = false
+        return true
     }
 
     public func loadUserRig(_ rig: AidaUserRig) {
-        guard let au = audioUnit else { return }
-        au.restoreStateJsonString(rig.stateJson)
-        if let tree = parameterTree {
-            for param in tree.allParameters {
-                plainValues[UInt32(param.address)] = param.value
+        isApplyingPreset = true
+        if let au = audioUnit {
+            au.restoreStateJsonString(rig.stateJson)
+            if let tree = parameterTree {
+                for param in tree.allParameters {
+                    plainValues[UInt32(param.address)] = param.value
+                }
             }
+            syncSelectedFilePathsFromAudioUnit()
+            syncDrumStateFromAudioUnit()
+            pollMetersTick()
+            scheduleStandaloneSessionSave(immediate: true)
         }
-        syncSelectedFilePathsFromAudioUnit()
-        syncDrumStateFromAudioUnit()
-        pollMetersTick()
-        scheduleStandaloneSessionSave(immediate: true)
+        isApplyingPreset = false
+        activePresetName = rig.name
+        presetDirty = false
     }
 
     public func renameUserRig(id: UUID, newName: String) {
         guard let idx = userRigs.firstIndex(where: { $0.id == id }) else { return }
+        let oldName = userRigs[idx].name
         userRigs[idx].name = newName
         userRigs[idx].updatedAt = Date()
+        if activePresetName == oldName {
+            activePresetName = newName
+        }
         persistUserRigs()
     }
 
     public func deleteUserRig(id: UUID) {
+        if let doomed = userRigs.first(where: { $0.id == id }), doomed.name == activePresetName {
+            activePresetName = "Init"
+            presetDirty = true
+        }
         userRigs.removeAll { $0.id == id }
         persistUserRigs()
     }

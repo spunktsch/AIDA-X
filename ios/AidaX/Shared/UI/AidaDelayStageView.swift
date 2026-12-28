@@ -88,11 +88,16 @@ public struct AidaDelayStageView: View {
             .background(Color(red: 0x14 / 255.0, green: 0x14 / 255.0, blue: 0x11 / 255.0), in: RoundedRectangle(cornerRadius: 8))
             .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(AidaTheme.pillBorder, lineWidth: 1))
 
+            let isDual = Int(viewModel.plainValue(address: AidaExtParamAddr.delayMode).rounded()) == 4
             let secCols = Array(repeating: GridItem(.flexible(), spacing: 6), count: isWide ? 4 : 3)
             if !showVoicing {
                 LazyVGrid(columns: secCols, spacing: 10) {
-                    AidaTouchRotaryKnob(viewModel: viewModel, address: AidaExtParamAddr.delayRatio, label: "RATIO", dialSize: 52, tooltipOnlyReadout: true)
-                    AidaTouchRotaryKnob(viewModel: viewModel, address: AidaExtParamAddr.delayDuck, label: "DUCK", dialSize: 52, tooltipOnlyReadout: true)
+                    if isDual {
+                        AidaTouchRotaryKnob(viewModel: viewModel, address: AidaExtParamAddr.delayRatio, label: "RATIO", dialSize: 52, tooltipOnlyReadout: true)
+                    }
+                    if !isWide {
+                        AidaTouchRotaryKnob(viewModel: viewModel, address: AidaExtParamAddr.delayDuck, label: "DUCK", dialSize: 52, tooltipOnlyReadout: true)
+                    }
                     AidaTouchRotaryKnob(viewModel: viewModel, address: AidaExtParamAddr.delayWidth, label: "WIDTH", dialSize: 52, tooltipOnlyReadout: true)
                 }
             } else {

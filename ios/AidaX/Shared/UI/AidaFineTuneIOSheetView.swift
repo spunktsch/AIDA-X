@@ -43,10 +43,11 @@ public struct AidaFineTuneIOSheetView: View {
     public var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
-                // Segmented 2-Tab Top Bar (`AUDIO I/O` | `DSP FINE-TUNE`)
+                // Segmented 3-Tab Top Bar (`AUDIO I/O` | `FINE-TUNE` | `CAB IR`)
                 HStack(spacing: 6) {
                     sheetTabButton(title: "AUDIO I/O", tag: 0)
-                    sheetTabButton(title: "DSP FINE-TUNE", tag: 1)
+                    sheetTabButton(title: "FINE-TUNE", tag: 1)
+                    sheetTabButton(title: "CAB IR", tag: 2)
                 }
                 .padding(.horizontal, 16)
                 .padding(.vertical, 10)
@@ -59,15 +60,17 @@ public struct AidaFineTuneIOSheetView: View {
                     VStack(spacing: 14) {
                         if selectedTab == 0 {
                             audioIOTabContent
-                        } else {
+                        } else if selectedTab == 1 {
                             dspFineTuneTabContent
+                        } else {
+                            AidaCabStageView(viewModel: viewModel, isCompact: false, embedded: true)
                         }
                     }
                     .padding(16)
                 }
             }
             .background(AidaTheme.stageObsidian)
-            .navigationTitle("FINE-TUNE & I/O")
+            .navigationTitle("SETTINGS")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {

@@ -52,6 +52,9 @@ pub use aidadx_core::pipeline::params::{
 pub use aidadx_core::pipeline::reverb::{
     ReverbColor, ReverbMode, ReverbParams, REVERB_PARAMETERS, REVERB_PARAM_COUNT,
 };
+pub use aidadx_core::pipeline::reverb2::{
+    Reverb2Params, REVERB2_PARAMETERS, REVERB2_PARAM_COUNT,
+};
 pub use aidadx_core::pipeline::spatial::{
     SpatialIrParams, SPATIAL_IR_INPUT_PARAMETERS, SPATIAL_IR_INPUT_PARAM_COUNT,
 };
@@ -67,7 +70,8 @@ pub const EXTENDED_PARAMETER_COUNT: usize = GATE_PARAM_COUNT
     + DELAY_PARAM_COUNT
     + REVERB_PARAM_COUNT
     + DRUM_PARAM_COUNT
-    + SPATIAL_IR_INPUT_PARAM_COUNT;
+    + SPATIAL_IR_INPUT_PARAM_COUNT
+    + REVERB2_PARAM_COUNT;
 
 /// Total number of host-visible parameters exposed through nih-plug
 /// (`21 legacy + 69 extended = 90`).
@@ -943,6 +947,18 @@ pub struct AidaParams {
     /// `IRBlend` (93): Dual-mic blend (`0.0` = Mic 1, `1.0` = Mic 2, default `0.0`).
     pub ir_blend: FloatParam,
 
+    // --- Dedicated Reverb 2 (NHE Taj Mahal, 98..=107) ---
+    pub reverb2_bypass: BoolParam,
+    pub reverb2_mix: FloatParam,
+    pub reverb2_predelay: FloatParam,
+    pub reverb2_decay: FloatParam,
+    pub reverb2_diffusion: FloatParam,
+    pub reverb2_chorus_speed: FloatParam,
+    pub reverb2_chorus_depth: FloatParam,
+    pub reverb2_chorus_feedback: FloatParam,
+    pub reverb2_vintage: BoolParam,
+    pub reverb2_trails: BoolParam,
+
     /// `kStateModelFile` ("json"): absolute path of the loaded `.json` model, or
     /// [`STATE_DEFAULT_FILE`] / empty for the bundled default.
     pub model_file: Arc<RwLock<String>>,
@@ -1100,13 +1116,28 @@ impl AidaParams {
                     - TUNER_PARAM_COUNT
                     - DELAY_PARAM_COUNT
                     - REVERB_PARAM_COUNT]
-            } else {
+            } else if i
+                < GATE_PARAM_COUNT
+                    + TUNER_PARAM_COUNT
+                    + DELAY_PARAM_COUNT
+                    + REVERB_PARAM_COUNT
+                    + DRUM_PARAM_COUNT
+                    + SPATIAL_IR_INPUT_PARAM_COUNT
+            {
                 &SPATIAL_IR_INPUT_PARAMETERS[i
                     - GATE_PARAM_COUNT
                     - TUNER_PARAM_COUNT
                     - DELAY_PARAM_COUNT
                     - REVERB_PARAM_COUNT
                     - DRUM_PARAM_COUNT]
+            } else {
+                &REVERB2_PARAMETERS[i
+                    - GATE_PARAM_COUNT
+                    - TUNER_PARAM_COUNT
+                    - DELAY_PARAM_COUNT
+                    - REVERB_PARAM_COUNT
+                    - DRUM_PARAM_COUNT
+                    - SPATIAL_IR_INPUT_PARAM_COUNT]
             };
             dpf_compatible_param_id(desc.symbol, desc.id)
         });
@@ -1240,6 +1271,18 @@ impl AidaParams {
             ir2_angle: linear("IR Mic 2 Angle", 0.5, 0.0, 1.0, ""),
             ir_blend: linear("IR Mic Blend", 0.0, 0.0, 1.0, ""),
 
+            // Dedicated Reverb 2 (NHE Taj Mahal, 98..=107)
+            reverb2_bypass: on_off("Reverb 2 Bypass", true),
+            reverb2_mix: linear("Reverb 2 Mix", 28.0, 0.0, 100.0, " %"),
+            reverb2_predelay: linear("Reverb 2 Pre-Delay", 81.0, 0.0, 140.0, " ms"),
+            reverb2_decay: linear("Reverb 2 Decay", 72.0, 1.0, 99.0, ""),
+            reverb2_diffusion: linear("Reverb 2 Diffusion", 9.0, 0.0, 9.0, ""),
+            reverb2_chorus_speed: linear("Reverb 2 Chorus Speed", 61.0, 0.0, 99.0, ""),
+            reverb2_chorus_depth: linear("Reverb 2 Chorus Depth", 31.0, 0.0, 99.0, ""),
+            reverb2_chorus_feedback: linear("Reverb 2 Chorus Feedback", 20.0, 0.0, 99.0, " %"),
+            reverb2_vintage: on_off("Reverb 2 Vintage", true),
+            reverb2_trails: on_off("Reverb 2 Trails", true),
+
             model_file: Arc::new(RwLock::new(String::from(STATE_DEFAULT_FILE))),
             cabinet_file: Arc::new(RwLock::new(String::from(STATE_DEFAULT_FILE))),
             drum_kit_path: Arc::new(RwLock::new(String::new())),
@@ -1359,6 +1402,16 @@ impl AidaParams {
             self.ir2_pos.as_ptr(),
             self.ir2_angle.as_ptr(),
             self.ir_blend.as_ptr(),
+            self.reverb2_bypass.as_ptr(),
+            self.reverb2_mix.as_ptr(),
+            self.reverb2_predelay.as_ptr(),
+            self.reverb2_decay.as_ptr(),
+            self.reverb2_diffusion.as_ptr(),
+            self.reverb2_chorus_speed.as_ptr(),
+            self.reverb2_chorus_depth.as_ptr(),
+            self.reverb2_chorus_feedback.as_ptr(),
+            self.reverb2_vintage.as_ptr(),
+            self.reverb2_trails.as_ptr(),
         ]
     }
 
@@ -1416,6 +1469,7 @@ pub fn populate_missing_extended_defaults(params: &mut BTreeMap<String, ParamVal
         .chain(REVERB_PARAMETERS.iter())
         .chain(DRUM_PARAMETERS.iter())
         .chain(SPATIAL_IR_INPUT_PARAMETERS.iter())
+        .chain(REVERB2_PARAMETERS.iter())
     {
         let key = dpf_compatible_param_id(desc.symbol, desc.id);
         let default_value = if desc.is_bool {
@@ -1619,6 +1673,18 @@ impl AidaParams {
                 freeze: self.reverb_freeze.value(),
                 trails: self.reverb_trails.value(),
             },
+            reverb2: Reverb2Params {
+                bypass: self.reverb2_bypass.value(),
+                mix: self.reverb2_mix.value(),
+                predelay_ms: self.reverb2_predelay.value(),
+                decay: self.reverb2_decay.value(),
+                diffusion: self.reverb2_diffusion.value(),
+                chorus_speed: self.reverb2_chorus_speed.value(),
+                chorus_depth: self.reverb2_chorus_depth.value(),
+                chorus_feedback: self.reverb2_chorus_feedback.value(),
+                vintage: self.reverb2_vintage.value(),
+                trails: self.reverb2_trails.value(),
+            },
             drums: DrumParams {
                 play: self.drum_play.value(),
                 host_sync: self.drum_host_sync.value(),
@@ -1722,6 +1788,7 @@ mod tests {
             .chain(REVERB_PARAMETERS.iter())
             .chain(DRUM_PARAMETERS.iter())
             .chain(SPATIAL_IR_INPUT_PARAMETERS.iter())
+        .chain(REVERB2_PARAMETERS.iter())
             .collect();
         assert_eq!(map[PARAMETER_SYMBOLS.len()..].len(), extended_descs.len());
         for ((id, ptr, _group), desc) in map[PARAMETER_SYMBOLS.len()..].iter().zip(extended_descs) {
@@ -1789,7 +1856,8 @@ mod tests {
                     .chain(DELAY_PARAMETERS.iter())
                     .chain(REVERB_PARAMETERS.iter())
                     .chain(DRUM_PARAMETERS.iter())
-                    .chain(SPATIAL_IR_INPUT_PARAMETERS.iter()),
+                    .chain(SPATIAL_IR_INPUT_PARAMETERS.iter())
+        .chain(REVERB2_PARAMETERS.iter()),
             ) {
                 let hash = nih_plug_param_hash(id);
                 assert_eq!(hash, desc.id, "{scheme:?} {id}");
@@ -2105,8 +2173,8 @@ mod tests {
     fn drum_params_group_gap_legacy_defaults_and_persisted_fields_round_trip() {
         let params = AidaParams::default();
         let map = params.param_map();
-        assert_eq!(EXTENDED_PARAMETER_COUNT, 69);
-        assert_eq!(TOTAL_NIH_PLUG_PARAMETERS, 90);
+        assert_eq!(EXTENDED_PARAMETER_COUNT, 79);
+        assert_eq!(TOTAL_NIH_PLUG_PARAMETERS, 100);
         assert_eq!(map.len(), TOTAL_NIH_PLUG_PARAMETERS);
 
         let drum_start = PARAMETER_SYMBOLS.len()

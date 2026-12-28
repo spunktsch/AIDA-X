@@ -8,6 +8,8 @@ license = "GPL-3.0-or-later"
 
 [dependencies]
 aidadx_core = { path = "../aidadx_core", default-features = false }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
 png = "0.17"
 ttf-parser = "0.24"
 usvg = { version = "0.43", default-features = false }
