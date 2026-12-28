@@ -33,3 +33,5 @@ rtneural = ["dep:aidadx_rtneural"]
 candle = ["candle-core", "candle-nn"]
 # Cortex-A35 low-CPU 4-channel Hadamard FDN fast path for VintageReverb (<= 20% DSP on MOD Dwarf).
 embedded_reverb = []
+# Dougal-s/Aether algorithmic stereo reverb DSP backend (MIT, https://github.com/Dougal-s/Aether).
+aether_reverb = []
