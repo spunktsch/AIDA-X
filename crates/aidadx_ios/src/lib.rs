@@ -126,8 +126,8 @@ pub unsafe extern "C" fn aidadx_ios_plate_png(
     true
 }
 
-/// C-ABI accessor returning a pointer and byte length for the embedded 64-frame world-space-lit
-/// cream Bakelite rotary knob filmstrip (`knob-cream-filmstrip.png`, 8×8 grid of 128×128 frames).
+/// C-ABI accessor returning a pointer and byte length for the embedded 81-frame world-space-lit
+/// cream Bakelite rotary knob sprite sheet (`knob-cream-strip.png`, 9×9 grid of 256×256 frames).
 ///
 /// # Safety
 /// If non-null, `out_ptr` and `out_len` must point to valid writable memory locations.

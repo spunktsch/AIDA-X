@@ -5,6 +5,7 @@ import SwiftUI
 /// `MUTE`, `REF A4` (`432`/`440`/`442 Hz` + fine trim), `#`/`b` accidentals, and Reduce Motion.
 public struct AidaTunerOverlayView: View {
     @ObservedObject var viewModel: AidaViewModel
+    @ObservedObject var telemetry: AidaTelemetryState
     let onDismiss: () -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -12,11 +13,12 @@ public struct AidaTunerOverlayView: View {
 
     public init(viewModel: AidaViewModel, onDismiss: @escaping () -> Void) {
         self.viewModel = viewModel
+        self.telemetry = viewModel.telemetry
         self.onDismiss = onDismiss
     }
 
     public var body: some View {
-        let tel = viewModel.telemetrySnapshot
+        let tel = telemetry.telemetrySnapshot
         let hasNote = tel.tuner_midi_note >= 0 && tel.tuner_midi_note <= 127
         let isLocked = tel.tuner_locked && hasNote
         let isHolding = hasNote && !tel.tuner_locked

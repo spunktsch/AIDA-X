@@ -85,7 +85,7 @@ fn ios_xcodegen_plists_and_swift_sources_match_auv3_and_ffi_contracts() {
         fs::read_to_string(ios_root.join("Shared/UI/AidaTouchWidgets.swift")).unwrap();
     assert!(widgets_swift.contains("minHeight: 44"));
     assert!(widgets_swift.contains("minWidth: compactMode ? (dialSize < 30 ? max(dialSize * 0.95, 34) : max(dialSize * 1.05, 42)) : 64"));
-    assert!(widgets_swift.contains("minHeight: compactMode ? (dialSize < 30 ? max(dialSize * 1.35, 44) : max(dialSize * 1.45, 58)) : 92"));
+    assert!(widgets_swift.contains("compactMode ? (dialSize < 30 ? max(dialSize * 1.35, 44) : max(dialSize * 1.45, 58)) : 92"));
 
     let session_swift =
         fs::read_to_string(ios_root.join("Shared/Audio/AidaStandaloneAudioManager.swift")).unwrap();
@@ -101,10 +101,10 @@ fn ios_xcodegen_plists_and_swift_sources_match_auv3_and_ffi_contracts() {
     assert!(shell_swift.contains("AidaSignalChainStrip"));
     assert!(shell_swift.contains("baffleHeroBanner"));
     assert!(shell_swift.contains("ipadStudioStage"));
-    assert!(shell_swift.contains("\"Rigs\""));
-    assert!(shell_swift.contains("\"Tuner\""));
-    assert!(shell_swift.contains("\"Tap\""));
-    assert!(shell_swift.contains("\"I/O\""));
+    assert!(shell_swift.contains("showRigsSheet"));
+    assert!(shell_swift.contains("showTunerOverlay"));
+    assert!(shell_swift.contains("showFineTuneSheet"));
+    assert!(vm_swift.contains("class AidaTelemetryState: ObservableObject"));
     assert!(shell_swift.contains("#Preview(\"iPhone Portrait"));
     assert!(shell_swift.contains("#Preview(\"iPad Landscape"));
     assert!(shell_swift.contains("#Preview(\"AUv3 Compact"));

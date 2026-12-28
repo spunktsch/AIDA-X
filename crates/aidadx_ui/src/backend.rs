@@ -12,8 +12,8 @@ use egui_wgpu::{Renderer, ScreenDescriptor};
 
 use crate::app::{AidaUiApp, PlateTextureSet};
 use crate::assets::{
-    decode_knob_cream_filmstrip, decode_plate, AssetError, DecodedRgbaImage, PlateAssetId,
-    KNOB_CREAM_FILMSTRIP,
+    decode_ax_baffle_patch, decode_knob_cream_filmstrip, decode_plate, AssetError,
+    DecodedRgbaImage, PlateAssetId, AX_BAFFLE_PATCH, KNOB_CREAM_FILMSTRIP,
 };
 use crate::model::{ParamEditSink, UiModel};
 use crate::theme::STAGE_OBSIDIAN;
@@ -61,6 +61,7 @@ struct MipmappedPlateGpuTextures {
     _textures: Vec<wgpu::Texture>,
     ids: [TextureId; 7],
     knob_filmstrip_id: TextureId,
+    ax_baffle_patch_id: TextureId,
 }
 
 /// Complete `wgpu` + `egui-wgpu` rendering backend owning the `egui::Context`,
@@ -126,7 +127,8 @@ impl WgpuUiBackend {
         let mut renderer = Renderer::new(&device, target_format, None, 1, true);
         let gpu_plates = upload_mipmapped_plates(&device, &queue, &mut renderer)?;
         let plate_set = PlateTextureSet::from_native_ids(gpu_plates.ids)
-            .with_knob_filmstrip(gpu_plates.knob_filmstrip_id);
+            .with_knob_filmstrip(gpu_plates.knob_filmstrip_id)
+            .with_ax_baffle_patch(gpu_plates.ax_baffle_patch_id);
 
         let ctx = Context::default();
         crate::app::install_aida_fonts(&ctx);
@@ -462,9 +464,20 @@ fn upload_mipmapped_plates(
     );
     textures.push(filmstrip_tex);
 
+    let patch = decode_ax_baffle_patch()?;
+    let (patch_tex, ax_baffle_patch_id) = upload_single_mipmapped_texture(
+        device,
+        queue,
+        renderer,
+        AX_BAFFLE_PATCH.0,
+        &patch,
+    );
+    textures.push(patch_tex);
+
     Ok(MipmappedPlateGpuTextures {
         _textures: textures,
         ids,
         knob_filmstrip_id,
+        ax_baffle_patch_id,
     })
 }

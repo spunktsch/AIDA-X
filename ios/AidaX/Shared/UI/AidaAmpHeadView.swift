@@ -163,18 +163,18 @@ public struct AidaAmpHeadView: View {
                 .lineLimit(1)
                 .fixedSize()
 
-            // Expanding IN & OUT Live Meters (use available header width cleanly)
-            AidaCompactMeterBox(
+            // Expanding IN & OUT Live Meters (isolated 60 Hz telemetry — zero faceplate re-renders)
+            AidaLiveCompactMeterBox(
+                telemetry: viewModel.telemetry,
                 label: "IN",
-                dbText: shortMeterDb(viewModel.inMeterDbText),
-                normalizedLevel: viewModel.meterSnapshot.in_normalized
+                isInput: true
             )
             .frame(maxWidth: isIpadPortrait ? 140 : .infinity)
 
-            AidaCompactMeterBox(
+            AidaLiveCompactMeterBox(
+                telemetry: viewModel.telemetry,
                 label: "OUT",
-                dbText: shortMeterDb(viewModel.outMeterDbText),
-                normalizedLevel: viewModel.meterSnapshot.out_normalized
+                isInput: false
             )
             .frame(maxWidth: isIpadPortrait ? 140 : .infinity)
 
@@ -349,12 +349,23 @@ public struct AidaAmpHeadView: View {
             ? viewModel.cabinetPresets[viewModel.selectedCabinetIndex]
             : AidaPresetItem(displayName: "V30-P2-audix-i5.wav", stateValue: "default")
 
-        let cabWidth = max(availableSize.width - (isIpadPortrait ? 20 : 10), 280)
-        let innerInsetX = cabWidth * 0.044
+        let cabWidth = max(availableSize.width - (isIpadPortrait ? 16 : 6), 280)
+        let innerInsetX = cabWidth * 0.060
         let innerW = max(cabWidth - innerInsetX * 2.0, 220)
-        let topTolexH: CGFloat = isAUv3Compact ? 10 : (isIpadPortrait ? 20 : 14)
-        let botTolexH: CGFloat = isAUv3Compact ? 12 : (isIpadPortrait ? 24 : 16)
-        let baffleH: CGFloat = isAUv3Compact ? 46 : (isIpadPortrait ? 185 : min(max(availableSize.height * 0.135, 96), 124))
+        // Lock top handle+tolex and bottom tolex+rubber-feet+floor-shadow to exact 1:1 natural height
+        // of `amp-head-chassis.png` (`1920x902`) so neither handle nor feet ever stretch in Portrait!
+        let chassisInvAspect: CGFloat = 902.0 / 1920.0
+        let topTolexH: CGFloat = isAUv3Compact
+            ? 14
+            : cabWidth * chassisInvAspect * AidaStageLayout.chassisBaffleTopUV
+        let botTolexH: CGFloat = isAUv3Compact
+            ? 16
+            : cabWidth * chassisInvAspect * (1.0 - 0.82759)
+        let baffleH: CGFloat = isAUv3Compact
+            ? 46
+            : (isIpadPortrait
+                ? min(cabWidth * chassisInvAspect * (0.58621 - AidaStageLayout.chassisBaffleTopUV), 165)
+                : min(max(cabWidth * chassisInvAspect * (0.58621 - AidaStageLayout.chassisBaffleTopUV), 80), 112))
         let knobSize: CGFloat = isAUv3Compact ? 38 : (isIpadPortrait ? 74 : min(max((innerW - 44) / 5.2, 50), 58))
         let switchSize: CGFloat = isAUv3Compact ? 32 : (isIpadPortrait ? 52 : 42)
         let switchFont: CGFloat = isIpadPortrait ? 10.5 : 9.0
@@ -391,24 +402,25 @@ public struct AidaAmpHeadView: View {
                 let faceplateH = max(totalCabH - topTolexH - baffleH - botTolexH, 160)
 
                 ZStack(alignment: .top) {
-                    AidaComp3ThreeSlicePlate(
-                        plate: .ampHeadChassis,
-                        topUVEnd: AidaStageLayout.chassisBaffleTopUV,
-                        bottomUVStart: AidaStageLayout.chassisFaceplateTopUV,
-                        topSliceHeight: topTolexH,
-                        bottomSliceHeight: faceplateH + botTolexH
+                    // 4-band Portrait chassis assembly from `amp-head-chassis.png` (`1920x902`):
+                    // top handle+tolex (1:1), lime baffle (no double piping), brushed bronze faceplate,
+                    // and bottom tolex+rubber feet+floor shadow (1:1 unstretched).
+                    portraitFourBandChassis(
+                        width: cabWidth,
+                        topH: topTolexH,
+                        baffleH: baffleH,
+                        faceplateH: faceplateH,
+                        bottomH: botTolexH
                     )
                     .frame(width: cabWidth, height: totalCabH)
 
-                    // Mask blank metal plate on lower-right tolex rail
-                    portraitTolexBadgeMask()
-                        .frame(width: cabWidth * 0.125, height: max(botTolexH * 0.85, 8))
-                        .offset(x: cabWidth * 0.375, y: topTolexH + baffleH + faceplateH + 1)
-
                     VStack(spacing: 0) {
-                        // Upper Baffle: verbatim `graphics/background.svg` + aspect-locked `AX` vector badge
+                        // Crisp aspect-locked vector `AX` branding badge directly over the chassis's own acid-lime baffle
                         ZStack {
-                            AidaAmpBaffleView(style: .acidLimeTriangles, isBypassed: viewModel.isGlobalBypassed)
+                            if viewModel.isGlobalBypassed {
+                                RoundedRectangle(cornerRadius: 3)
+                                    .fill(Color(red: 0x18 / 255.0, green: 0x1A / 255.0, blue: 0x16 / 255.0).opacity(0.42))
+                            }
                             AidaAmpBrandingBadge(
                                 style: .aidaDefault,
                                 containerSize: CGSize(width: innerW, height: baffleH),
@@ -416,7 +428,6 @@ public struct AidaAmpHeadView: View {
                             )
                         }
                         .frame(width: innerW, height: baffleH)
-                        .clipShape(RoundedRectangle(cornerRadius: 3))
 
                         // Lower Faceplate: Brushed Dark-Bronze 3-Row Wrapped Standalone Order
                         VStack(spacing: isAUv3Compact ? 4 : (isIpadPortrait ? 14 : 8)) {
@@ -627,22 +638,6 @@ public struct AidaAmpHeadView: View {
                         .padding(.horizontal, isIpadPortrait ? 14 : 6)
                         .padding(.vertical, isAUv3Compact ? 4 : (isIpadPortrait ? 12 : 8))
                         .frame(width: innerW, height: faceplateH)
-                        .background(
-                            LinearGradient(
-                                colors: [
-                                    Color(red: 0x24 / 255.0, green: 0x1E / 255.0, blue: 0x13 / 255.0),
-                                    Color(red: 0x1A / 255.0, green: 0x15 / 255.0, blue: 0x0C / 255.0),
-                                    Color(red: 0x1E / 255.0, green: 0x18 / 255.0, blue: 0x0E / 255.0)
-                                ],
-                                startPoint: .top,
-                                endPoint: .bottom
-                            ),
-                            in: RoundedRectangle(cornerRadius: 3)
-                        )
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 3)
-                                .strokeBorder(Color(red: 0x3D / 255.0, green: 0x33 / 255.0, blue: 0x20 / 255.0).opacity(0.65), lineWidth: 0.9)
-                        )
                     }
                     .padding(.top, topTolexH)
                 }
@@ -652,6 +647,44 @@ public struct AidaAmpHeadView: View {
         }
         .padding(.top, isAUv3Compact ? 3 : 6)
         .padding(.bottom, isAUv3Compact ? 2 : 4)
+    }
+
+    /// Renders `amp-head-chassis.png` (`1920x902`) as 4 clean vertical bands for Portrait so the
+    /// top leather handle, bottom rubber feet, and floor shadow stay 1:1 unstretched while the
+    /// brushed dark-bronze faceplate expands cleanly to hold all 3 rows of controls.
+    @ViewBuilder
+    private func portraitFourBandChassis(
+        width: CGFloat,
+        topH: CGFloat,
+        baffleH: CGFloat,
+        faceplateH: CGFloat,
+        bottomH: CGFloat
+    ) -> some View {
+        let baseImg = AidaTheme.plateUIImage(.ampHeadChassis)
+        if let cg = baseImg.cgImage {
+            let h = CGFloat(cg.height)
+            let w = CGFloat(cg.width)
+            let cropBand: (CGFloat, CGFloat) -> UIImage? = { v0, v1 in
+                let rect = CGRect(x: 0, y: v0 * h, width: w, height: max((v1 - v0) * h, 1)).integral
+                guard let sub = cg.cropping(to: rect) else { return nil }
+                return UIImage(cgImage: sub, scale: baseImg.scale, orientation: baseImg.imageOrientation)
+            }
+            VStack(spacing: 0) {
+                if let img = cropBand(0.0, AidaStageLayout.chassisBaffleTopUV) {
+                    Image(uiImage: img).resizable().interpolation(.high).frame(width: width, height: topH)
+                }
+                if let img = cropBand(AidaStageLayout.chassisBaffleTopUV, 0.58621) {
+                    Image(uiImage: img).resizable().interpolation(.high).frame(width: width, height: baffleH)
+                }
+                if let img = cropBand(AidaStageLayout.chassisFaceplateTopUV, 0.82759) {
+                    Image(uiImage: img).resizable().interpolation(.high).frame(width: width, height: faceplateH)
+                }
+                if let img = cropBand(0.82759, 1.0) {
+                    Image(uiImage: img).resizable().interpolation(.high).frame(width: width, height: bottomH)
+                }
+            }
+            .allowsHitTesting(false)
+        }
     }
 
     private func portraitSectionHeader(_ title: String, fontSize: CGFloat) -> some View {

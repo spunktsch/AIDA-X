@@ -16,13 +16,10 @@ use crate::model::{
     FileSlotKind, ParamEditSink, UiModel, FACEPLATE_KNOBS, FACEPLATE_SWITCHES,
 };
 use crate::theme::{
-    compute_top_bar_drum_geometry, StageLayout, ACID_LIME, ACID_LIME_BRIGHT,
-    BAFFLE_BOT_BEVEL_START_UV, BAFFLE_INK, BAFFLE_INNER_BOT_UV, BAFFLE_INNER_TOP_UV,
-    BAFFLE_SUB_INK, BAFFLE_TOP_BEVEL_END_UV, BAFFLE_TOP_BEVEL_START_UV, BAR_BORDER,
-    CHASSIS_BAFFLE_TOP_UV, CHASSIS_FACEPLATE_TOP_UV, FACEPLATE_BAYS, HEADER_CHARCOAL,
-    METER_GREEN, PILL_ACTIVE_OLIVE, PILL_SURFACE, SILKSCREEN_BRASS,
-    SILKSCREEN_IVORY, SILKSCREEN_MUTED, SLOT_BORDER, SLOT_BORDER_HOVER, SLOT_RECESS,
-    STAGE_OBSIDIAN,
+    compute_top_bar_drum_geometry, StageLayout, ACID_LIME, ACID_LIME_BRIGHT, BAFFLE_INK,
+    BAFFLE_SUB_INK, BAR_BORDER, FACEPLATE_BAYS, HEADER_CHARCOAL, METER_GREEN, PILL_ACTIVE_OLIVE,
+    PILL_SURFACE, SILKSCREEN_BRASS, SILKSCREEN_IVORY, SILKSCREEN_MUTED, SLOT_BORDER,
+    SLOT_BORDER_HOVER, SLOT_RECESS, STAGE_OBSIDIAN,
 };
 use crate::widgets::{
     draw_gear_icon, paint_textured_rect_uv, AidaBatSwitch, AidaCabIrDrawer, AidaDelayBay,
@@ -119,6 +116,7 @@ pub(crate) fn font_mono(size: f32) -> FontId {
 pub struct PlateTextureSet {
     ids: [TextureId; 7],
     knob_filmstrip_id: Option<TextureId>,
+    ax_baffle_patch_id: Option<TextureId>,
     _handles: Vec<TextureHandle>,
 }
 
@@ -128,13 +126,20 @@ impl PlateTextureSet {
         Self {
             ids,
             knob_filmstrip_id: None,
+            ax_baffle_patch_id: None,
             _handles: Vec::new(),
         }
     }
 
-    /// Attaches the native `wgpu` `TextureId` for the 64-frame world-space-lit knob filmstrip.
+    /// Attaches the native `wgpu` `TextureId` for the 81-frame world-space-lit knob filmstrip.
     pub const fn with_knob_filmstrip(mut self, filmstrip_id: TextureId) -> Self {
         self.knob_filmstrip_id = Some(filmstrip_id);
+        self
+    }
+
+    /// Attaches the native `wgpu` `TextureId` for the embroidered `AX` baffle cloth patch.
+    pub const fn with_ax_baffle_patch(mut self, patch_id: TextureId) -> Self {
+        self.ax_baffle_patch_id = Some(patch_id);
         self
     }
 
@@ -142,8 +147,18 @@ impl PlateTextureSet {
     pub fn upload_to_egui_context(ctx: &Context) -> Result<Self, crate::assets::AssetError> {
         let mut handles = Vec::with_capacity(8);
         let mut ids = [TextureId::default(); 7];
+        let max_side = ctx.input(|i| i.max_texture_side).max(2048);
         for (idx, plate_id) in PlateAssetId::ALL.into_iter().enumerate() {
-            let decoded = decode_plate(plate_id)?;
+            let mut decoded = decode_plate(plate_id)?;
+            if (decoded.width as usize) > max_side || (decoded.height as usize) > max_side {
+                if let Some(fitted) = decoded
+                    .generate_mipmaps()
+                    .into_iter()
+                    .find(|m| (m.width as usize) <= max_side && (m.height as usize) <= max_side)
+                {
+                    decoded = fitted;
+                }
+            }
             let color_img = ColorImage::from_rgba_unmultiplied(
                 [decoded.width as usize, decoded.height as usize],
                 &decoded.pixels,
@@ -158,7 +173,6 @@ impl PlateTextureSet {
         }
 
         let mut filmstrip = crate::assets::decode_knob_cream_filmstrip()?;
-        let max_side = ctx.input(|i| i.max_texture_side).max(2048);
         if (filmstrip.width as usize) > max_side || (filmstrip.height as usize) > max_side {
             if let Some(fitted) = filmstrip
                 .generate_mipmaps()
@@ -180,9 +194,23 @@ impl PlateTextureSet {
         let knob_filmstrip_id = Some(filmstrip_handle.id());
         handles.push(filmstrip_handle);
 
+        let patch = crate::assets::decode_ax_baffle_patch()?;
+        let patch_img = ColorImage::from_rgba_unmultiplied(
+            [patch.width as usize, patch.height as usize],
+            &patch.pixels,
+        );
+        let patch_handle = ctx.load_texture(
+            crate::assets::AX_BAFFLE_PATCH.0,
+            patch_img,
+            TextureOptions::LINEAR,
+        );
+        let ax_baffle_patch_id = Some(patch_handle.id());
+        handles.push(patch_handle);
+
         Ok(Self {
             ids,
             knob_filmstrip_id,
+            ax_baffle_patch_id,
             _handles: handles,
         })
     }
@@ -192,9 +220,14 @@ impl PlateTextureSet {
         self.ids[plate as usize]
     }
 
-    /// Returns the `egui::TextureId` for the 64-frame world-space-lit cream Bakelite knob filmstrip.
+    /// Returns the `egui::TextureId` for the 81-frame world-space-lit cream Bakelite knob filmstrip.
     pub const fn knob_filmstrip_id(&self) -> Option<TextureId> {
         self.knob_filmstrip_id
+    }
+
+    /// Returns the `egui::TextureId` for the embroidered `AX` baffle cloth patch.
+    pub const fn ax_baffle_patch_id(&self) -> Option<TextureId> {
+        self.ax_baffle_patch_id
     }
 }
 
@@ -764,174 +797,85 @@ fn draw_amp_head_cabinet(
 ) {
     let cab_rect = layout.amp_head_unit.to_egui();
     let baffle_rect = layout.baffle_stage.to_egui();
-    let fp_rect = layout.faceplate_band.to_egui();
     let chassis_tex = plates.id(PlateAssetId::AmpHeadChassis);
 
-    // 3-slice vertical rendering keeps the handle/top tolex and bronze faceplate crisp while
-    // shortening the middle acid-lime baffle band (`F3`).
-    let top_slice =
-        Rect::from_min_max(cab_rect.min, Pos2::new(cab_rect.right(), baffle_rect.top()));
-    let mid_slice = Rect::from_min_max(
-        Pos2::new(cab_rect.left(), baffle_rect.top()),
-        Pos2::new(cab_rect.right(), fp_rect.top()),
-    );
+    // Render `amp-head-chassis.png` as a single 1:1 aspect-locked image (zero 3-slice stretch,
+    // zero double piping — its own recessed acid-lime triangle baffle & slim Marshall bezel
+    // render seamlessly without overlaying a second framed baffle plate).
     paint_textured_rect_uv(
         ui.painter(),
         chassis_tex,
-        top_slice,
-        Rect::from_min_max(Pos2::new(0.0, 0.0), Pos2::new(1.0, CHASSIS_BAFFLE_TOP_UV)),
-        Color32::WHITE,
-    );
-    paint_textured_rect_uv(
-        ui.painter(),
-        chassis_tex,
-        mid_slice,
-        Rect::from_min_max(
-            Pos2::new(0.0, CHASSIS_BAFFLE_TOP_UV),
-            Pos2::new(1.0, CHASSIS_FACEPLATE_TOP_UV),
-        ),
-        Color32::WHITE,
-    );
-    paint_textured_rect_uv(
-        ui.painter(),
-        chassis_tex,
-        fp_rect,
-        Rect::from_min_max(
-            Pos2::new(0.0, CHASSIS_FACEPLATE_TOP_UV),
-            Pos2::new(1.0, 1.0),
-        ),
-        Color32::WHITE,
-    );
-    // Seamlessly mask the blank serial-number badge plate under MASTER with matching black tolex
-    // sampled from the clean center rail of `amp-head-chassis.png` at identical vertical UVs.
-    let plate_mask_rect = Rect::from_min_max(
-        Pos2::new(
-            cab_rect.left() + cab_rect.width() * 0.818,
-            layout.faceplate_y(0.898),
-        ),
-        Pos2::new(
-            cab_rect.left() + cab_rect.width() * 0.934,
-            layout.faceplate_y(0.974),
-        ),
-    );
-    paint_textured_rect_uv(
-        ui.painter(),
-        chassis_tex,
-        plate_mask_rect,
-        Rect::from_min_max(Pos2::new(0.450, 0.898), Pos2::new(0.566, 0.974)),
+        cab_rect,
+        Rect::from_min_max(Pos2::new(0.0, 0.0), Pos2::new(1.0, 1.0)),
         Color32::WHITE,
     );
 
-    let baffle_tint = if model.params.bypass {
-        Color32::from_rgb(174, 178, 165)
-    } else {
-        Color32::WHITE
-    };
-    // 3-slice vertical rendering keeps the AX logo and triangle mosaic at exact 1:1 square
-    // pixel aspect ratio while retaining the sleek 200 px baffle height and 3D beveled frame.
-    let baffle_tex = plates.id(PlateAssetId::LimeTriangleBaffle);
-    let bevel_h = (baffle_rect.height() * 0.06).max(8.0);
-    let baffle_top = Rect::from_min_max(
-        baffle_rect.min,
-        Pos2::new(baffle_rect.right(), baffle_rect.top() + bevel_h),
-    );
-    let baffle_mid = Rect::from_min_max(
-        Pos2::new(baffle_rect.left(), baffle_rect.top() + bevel_h),
-        Pos2::new(baffle_rect.right(), baffle_rect.bottom() - bevel_h),
-    );
-    let baffle_bot = Rect::from_min_max(
-        Pos2::new(baffle_rect.left(), baffle_rect.bottom() - bevel_h),
-        baffle_rect.max,
-    );
-    paint_textured_rect_uv(
-        ui.painter(),
-        baffle_tex,
-        baffle_top,
-        Rect::from_min_max(
-            Pos2::new(0.0, BAFFLE_TOP_BEVEL_START_UV),
-            Pos2::new(1.0, BAFFLE_TOP_BEVEL_END_UV),
-        ),
-        baffle_tint,
-    );
-    paint_textured_rect_uv(
-        ui.painter(),
-        baffle_tex,
-        baffle_mid,
-        Rect::from_min_max(
-            Pos2::new(0.0, BAFFLE_INNER_TOP_UV),
-            Pos2::new(1.0, BAFFLE_INNER_BOT_UV),
-        ),
-        baffle_tint,
-    );
-    paint_textured_rect_uv(
-        ui.painter(),
-        baffle_tex,
-        baffle_bot,
-        Rect::from_min_max(
-            Pos2::new(0.0, BAFFLE_BOT_BEVEL_START_UV),
-            Pos2::new(1.0, 1.0),
-        ),
-        baffle_tint,
-    );
-
-    // Position crisp wordmark cleanly below the unstretched AX logo inside the green band.
-    let brand_y = baffle_rect.top() + baffle_rect.height() * 0.725;
-    let tagline_y = baffle_rect.top() + baffle_rect.height() * 0.870;
-    ui.painter().text(
-        Pos2::new(baffle_rect.center().x, brand_y),
-        Align2::CENTER_CENTER,
-        "AIDA DSP",
-        font_display(layout.display_font_px(0.0215)),
-        BAFFLE_INK.to_color32(),
-    );
-    ui.painter().text(
-        Pos2::new(baffle_rect.center().x, tagline_y),
-        Align2::CENTER_CENTER,
-        "AI CRAFTED TONE",
-        font_ui(layout.display_font_px(0.0102)),
-        BAFFLE_SUB_INK.to_color32(),
-    );
-
-    // Clean brushed dark-bronze inner faceplate surface (masks static PNG divider hairlines so
-    // dynamic section bays & dividers align pixel-for-pixel with our uniform 83px knob rhythm).
-    let bronze_rect = Rect::from_min_max(
-        Pos2::new(
-            cab_rect.left() + cab_rect.width() * 0.043,
-            layout.faceplate_y(0.642),
-        ),
-        Pos2::new(
-            cab_rect.left() + cab_rect.width() * 0.957,
-            layout.faceplate_y(0.896),
-        ),
-    );
-    let painter = ui.painter();
-    painter.rect_filled(bronze_rect, Rounding::same(2.0), Color32::from_rgb(0x1D, 0x18, 0x11));
-    // Subtle vertical studio top-sheen & bottom vignette across the brushed bronze plate
-    let bands = 12usize;
-    let band_h = bronze_rect.height() / bands as f32;
-    for i in 0..bands {
-        let t = i as f32 / (bands - 1) as f32;
-        let r = (0x25 as f32 * (1.0 - t) + 0x14 as f32 * t) as u8;
-        let g = (0x1E as f32 * (1.0 - t) + 0x10 as f32 * t) as u8;
-        let b = (0x15 as f32 * (1.0 - t) + 0x0B as f32 * t) as u8;
-        let br = Rect::from_min_size(
-            Pos2::new(bronze_rect.left(), bronze_rect.top() + (i as f32) * band_h),
-            Vec2::new(bronze_rect.width(), band_h + 0.5),
+    if model.params.bypass {
+        ui.painter().rect_filled(
+            baffle_rect,
+            Rounding::same(3.0),
+            Color32::from_rgba_unmultiplied(0x18, 0x1A, 0x16, 110),
         );
-        painter.rect_filled(br, Rounding::ZERO, Color32::from_rgb(r, g, b));
     }
-    painter.rect_stroke(
-        bronze_rect,
-        Rounding::same(2.0),
-        Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(0x52, 0x47, 0x35, 95)),
-    );
 
-    // Dynamic silkscreen section headers, flanking horizontal hairlines, and 4 vertical bay dividers
-    let hdr_y = layout.faceplate_y(0.6643);
+    // Embroidered matte-black woven twill `AX` / `AIDA DSP` / `AI CRAFTED TONE` patch centered
+    // at 1:1 natural aspect ratio (`768x600`) directly on the chassis's own acid-lime baffle.
+    if let Some(patch_tex) = plates.ax_baffle_patch_id() {
+        let patch_aspect = 768.0_f32 / 600.0_f32;
+        let patch_h = (baffle_rect.height() * 0.74).clamp(52.0, 196.0);
+        let patch_w = patch_h * patch_aspect;
+        let patch_rect = Rect::from_center_size(baffle_rect.center(), Vec2::new(patch_w, patch_h));
+        let patch_tint = if model.params.bypass {
+            Color32::from_rgb(190, 194, 184)
+        } else {
+            Color32::WHITE
+        };
+        paint_textured_rect_uv(
+            ui.painter(),
+            patch_tex,
+            patch_rect,
+            Rect::from_min_max(Pos2::new(0.0, 0.0), Pos2::new(1.0, 1.0)),
+            patch_tint,
+        );
+    } else {
+        let ax_h = (baffle_rect.height() * 0.36).clamp(32.0, 88.0);
+        let ax_w = ax_h * (744.392 / 331.48);
+        let ax_rect = Rect::from_center_size(
+            Pos2::new(
+                baffle_rect.center().x,
+                baffle_rect.top() + baffle_rect.height() * 0.38,
+            ),
+            Vec2::new(ax_w, ax_h),
+        );
+        paint_ax_monogram(ui.painter(), ax_rect, BAFFLE_INK.to_color32());
+
+        let brand_y = baffle_rect.top() + baffle_rect.height() * 0.720;
+        let tagline_y = baffle_rect.top() + baffle_rect.height() * 0.855;
+        ui.painter().text(
+            Pos2::new(baffle_rect.center().x, brand_y),
+            Align2::CENTER_CENTER,
+            "AIDA DSP",
+            font_display(layout.display_font_px(0.0215)),
+            BAFFLE_INK.to_color32(),
+        );
+        ui.painter().text(
+            Pos2::new(baffle_rect.center().x, tagline_y),
+            Align2::CENTER_CENTER,
+            "AI CRAFTED TONE",
+            font_ui(layout.display_font_px(0.0102)),
+            BAFFLE_SUB_INK.to_color32(),
+        );
+    }
+
+    // The mastered RGBA `amp-head-chassis.png` provides a 100% blank, photographed horizontally
+    // brushed dark-bronze anodized faceplate — let its real metallic texture shine directly through
+    // and render dynamic silkscreen section headers, hairlines, and 4 bay dividers on top.
+    let painter = ui.painter();
+    let hdr_y = layout.faceplate_y(0.6200);
     let hdr_font = font_ui(layout.ui_font_px(0.0080));
     let hairline_col = Color32::from_rgba_unmultiplied(0x88, 0x7A, 0x62, 130);
-    let div_top = layout.faceplate_y(0.662);
-    let div_bot = layout.faceplate_y(0.876);
+    let div_top = layout.faceplate_y(0.6180);
+    let div_bot = layout.faceplate_y(0.8180);
     let bay_inset = cab_rect.width() * 0.014;
     let text_gap = 8.0 * layout.scale;
 
@@ -949,9 +893,10 @@ fn draw_amp_head_cabinet(
             SILKSCREEN_BRASS.to_color32(),
         );
 
+        let min_hairline = 14.0 * layout.scale;
         let hl_l0 = bay_l + bay_inset;
         let hl_l1 = bay_cx - tw * 0.5 - text_gap;
-        if hl_l1 > hl_l0 + 4.0 {
+        if hl_l1 > hl_l0 + min_hairline {
             painter.line_segment(
                 [Pos2::new(hl_l0, hdr_y), Pos2::new(hl_l1, hdr_y)],
                 Stroke::new(1.0_f32, hairline_col),
@@ -959,7 +904,7 @@ fn draw_amp_head_cabinet(
         }
         let hl_r0 = bay_cx + tw * 0.5 + text_gap;
         let hl_r1 = bay_r - bay_inset;
-        if hl_r1 > hl_r0 + 4.0 {
+        if hl_r1 > hl_r0 + min_hairline {
             painter.line_segment(
                 [Pos2::new(hl_r0, hdr_y), Pos2::new(hl_r1, hdr_y)],
                 Stroke::new(1.0_f32, hairline_col),
@@ -992,4 +937,82 @@ fn draw_amp_head_cabinet(
     for knob_spec in &FACEPLATE_KNOBS {
         AidaKnob::new(knob_spec, cab_rect, layout, plates).show(ui, model, sink);
     }
+}
+
+/// Renders the canonical AIDA-X `AX` geometric monogram (`graphics/ax.svg`, `744.392 x 331.48`)
+/// as four crisp convex polygons directly on the chassis's own acid-lime triangle baffle.
+fn paint_ax_monogram(painter: &egui::Painter, rect: Rect, color: Color32) {
+    let vb_w = 744.392_f32;
+    let vb_h = 331.48_f32;
+    let s = (rect.width() / vb_w).min(rect.height() / vb_h);
+    let ox = rect.left() + (rect.width() - vb_w * s) * 0.5;
+    let oy = rect.top() + (rect.height() - vb_h * s) * 0.5;
+    let pt = |x: f32, y: f32| Pos2::new(ox + x * s, oy + y * s);
+
+    // Subtle 1px light catch beneath the dark-ink emblem (matches iOS `AidaAmpBrandingBadge`)
+    let draw_parts = |dx: f32, dy: f32, col: Color32| {
+        let p = |x: f32, y: f32| {
+            let base = pt(x, y);
+            Pos2::new(base.x + dx, base.y + dy)
+        };
+        // 1. Left leg of "A"
+        painter.add(egui::Shape::convex_polygon(
+            vec![
+                p(119.142, 116.218),
+                p(163.285, 195.456),
+                p(88.008, 331.48),
+                p(0.0, 331.48),
+            ],
+            col,
+            Stroke::NONE,
+        ));
+        // 2. Right leg of "A"
+        painter.add(egui::Shape::convex_polygon(
+            vec![
+                p(182.813, 0.0),
+                p(199.667, 0.0),
+                p(382.376, 331.48),
+                p(294.368, 331.48),
+                p(147.046, 65.804),
+            ],
+            col,
+            Stroke::NONE,
+        ));
+        // 3. Lower-left arm of "X"
+        painter.add(egui::Shape::convex_polygon(
+            vec![
+                p(501.167, 202.238),
+                p(544.784, 261.334),
+                p(493.143, 331.481),
+                p(405.997, 331.481),
+            ],
+            col,
+            Stroke::NONE,
+        ));
+        // 4a. Primary diagonal stroke of "X" (top-left -> bottom-right)
+        painter.add(egui::Shape::convex_polygon(
+            vec![
+                p(413.935, 1.023),
+                p(501.052, 1.023),
+                p(744.392, 331.48),
+                p(657.261, 331.48),
+            ],
+            col,
+            Stroke::NONE,
+        ));
+        // 4b. Upper-right arm of "X" (top-right -> center)
+        painter.add(egui::Shape::convex_polygon(
+            vec![
+                p(649.338, 1.023),
+                p(736.469, 1.023),
+                p(575.232, 220.085),
+                p(531.527, 161.019),
+            ],
+            col,
+            Stroke::NONE,
+        ));
+    };
+
+    draw_parts(0.0, 1.0, Color32::from_rgba_unmultiplied(255, 255, 255, 45));
+    draw_parts(0.0, 0.0, color);
 }

@@ -964,19 +964,41 @@ public struct DrumUiState: Equatable {
     }
 }
 
+// MARK: - Isolated 60 Hz Telemetry State (prevents 60 Hz re-renders of the Amp Faceplate & Knobs)
+
+/// High-frequency 60 Hz display telemetry isolated from [`AidaViewModel`] so live meters,
+/// CPU bar, tuner, and gate telemetry re-render ONLY their dedicated subviews without
+/// invalidating the Amp Faceplate or any [`AidaTouchRotaryKnob`].
+@MainActor
+public final class AidaTelemetryState: ObservableObject {
+    @Published public var meterSnapshot = AidaIosMeterSnapshot()
+    @Published public var telemetrySnapshot = AidaIosTelemetrySnapshot()
+    @Published public var cpuLoadNorm: Float = 0.0
+    @Published public var inMeterDbText: String = "-∞ dB"
+    @Published public var outMeterDbText: String = "-∞ dB"
+
+    public init() {}
+}
+
 // MARK: - AidaViewModel
 
 /// Reactive SwiftUI view-model shared identically between `AidaXApp` (Standalone) and
 /// `AidaXAUv3` (`AUViewController`), binding `AUParameterTree` (`0..=86`), 60 fps
-/// `AidaIosTelemetrySnapshot`, Oversampling (`76`), Rock & Metal Drum Machine (`77..=86`),
-/// Tap Tempo (`40..=300 BPM`), Recent/Default Folders, Standalone session persistence, and
-/// `UIDocumentPickerViewController` preset slots (`TICKET-011`, `TICKET-040`).
+/// `AidaIosTelemetrySnapshot` (via isolated [`AidaTelemetryState`]), Oversampling (`76`),
+/// Rock & Metal Drum Machine (`77..=86`), Tap Tempo (`40..=300 BPM`), Recent/Default Folders,
+/// Standalone session persistence, and `UIDocumentPickerViewController` preset slots (`TICKET-011`, `TICKET-040`).
 @MainActor
 public final class AidaViewModel: ObservableObject {
+    /// Isolated 60 Hz meter/tuner/CPU telemetry — observed ONLY by meter/tuner/CPU subviews.
+    public let telemetry = AidaTelemetryState()
+
     @Published public private(set) var plainValues: [UInt32: Float] = [:]
     @Published public private(set) var specsByAddress: [UInt32: AidaBridgedParamSpec] = [:]
-    @Published public private(set) var meterSnapshot = AidaIosMeterSnapshot()
-    @Published public private(set) var telemetrySnapshot = AidaIosTelemetrySnapshot()
+
+    /// Non-publishing read-through accessors for compatibility with tests and non-60Hz callers.
+    public var meterSnapshot: AidaIosMeterSnapshot { telemetry.meterSnapshot }
+    public var telemetrySnapshot: AidaIosTelemetrySnapshot { telemetry.telemetrySnapshot }
+    public var cpuLoadNorm: Float { telemetry.cpuLoadNorm }
 
     @Published public var focusedBlock: AidaSignalBlock = .amp
     @Published public var activeBay: AidaActiveBay?
@@ -985,7 +1007,6 @@ public final class AidaViewModel: ObservableObject {
     @Published public var delayAdvancedOpen: Bool = false
     @Published public var reverbAdvancedOpen: Bool = false
 
-    @Published public private(set) var cpuLoadNorm: Float = 0.0
     @Published public private(set) var activeBlockSize: UInt32 = 128
 
     @Published public private(set) var modelPresets: [AidaPresetItem] = [
@@ -1174,44 +1195,86 @@ public final class AidaViewModel: ObservableObject {
         }
     }
 
-    // MARK: - 60 fps Display-Rate Telemetry Polling
+    // MARK: - 60 fps Display-Rate Telemetry Polling (isolated in `telemetry` — zero faceplate re-renders)
 
     public func pollMetersTick() {
         guard let au = audioUnit else { return }
         let tel = au.pollTelemetry()
-        telemetrySnapshot = tel
-        meterSnapshot = tel.meters
-        cpuLoadNorm = min(max(tel.cpu_load_norm, 0.0), 1.0)
-        activeBlockSize = tel.block_size > 0 ? tel.block_size : au.blockSize
+        let prevLock1 = telemetry.meterSnapshot.param1_locked
+        let prevLock2 = telemetry.meterSnapshot.param2_locked
 
-        modelErrorBanner = au.lastModelError()
-        cabinetErrorBanner = au.lastCabinetError()
-        loaderErrorBanner = modelErrorBanner ?? cabinetErrorBanner
+        // Publish 60 Hz meter/tuner/CPU telemetry strictly to `telemetry` (never triggers `AidaViewModel.objectWillChange`).
+        telemetry.telemetrySnapshot = tel
+        telemetry.meterSnapshot = tel.meters
+        telemetry.cpuLoadNorm = min(max(tel.cpu_load_norm, 0.0), 1.0)
+        let inTxt = AidaParameterTreeBuilder.decodeFixedCString(tel.meters.in_db_text)
+            .replacingOccurrences(of: "-inf", with: "-∞")
+        let outTxt = AidaParameterTreeBuilder.decodeFixedCString(tel.meters.out_db_text)
+            .replacingOccurrences(of: "-inf", with: "-∞")
+        telemetry.inMeterDbText = inTxt.isEmpty ? "-∞ dB" : inTxt
+        telemetry.outMeterDbText = outTxt.isEmpty ? "-∞ dB" : outTxt
 
-        // Drum live telemetry & hit flash envelopes
-        drumUi.drumPlaying = tel.drum_playing
-        drumUi.drumHostTempoActive = tel.drum_host_tempo_active
-        drumUi.currentStep = tel.drum_current_step
-        drumUi.currentBar = tel.drum_current_bar
-        drumUi.countInRemaining = tel.drum_count_in_remaining
-        drumUi.drumActiveVoices = tel.drum_active_voices
-
-        if tel.drum_beat_pulse_counter != drumUi.lastBeatPulseCounter {
-            drumUi.lastBeatPulseCounter = tel.drum_beat_pulse_counter
-            drumUi.beatLedFlash = 1.0
-        } else {
-            drumUi.beatLedFlash = max(drumUi.beatLedFlash * 0.84, 0.0)
+        // Only notify `AidaViewModel` observers when structural/low-frequency state actually changes.
+        if prevLock1 != tel.meters.param1_locked || prevLock2 != tel.meters.param2_locked {
+            objectWillChange.send()
         }
-        for padIdx in 0..<12 {
-            if (tel.drum_pad_hit_mask & (1 << UInt32(padIdx))) != 0 {
-                drumUi.padFlash[padIdx] = 1.0
+        let nextBlockSize = tel.block_size > 0 ? tel.block_size : au.blockSize
+        if activeBlockSize != nextBlockSize {
+            activeBlockSize = nextBlockSize
+        }
+
+        let nextModelErr = au.lastModelError()
+        if modelErrorBanner != nextModelErr {
+            modelErrorBanner = nextModelErr
+        }
+        let nextCabErr = au.lastCabinetError()
+        if cabinetErrorBanner != nextCabErr {
+            cabinetErrorBanner = nextCabErr
+        }
+        let nextLoaderErr = nextModelErr ?? nextCabErr
+        if loaderErrorBanner != nextLoaderErr {
+            loaderErrorBanner = nextLoaderErr
+        }
+
+        // Only mutate `@Published var drumUi` when drums are actively playing or decaying flash envelopes.
+        let hasActiveFlash = drumUi.beatLedFlash > 0.0 || drumUi.padFlash.contains(where: { $0 > 0.0 })
+        let drumStateChanged = tel.drum_playing != drumUi.drumPlaying
+            || tel.drum_host_tempo_active != drumUi.drumHostTempoActive
+            || tel.drum_current_step != drumUi.currentStep
+            || tel.drum_current_bar != drumUi.currentBar
+            || tel.drum_count_in_remaining != drumUi.countInRemaining
+            || tel.drum_active_voices != drumUi.drumActiveVoices
+            || tel.drum_beat_pulse_counter != drumUi.lastBeatPulseCounter
+            || tel.drum_pad_hit_mask != 0
+            || hasActiveFlash
+
+        if drumStateChanged {
+            drumUi.drumPlaying = tel.drum_playing
+            drumUi.drumHostTempoActive = tel.drum_host_tempo_active
+            drumUi.currentStep = tel.drum_current_step
+            drumUi.currentBar = tel.drum_current_bar
+            drumUi.countInRemaining = tel.drum_count_in_remaining
+            drumUi.drumActiveVoices = tel.drum_active_voices
+
+            if tel.drum_beat_pulse_counter != drumUi.lastBeatPulseCounter {
+                drumUi.lastBeatPulseCounter = tel.drum_beat_pulse_counter
+                drumUi.beatLedFlash = 1.0
             } else {
-                drumUi.padFlash[padIdx] = max(drumUi.padFlash[padIdx] * 0.82, 0.0)
+                let decayed = drumUi.beatLedFlash * 0.84
+                drumUi.beatLedFlash = decayed < 0.01 ? 0.0 : decayed
             }
-        }
-        if tel.drum_playing && drumUi.followPlayhead {
-            let maxBar = max(drumUi.pattern.bars - 1, 0)
-            drumUi.activeBar = min(Int(tel.drum_current_bar), maxBar)
+            for padIdx in 0..<12 {
+                if (tel.drum_pad_hit_mask & (1 << UInt32(padIdx))) != 0 {
+                    drumUi.padFlash[padIdx] = 1.0
+                } else {
+                    let decayed = drumUi.padFlash[padIdx] * 0.82
+                    drumUi.padFlash[padIdx] = decayed < 0.01 ? 0.0 : decayed
+                }
+            }
+            if tel.drum_playing && drumUi.followPlayhead {
+                let maxBar = max(drumUi.pattern.bars - 1, 0)
+                drumUi.activeBar = min(Int(tel.drum_current_bar), maxBar)
+            }
         }
     }
 
@@ -1537,12 +1600,14 @@ public final class AidaViewModel: ObservableObject {
 
     public var inMeterDbText: String {
         let text = AidaParameterTreeBuilder.decodeFixedCString(meterSnapshot.in_db_text)
-        return text.isEmpty ? "-inf dB" : text
+            .replacingOccurrences(of: "-inf", with: "-∞")
+        return text.isEmpty ? "-∞ dB" : text
     }
 
     public var outMeterDbText: String {
         let text = AidaParameterTreeBuilder.decodeFixedCString(meterSnapshot.out_db_text)
-        return text.isEmpty ? "-inf dB" : text
+            .replacingOccurrences(of: "-inf", with: "-∞")
+        return text.isEmpty ? "-∞ dB" : text
     }
 
     // MARK: - Rock & Metal Drum Machine & Step Sequencer Actions (`77..=86`)
