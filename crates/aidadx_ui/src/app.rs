@@ -17,15 +17,16 @@ use crate::model::{
 };
 use crate::theme::{
     compute_top_bar_drum_geometry, StageLayout, ACID_LIME, ACID_LIME_BRIGHT, BAFFLE_INK,
-    BAFFLE_SUB_INK, BAR_BORDER, FACEPLATE_BAYS, HEADER_CHARCOAL, METER_GREEN, PILL_ACTIVE_OLIVE,
+    BAFFLE_SUB_INK, BAR_BORDER, FACEPLATE_BAYS, HEADER_CHARCOAL, METER_GREEN, METER_YELLOW,
+    PILL_ACTIVE_OLIVE,
     PILL_SURFACE, SILKSCREEN_BRASS, SILKSCREEN_IVORY, SILKSCREEN_MUTED, SLOT_BORDER,
     SLOT_BORDER_HOVER, SLOT_RECESS, STAGE_OBSIDIAN,
 };
 use crate::widgets::{
     draw_gear_icon, paint_textured_rect_uv, AidaBatSwitch, AidaCabIrDrawer, AidaDelayBay,
     AidaDrumBay, AidaFineTuneBar, AidaFineTuneDrawer, AidaGateDrawer, AidaHeaderFileSlot, AidaKnob,
-    AidaPowerJewel, AidaReverbBay, AidaSignalChainStrip, AidaStandaloneSettingsModal,
-    AidaTunerOverlay,
+    AidaPowerJewel, AidaPresetManagerDrawer, AidaReverb2Bay, AidaReverbBay, AidaSignalChainStrip,
+    AidaStandaloneSettingsModal, AidaTunerOverlay,
 };
 
 /// Named `egui::FontFamily` key for `Lexend` display lettering.
@@ -349,12 +350,21 @@ impl AidaUiApp {
                     model.delay_bay_open = false;
                 } else if model.reverb_bay_open {
                     model.reverb_bay_open = false;
+                } else if model.reverb2_bay_open {
+                    model.reverb2_bay_open = false;
+                } else if model.preset_manager_open {
+                    model.preset_manager_open = false;
                 } else if model.fine_tune_bay_open {
                     model.fine_tune_bay_open = false;
                 } else if model.cab_ir_bay_open {
                     model.cab_ir_bay_open = false;
-                } else if let Some(audio) = &mut model.standalone_audio {
-                    audio.settings_open = false;
+                } else if model.settings_open
+                    || model
+                        .standalone_audio
+                        .as_ref()
+                        .is_some_and(|a| a.settings_open)
+                {
+                    model.set_settings_open(false, sink);
                 }
             } else if pressed_space && model.can_space_toggle_drums() {
                 model.toggle_drum_play(sink);
@@ -392,10 +402,12 @@ impl AidaUiApp {
             });
 
         AidaStandaloneSettingsModal::new(&layout).show(ctx, model, sink);
+        AidaPresetManagerDrawer::new(&layout).show(ctx, model, sink);
         crate::capture_ui::AidaCaptureDrawer::new(&layout).show(ctx, model, sink);
         AidaDrumBay::new(&layout).show(ctx, model, sink);
         AidaDelayBay::new(&layout).show(ctx, model, sink);
         AidaReverbBay::new(&layout).show(ctx, model, sink);
+        AidaReverb2Bay::new(&layout).show(ctx, model, sink);
         AidaGateDrawer::new(&layout).show(ctx, model, sink);
         AidaFineTuneDrawer::new(&layout).show(ctx, model, sink);
         AidaCabIrDrawer::new(&layout).show(ctx, model, sink);
@@ -505,19 +517,44 @@ fn draw_top_header_bar(
 
     // Zone 1 `FINE-TUNE ⌄` and `CAB IR ⌄` top drop-down triggers (replacing TUNER, which now lives inline in Zone 4).
     let compact_header = geom.compact_header;
-    let draw_header_dropdown_trigger = |ui: &mut Ui,
-                                        rect: Rect,
-                                        id: Id,
-                                        label: &str,
-                                        open: bool,
-                                        has_dot: bool,
-                                        hover: &str|
-     -> bool {
-        let resp = ui.interact(
-            rect,
-            id,
-            Sense::click().union(Sense::focusable_noninteractive()),
+
+    // Segmented Zone 1 Preset Slot: [ <Active Name>* ⌄ | < | > ]
+    {
+        let pr = geom.preset_manager_rect.to_egui();
+        let step_w = if compact_header { 20.0 } else { 22.0 };
+        let main_rect = Rect::from_min_max(pr.min, Pos2::new(pr.right() - step_w * 2.0, pr.bottom()));
+        let prev_rect = Rect::from_min_max(
+            Pos2::new(main_rect.right(), pr.top()),
+            Pos2::new(main_rect.right() + step_w, pr.bottom()),
         );
+        let next_rect = Rect::from_min_max(
+            Pos2::new(prev_rect.right(), pr.top()),
+            pr.max,
+        );
+
+        let main_resp = ui
+            .interact(
+                main_rect,
+                Id::new("top_presets_toggle"),
+                Sense::click().union(Sense::focusable_noninteractive()),
+            )
+            .on_hover_text("Open / close Preset Manager (Factory & User Presets)");
+        let prev_resp = ui
+            .interact(
+                prev_rect,
+                Id::new("top_presets_prev"),
+                Sense::click().union(Sense::focusable_noninteractive()),
+            )
+            .on_hover_text("Previous Preset");
+        let next_resp = ui
+            .interact(
+                next_rect,
+                Id::new("top_presets_next"),
+                Sense::click().union(Sense::focusable_noninteractive()),
+            )
+            .on_hover_text("Next Preset");
+
+        let open = model.preset_manager_open;
         let fill = if open {
             PILL_ACTIVE_OLIVE.to_color32()
         } else {
@@ -525,95 +562,153 @@ fn draw_top_header_bar(
         };
         let border = if open {
             ACID_LIME.to_color32()
-        } else if resp.hovered() {
+        } else if main_resp.hovered() || prev_resp.hovered() || next_resp.hovered() {
             SLOT_BORDER_HOVER.to_color32()
         } else {
             SLOT_BORDER.to_color32()
         };
+
         let painter = ui.painter();
-        painter.rect_filled(rect, Rounding::same(5.0), fill);
+        painter.rect_filled(pr, Rounding::same(5.0), fill);
+        if prev_resp.hovered() {
+            painter.rect_filled(prev_rect, Rounding::ZERO, Color32::from_rgb(0x27, 0x27, 0x24));
+        }
+        if next_resp.hovered() {
+            painter.rect_filled(
+                next_rect,
+                Rounding {
+                    nw: 0.0,
+                    ne: 5.0,
+                    sw: 0.0,
+                    se: 5.0,
+                },
+                Color32::from_rgb(0x27, 0x27, 0x24),
+            );
+        }
         painter.rect_stroke(
-            rect,
+            pr,
             Rounding::same(5.0),
             Stroke::new(if open { 1.25_f32 } else { 1.0_f32 }, border),
         );
-        if resp.has_focus() {
+        // Subtle vertical dividers between main dropdown and `<` / `>` steppers
+        let div_col = if open {
+            ACID_LIME.to_color32().linear_multiply(0.45)
+        } else {
+            SLOT_BORDER.to_color32()
+        };
+        painter.line_segment(
+            [Pos2::new(main_rect.right(), pr.top() + 3.0), Pos2::new(main_rect.right(), pr.bottom() - 3.0)],
+            Stroke::new(1.0_f32, div_col),
+        );
+        painter.line_segment(
+            [Pos2::new(prev_rect.right(), pr.top() + 3.0), Pos2::new(prev_rect.right(), pr.bottom() - 3.0)],
+            Stroke::new(1.0_f32, div_col),
+        );
+        if main_resp.has_focus() {
             painter.rect_stroke(
-                rect.expand(1.5),
+                pr.expand(1.5),
                 Rounding::same(6.0),
                 Stroke::new(1.5_f32, ACID_LIME_BRIGHT.to_color32()),
             );
         }
-        let txt_col = if open || resp.hovered() {
+
+        // Dirty amber dot + active preset name + downward chevron inside main_rect
+        let cy = main_rect.center().y;
+        let chev_x = main_rect.right() - 8.5;
+        let mut text_left = main_rect.left() + 7.0;
+        if model.preset_dirty {
+            painter.circle_filled(
+                Pos2::new(main_rect.left() + 7.5, cy),
+                2.5,
+                METER_YELLOW.to_color32(),
+            );
+            text_left += 8.0;
+        }
+        let max_text_w = (chev_x - 6.0 - text_left).max(24.0);
+        let raw_title = if model.preset_dirty {
+            format!("{}*", model.active_preset_name)
+        } else {
+            model.active_preset_name.clone()
+        };
+        let font_px = layout.ui_font_px(if compact_header { 0.0080 } else { 0.0084 });
+        let txt_col = if open || main_resp.hovered() {
             SILKSCREEN_IVORY.to_color32()
         } else {
             SILKSCREEN_BRASS.to_color32()
         };
-        let chev_x = rect.right() - if compact_header { 8.5 } else { 10.0 };
-        let cy = rect.center().y;
-        let text_left = rect.left() + if has_dot { 12.0 } else { 6.5 };
-        if has_dot {
-            painter.circle_filled(Pos2::new(rect.left() + 6.5, cy), 2.5, METER_GREEN.to_color32());
+        let mut display = raw_title;
+        let mut galley = painter.layout_no_wrap(display.clone(), font_ui(font_px), txt_col);
+        if galley.size().x > max_text_w {
+            while display.chars().count() > 3 {
+                display.pop();
+                let candidate = format!("{display}…");
+                let g = painter.layout_no_wrap(candidate.clone(), font_ui(font_px), txt_col);
+                if g.size().x <= max_text_w {
+                    galley = g;
+                    break;
+                }
+            }
         }
-        painter.text(
-            Pos2::new((text_left + chev_x - 4.0) * 0.5, cy),
-            Align2::CENTER_CENTER,
-            label,
-            font_ui(layout.ui_font_px(0.0072)),
+        painter.galley(
+            Pos2::new(text_left, cy - galley.size().y * 0.5),
+            galley,
             txt_col,
         );
-        // Crisp vector chevron pointing down (closed) or up (open)
-        let dy = if open { -2.0_f32 } else { 2.0_f32 };
-        let chev_stroke = Stroke::new(1.4_f32, txt_col);
+        // Downward / upward chevron
+        let chev_col = if open { ACID_LIME.to_color32() } else { txt_col };
+        let dy = if open { -1.6 } else { 1.6 };
         painter.line_segment(
-            [Pos2::new(chev_x - 3.2, cy - dy * 0.55), Pos2::new(chev_x, cy + dy)],
-            chev_stroke,
+            [Pos2::new(chev_x - 3.0, cy - dy), Pos2::new(chev_x, cy + dy)],
+            Stroke::new(1.2_f32, chev_col),
         );
         painter.line_segment(
-            [Pos2::new(chev_x, cy + dy), Pos2::new(chev_x + 3.2, cy - dy * 0.55)],
-            chev_stroke,
+            [Pos2::new(chev_x, cy + dy), Pos2::new(chev_x + 3.0, cy - dy)],
+            Stroke::new(1.2_f32, chev_col),
         );
 
-        let resp = resp.on_hover_text(hover);
-        resp.clicked()
-            || (resp.has_focus()
+        // `<` and `>` stepper chevrons
+        for (sr, is_prev, hovered) in [
+            (prev_rect, true, prev_resp.hovered()),
+            (next_rect, false, next_resp.hovered()),
+        ] {
+            let sc = if hovered {
+                SILKSCREEN_IVORY.to_color32()
+            } else {
+                SILKSCREEN_MUTED.to_color32()
+            };
+            let cx = sr.center().x;
+            let dx = if is_prev { -2.2 } else { 2.2 };
+            painter.line_segment(
+                [Pos2::new(cx - dx, cy - 3.2), Pos2::new(cx + dx, cy)],
+                Stroke::new(1.25_f32, sc),
+            );
+            painter.line_segment(
+                [Pos2::new(cx + dx, cy), Pos2::new(cx - dx, cy + 3.2)],
+                Stroke::new(1.25_f32, sc),
+            );
+        }
+
+        if main_resp.clicked()
+            || (main_resp.has_focus()
                 && ui.input(|i| {
                     i.key_pressed(egui::Key::Space) || i.key_pressed(egui::Key::Enter)
                 }))
-    };
-
-    let ft_label = if compact_header { "TRIM" } else { "FINE-TUNE" };
-    if draw_header_dropdown_trigger(
-        ui,
-        geom.fine_tune_rect.to_egui(),
-        Id::new("top_finetune_toggle"),
-        ft_label,
-        model.fine_tune_bay_open,
-        false,
-        "Open / close Fine-Tune trim drop-down (DC 35 Hz, Tone EQ frequencies, Anti-Alias)",
-    ) {
-        model.set_fine_tune_bay_open(!model.fine_tune_bay_open, sink);
-    }
-
-    let cab_label = if compact_header { "CAB" } else { "CAB IR" };
-    if draw_header_dropdown_trigger(
-        ui,
-        geom.cab_ir_rect.to_egui(),
-        Id::new("top_cab_ir_toggle"),
-        cab_label,
-        model.cab_ir_bay_open,
-        model.is_spatial_ir_active(),
-        "Open / close Spatial Cab IR mic positioning & blend drop-down",
-    ) {
-        model.set_cab_ir_bay_open(!model.cab_ir_bay_open, sink);
+        {
+            model.set_preset_manager_open(!model.preset_manager_open, sink);
+        } else if prev_resp.clicked() {
+            model.step_rig_preset(-1, sink);
+        } else if next_resp.clicked() {
+            model.step_rig_preset(1, sink);
+        }
     }
 
     let reset_rect = geom.reset_rect.to_egui();
     let slot_h = geom.model_slot.h;
-    let settings_open = model
-        .standalone_audio
-        .as_ref()
-        .is_some_and(|a| a.settings_open);
+    let settings_open = model.settings_open
+        || model
+            .standalone_audio
+            .as_ref()
+            .is_some_and(|a| a.settings_open);
     let reset_resp = ui.interact(
         reset_rect,
         Id::new("top_reset_all"),
@@ -645,21 +740,13 @@ fn draw_top_header_bar(
             SILKSCREEN_MUTED.to_color32()
         },
     );
-    let gear_tip = if model.standalone_audio.is_some() {
-        "Audio & I/O Settings"
-    } else {
-        "Reset all amp controls"
-    };
+    let gear_tip = "Settings (Audio I/O, Fine-Tune & Spatial Cab IR)";
     let reset_resp = reset_resp.on_hover_text(gear_tip);
     if reset_resp.clicked()
         || (reset_resp.has_focus()
             && ui.input(|i| i.key_pressed(egui::Key::Space) || i.key_pressed(egui::Key::Enter)))
     {
-        if model.standalone_audio.is_some() {
-            model.set_standalone_settings_open(!settings_open, sink);
-        } else {
-            model.reset_all_parameters(sink);
-        }
+        model.set_settings_open(!settings_open, sink);
     }
 
     let cpu_bar_rect = geom.cpu_bar_rect.to_egui();

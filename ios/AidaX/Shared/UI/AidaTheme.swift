@@ -373,7 +373,7 @@ public struct AidaFineTuneTrimSpec: Identifiable, Equatable {
     public var id: UInt32 { address }
 }
 
-/// Zone 1 `topBar` computed non-overlapping geometry with `FINE-TUNE ⌄` and `CAB IR ⌄` dropdowns.
+/// Zone 1 `topBar` computed non-overlapping geometry with collapsible `PRESETS ⌄` dropdown.
 public struct AidaTopBarGeometry: Equatable {
     public let compactHeader: Bool
     public let ultraCompact: Bool
@@ -382,9 +382,7 @@ public struct AidaTopBarGeometry: Equatable {
     public let showFullHostStatus: Bool
     public let modelSlot: CGRect
     public let cabSlot: CGRect
-    public let fineTuneRect: CGRect
-    public let cabIrRect: CGRect
-    public let rigsRect: CGRect?
+    public let presetManagerRect: CGRect
     public let hostRight: CGFloat
     public let cpuLabelLeft: CGFloat
     public let cpuBarRect: CGRect
@@ -545,10 +543,10 @@ public struct AidaStageLayout: Equatable {
             height: ampHeadUnit.height * (1.0 - chassisFaceplateTopUV)
         )
         let baffleStage = CGRect(
-            x: ampHeadUnit.minX + ampHeadUnit.width * 0.0597,
-            y: ampHeadUnit.minY + ampHeadUnit.height * chassisBaffleTopUV,
-            width: ampHeadUnit.width * 0.8806,
-            height: ampHeadUnit.height * (0.58621 - chassisBaffleTopUV)
+            x: ampHeadUnit.minX + ampHeadUnit.width * 0.0643,
+            y: ampHeadUnit.minY + ampHeadUnit.height * 0.1685,
+            width: ampHeadUnit.width * 0.8698,
+            height: ampHeadUnit.height * (0.5865 - 0.1685)
         )
 
         let origSpan: CGFloat = 1.0 - chassisFaceplateTopUV
@@ -671,43 +669,32 @@ public struct AidaStageLayout: Equatable {
         let hostRight = cpuLabelLeft - hostGap
         let hostReserve: CGFloat = ultraCompact ? 44.0 : (compactHeader ? 54.0 : 88.0)
 
-        let rigsW: CGFloat = showRigsBtn ? (w < 1080.0 ? 44.0 : 52.0) : 0.0
-        let rigsGap: CGFloat = showRigsBtn ? 4.0 : 0.0
-        let rigsRect: CGRect? = showRigsBtn
-            ? CGRect(x: hostRight - hostReserve - rigsW, y: btnY, width: rigsW, height: btnH)
-            : nil
-
         let brandEndX = topBar.minX + (ultraCompact ? w * 0.115 : (showSubtitle ? w * 0.188 : w * 0.145))
         let modelLabelW: CGFloat = ultraCompact ? 24.0 : 30.0
         let cabLabelW: CGFloat = ultraCompact ? 24.0 : 30.0
         let innerGap: CGFloat = ultraCompact ? 4.0 : 6.0
 
-        let fineTuneW: CGFloat = ultraCompact ? 64.0 : (compactHeader ? 80.0 : Self.clampCG(w * 0.078, min: 88.0, max: 104.0))
-        let cabIrW: CGFloat = ultraCompact ? 54.0 : (compactHeader ? 68.0 : Self.clampCG(w * 0.064, min: 72.0, max: 86.0))
+        let presetW: CGFloat = ultraCompact ? 104.0 : (compactHeader ? 136.0 : Self.clampCG(w * 0.145, min: 148.0, max: 192.0))
 
-        let controlsLeftLimit = (rigsRect?.minX ?? (hostRight - hostReserve)) - rigsGap
-        let fixedButtonsW = fineTuneW + innerGap + cabIrW
-        let slotsAvail = max(controlsLeftLimit - brandEndX - modelLabelW - cabLabelW - innerGap * 3.0 - fixedButtonsW, 120.0)
-        let slotW = min(slotsAvail * 0.5, w * 0.218)
+        let controlsLeftLimit = hostRight - hostReserve - innerGap
+        let slotsAvail = max(controlsLeftLimit - brandEndX - modelLabelW - cabLabelW - innerGap * 3.0 - presetW, 120.0)
+        let slotW = min(slotsAvail * 0.5, w * 0.228)
 
         let modelSlot = CGRect(x: brandEndX + modelLabelW, y: slotY, width: slotW, height: slotH)
         let cabSlot = CGRect(x: modelSlot.maxX + innerGap + cabLabelW, y: slotY, width: slotW, height: slotH)
-        let fineTuneRect = CGRect(x: cabSlot.maxX + innerGap, y: btnY, width: fineTuneW, height: btnH)
-        let cabIrRect = CGRect(x: fineTuneRect.maxX + innerGap, y: btnY, width: cabIrW, height: btnH)
+        let presetManagerRect = CGRect(x: cabSlot.maxX + innerGap, y: btnY, width: presetW, height: btnH)
 
-        let showFullHostStatus = !compactHeader && (hostRight - (rigsRect?.maxX ?? cabIrRect.maxX) >= 92.0)
+        let showFullHostStatus = !compactHeader && (hostRight - presetManagerRect.maxX >= 92.0)
 
         return AidaTopBarGeometry(
             compactHeader: compactHeader,
             ultraCompact: ultraCompact,
             showSubtitle: showSubtitle,
-            showRigsButton: showRigsBtn,
+            showRigsButton: false,
             showFullHostStatus: showFullHostStatus,
             modelSlot: modelSlot,
             cabSlot: cabSlot,
-            fineTuneRect: fineTuneRect,
-            cabIrRect: cabIrRect,
-            rigsRect: rigsRect,
+            presetManagerRect: presetManagerRect,
             hostRight: hostRight,
             cpuLabelLeft: cpuLabelLeft,
             cpuBarRect: cpuBarRect,

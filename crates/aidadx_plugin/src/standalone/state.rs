@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 
 use aidadx_core::pipeline::{
     ParamSnapshot, ParameterIndex, DELAY_PARAMETERS, DRUM_PARAMETERS, GATE_PARAMETERS,
-    PARAMETERS, REVERB_PARAMETERS, TUNER_ACTIVE_ID, TUNER_PARAMETERS,
+    PARAMETERS, REVERB2_PARAMETERS, REVERB_PARAMETERS, TUNER_ACTIVE_ID, TUNER_PARAMETERS,
 };
 use serde::{Deserialize, Serialize};
 
@@ -116,6 +116,7 @@ pub fn snapshot_to_param_map(snapshot: &ParamSnapshot) -> BTreeMap<String, f32> 
         .chain(TUNER_PARAMETERS.iter())
         .chain(DELAY_PARAMETERS.iter())
         .chain(REVERB_PARAMETERS.iter())
+        .chain(REVERB2_PARAMETERS.iter())
         .chain(DRUM_PARAMETERS.iter())
     {
         if desc.id == TUNER_ACTIVE_ID {
@@ -144,6 +145,7 @@ pub fn apply_param_map_to_snapshot(map: &BTreeMap<String, f32>, snapshot: &mut P
         .chain(TUNER_PARAMETERS.iter())
         .chain(DELAY_PARAMETERS.iter())
         .chain(REVERB_PARAMETERS.iter())
+        .chain(REVERB2_PARAMETERS.iter())
         .chain(DRUM_PARAMETERS.iter())
     {
         if desc.id == TUNER_ACTIVE_ID {

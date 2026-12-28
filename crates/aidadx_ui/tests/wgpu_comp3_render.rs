@@ -200,10 +200,19 @@ fn wgpu_desktop_standalone_renders_all_screens() {
     model.set_delay_bay_open(true, &mut NoopEditSink);
     render_and_save("desktop_standalone_delay_1280x720.png", 1280, 720, &mut model);
 
-    // 7. Algorithmic Reverb Bay
+    // 7. Algorithmic Reverb 1 Bay (Aether)
     close_all(&mut model);
     model.set_reverb_bay_open(true, &mut NoopEditSink);
     render_and_save("desktop_standalone_reverb_1280x720.png", 1280, 720, &mut model);
+
+    // 7b. Dedicated Reverb 2 Bay (NHE Taj Mahal, engaged & MORE open)
+    close_all(&mut model);
+    model.params.reverb2.bypass = false;
+    model.set_reverb2_bay_open(true, &mut NoopEditSink);
+    model.reverb2_advanced_open = true;
+    render_and_save("desktop_standalone_reverb2_1280x720.png", 1280, 720, &mut model);
+    model.params.reverb2.bypass = true;
+    model.reverb2_advanced_open = false;
 
     // 8. Chromatic Tuner Modal (Needle)
     close_all(&mut model);
@@ -231,4 +240,18 @@ fn wgpu_desktop_standalone_renders_all_screens() {
     close_all(&mut model);
     model.set_standalone_settings_open(true, &mut NoopEditSink);
     render_and_save("desktop_standalone_settings_1280x720.png", 1280, 720, &mut model);
+
+    // 14. Collapsible Preset Manager Drawer (anchored 2-column Factory + User Presets)
+    close_all(&mut model);
+    let _tmp_presets = tempfile::tempdir().expect("tempdir for preset snapshot");
+    std::env::set_var(
+        "AIDADX_PRESETS_PATH",
+        _tmp_presets.path().join("user_presets.json"),
+    );
+    model.user_presets.clear();
+    model.step_rig_preset(1, &mut NoopEditSink);
+    model.save_current_rig_preset("Studio Lead");
+    model.set_preset_manager_open(true, &mut NoopEditSink);
+    render_and_save("desktop_standalone_presets_1280x720.png", 1280, 720, &mut model);
+    std::env::remove_var("AIDADX_PRESETS_PATH");
 }

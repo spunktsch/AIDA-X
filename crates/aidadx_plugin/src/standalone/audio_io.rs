@@ -13,6 +13,7 @@ use aidadx_core::pipeline::{
     TransportContext, TunerConsumer, TunerProcessor, TunerTap, DEFAULT_TUNER_RING_CAPACITY,
     DELAY_BYPASS_ID, DELAY_PARAMETERS, DELAY_PARAM_COUNT, DELAY_TRAILS_ID, GATE_BYPASS_ID,
     GATE_LOOKAHEAD_ID, GATE_PARAMETERS, GATE_PARAM_COUNT, IR1_DIST_ID, IR_BLEND_ID, PARAMETERS,
+    REVERB2_BYPASS_ID, REVERB2_PARAMETERS, REVERB2_PARAM_COUNT, REVERB2_TRAILS_ID,
     REVERB_BYPASS_ID, REVERB_PARAMETERS, REVERB_PARAM_COUNT, REVERB_TRAILS_ID,
     SPATIAL_IR_INPUT_PARAMETERS, SPATIAL_IR_INPUT_PARAM_COUNT, TUNER_ACCIDENTALS_ID,
     TUNER_ACTIVE_ID, TUNER_PARAMETERS, TUNER_PARAM_COUNT,
@@ -441,24 +442,26 @@ impl AdaptiveRingReader {
     }
 }
 
-/// Number of extended parameters (`11` Gate + `5` Tuner + `16` Delay + `20` Reverb + `10` Drums + `7` Spatial IR = `69`).
+/// Number of extended parameters (`11` Gate + `5` Tuner + `16` Delay + `20` Reverb 1 + `10` Drums + `7` Spatial IR + `10` Reverb 2 = `79`).
 pub const EXTENDED_PARAM_COUNT: usize = GATE_PARAM_COUNT
     + TUNER_PARAM_COUNT
     + DELAY_PARAM_COUNT
     + REVERB_PARAM_COUNT
     + DRUM_PARAM_COUNT
-    + SPATIAL_IR_INPUT_PARAM_COUNT;
+    + SPATIAL_IR_INPUT_PARAM_COUNT
+    + REVERB2_PARAM_COUNT;
 
-/// Canonical IDs of all 69 extended parameters (`24..=34`, `35..=39`, `40..=55`, `56..=75`,
-/// `77..=86`, `87..=93`; slot `76` reserved for `OVERSAMPLING_ID`) in dense slot order.
+/// Canonical IDs of all 79 extended parameters (`24..=34`, `35..=39`, `40..=55`, `56..=75`,
+/// `77..=86`, `87..=93`, `98..=107`; slot `76` reserved for `OVERSAMPLING_ID`, `94..=97` Spatial IR outputs) in dense slot order.
 pub const EXTENDED_PARAM_IDS: [u32; EXTENDED_PARAM_COUNT] = [
     24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47,
     48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71,
-    72, 73, 74, 75, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93,
+    72, 73, 74, 75, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 98, 99,
+    100, 101, 102, 103, 104, 105, 106, 107,
 ];
 
 /// Maps a canonical extended parameter ID (`24..=34`, `35..=39`, `40..=55`, `56..=75`,
-/// `77..=86`, `87..=93`) to its dense slot (`0..69`). Slot `76` is intentionally unassigned.
+/// `77..=86`, `87..=93`, `98..=107`) to its dense slot (`0..79`). Slot `76` is intentionally unassigned.
 #[inline]
 pub const fn extended_id_to_slot(id: u32) -> Option<usize> {
     if id >= GATE_BYPASS_ID && id <= GATE_LOOKAHEAD_ID {
@@ -490,6 +493,16 @@ pub const fn extended_id_to_slot(id: u32) -> Option<usize> {
                 + REVERB_PARAM_COUNT
                 + DRUM_PARAM_COUNT
                 + (id - IR1_DIST_ID) as usize,
+        )
+    } else if id >= REVERB2_BYPASS_ID && id <= REVERB2_TRAILS_ID {
+        Some(
+            GATE_PARAM_COUNT
+                + TUNER_PARAM_COUNT
+                + DELAY_PARAM_COUNT
+                + REVERB_PARAM_COUNT
+                + DRUM_PARAM_COUNT
+                + SPATIAL_IR_INPUT_PARAM_COUNT
+                + (id - REVERB2_BYPASS_ID) as usize,
         )
     } else {
         None
@@ -544,13 +557,29 @@ impl AtomicParamBridge {
                     - DELAY_PARAM_COUNT
                     - REVERB_PARAM_COUNT]
                     .default
-            } else {
+            } else if slot
+                < GATE_PARAM_COUNT
+                    + TUNER_PARAM_COUNT
+                    + DELAY_PARAM_COUNT
+                    + REVERB_PARAM_COUNT
+                    + DRUM_PARAM_COUNT
+                    + SPATIAL_IR_INPUT_PARAM_COUNT
+            {
                 SPATIAL_IR_INPUT_PARAMETERS[slot
                     - GATE_PARAM_COUNT
                     - TUNER_PARAM_COUNT
                     - DELAY_PARAM_COUNT
                     - REVERB_PARAM_COUNT
                     - DRUM_PARAM_COUNT]
+                    .default
+            } else {
+                REVERB2_PARAMETERS[slot
+                    - GATE_PARAM_COUNT
+                    - TUNER_PARAM_COUNT
+                    - DELAY_PARAM_COUNT
+                    - REVERB_PARAM_COUNT
+                    - DRUM_PARAM_COUNT
+                    - SPATIAL_IR_INPUT_PARAM_COUNT]
                     .default
             };
             let v = snapshot.get_extended_param(id).unwrap_or(default);

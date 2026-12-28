@@ -1,6 +1,7 @@
 import initUi, { WebUiApp } from "./pkg/aidadx_web.js";
 
 const STORAGE_KEY = "aidax_web_state_v1";
+const USER_PRESETS_KEY = "aidax_web_user_presets_v1";
 const statusEl = document.getElementById("status");
 const audioBtn = document.getElementById("audio-toggle");
 const canvas = document.getElementById("aida-canvas");
@@ -83,9 +84,11 @@ function wireCanvasEvents() {
     );
     window.addEventListener("keydown", (ev) => {
       if (ev.key === "Shift") ui.on_shift(true);
+      else if (ui.on_key) ui.on_key(ev.key, true);
     });
     window.addEventListener("keyup", (ev) => {
       if (ev.key === "Shift") ui.on_shift(false);
+      else if (ui.on_key) ui.on_key(ev.key, false);
     });
   }
 }
@@ -103,7 +106,7 @@ function postPendingFile(slot) {
 
 async function sendFileToWorklet(file, forcedSlot) {
   const lower = file.name.toLowerCase();
-  const slot = forcedSlot || (lower.endsWith(".json") ? "model" : "cabinet");
+  const slot = forcedSlot || (lower.endsWith(".json") || lower.endsWith(".aidax") ? "model" : "cabinet");
   const bytes = await file.arrayBuffer();
   if (workletNode && workletReady) {
     workletNode.port.postMessage({ type: slot, name: file.name, bytes }, [bytes]);
@@ -270,10 +273,32 @@ function frameLoop() {
           index: ev.index,
           value: ev.plain_value,
         });
+      } else if (ev.kind === "extended_param_changed") {
+        if (!persistedParams.ext || typeof persistedParams.ext !== "object") {
+          persistedParams.ext = {};
+        }
+        persistedParams.ext[ev.id] = ev.plain_value;
+        saveParams();
+        workletNode?.port.postMessage({
+          type: "extended_param",
+          id: ev.id,
+          value: ev.plain_value,
+        });
+      } else if (ev.kind === "internal_bpm_changed") {
+        persistedParams.bpm = ev.bpm;
+        saveParams();
+        workletNode?.port.postMessage({
+          type: "internal_bpm",
+          bpm: ev.bpm,
+        });
       } else if (ev.kind === "bypass_changed") {
         persistedParams.bypass = ev.bypassed;
         saveParams();
         workletNode?.port.postMessage({ type: "bypass", bypassed: ev.bypassed });
+      } else if (ev.kind === "user_presets_changed") {
+        try {
+          localStorage.setItem(USER_PRESETS_KEY, ev.json);
+        } catch (_) {}
       } else if (ev.kind === "request_file_open") {
         if (ev.slot === "model") modelInput.click();
         else irInput.click();
@@ -291,6 +316,12 @@ async function main() {
   await initUi();
   const dpr = window.devicePixelRatio || 1;
   ui = await WebUiApp.create(canvas, dpr);
+  try {
+    const savedPresets = localStorage.getItem(USER_PRESETS_KEY);
+    if (savedPresets && ui.import_user_presets_json) {
+      ui.import_user_presets_json(savedPresets);
+    }
+  } catch (_) {}
   for (const [k, v] of Object.entries(persistedParams)) {
     if (k === "bypass") ui.set_bypass(!!v);
     else ui.set_param(Number(k), Number(v));

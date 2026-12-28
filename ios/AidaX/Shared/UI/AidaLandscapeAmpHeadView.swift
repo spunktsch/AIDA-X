@@ -143,53 +143,10 @@ public struct AidaLandscapeAmpHeadView: View {
                 .frame(height: geom.cabSlot.height)
             }
 
-            // FINE-TUNE ⌄ Header Dropdown Trigger
-            topDropdownTriggerButton(
-                title: geom.ultraCompact ? "TUNE" : "FINE-TUNE",
-                active: viewModel.activeBay == .fineTune,
-                layout: layout,
-                geom: geom
-            ) {
-                viewModel.toggleBay(.fineTune)
-            }
-            .frame(width: geom.fineTuneRect.width, height: geom.fineTuneRect.height)
-            .layoutPriority(1)
-
-            // CAB IR ⌄ Header Dropdown Trigger
-            topDropdownTriggerButton(
-                title: geom.ultraCompact ? "CAB" : "CAB IR",
-                active: viewModel.activeBay == .cabIR,
-                layout: layout,
-                geom: geom
-            ) {
-                viewModel.toggleBay(.cabIR)
-            }
-            .frame(width: geom.cabIrRect.width, height: geom.cabIrRect.height)
-            .layoutPriority(1)
-
-            // RIGS Button (when stage width >= 820 pt)
-            if let rigsRect = geom.rigsRect {
-                Button {
-                    viewModel.showRigsSheet = true
-                    AidaHaptics.lightTap()
-                } label: {
-                    Text("RIGS")
-                        .font(AidaTheme.compactSilkscreenFont(layout.uiFontPx(0.0072), weight: .bold))
-                        .foregroundStyle(viewModel.showRigsSheet ? AidaTheme.acidLimeFocus : AidaTheme.silkscreenBrass)
-                        .frame(width: rigsRect.width, height: rigsRect.height)
-                        .background(
-                            viewModel.showRigsSheet ? AidaTheme.pillActiveOlive : AidaTheme.slotRecess,
-                            in: RoundedRectangle(cornerRadius: 5)
-                        )
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 5)
-                                .strokeBorder(viewModel.showRigsSheet ? AidaTheme.acidLimeFocus : AidaTheme.slotBorder, lineWidth: 1)
-                        )
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Rigs and Presets")
+            // Segmented PRESETS Slot: [ <Active Name>* ⌄ | < | > ]
+            headerPresetSlot(layout: layout, geom: geom)
+                .frame(width: geom.presetManagerRect.width, height: geom.presetManagerRect.height)
                 .layoutPriority(1)
-            }
 
             Spacer(minLength: 2)
 
@@ -414,38 +371,81 @@ public struct AidaLandscapeAmpHeadView: View {
         )
     }
 
-    private func topDropdownTriggerButton(
-        title: String,
-        active: Bool,
+    private func headerPresetSlot(
         layout: AidaStageLayout,
-        geom: AidaTopBarGeometry,
-        action: @escaping () -> Void
+        geom: AidaTopBarGeometry
     ) -> some View {
-        Button {
-            action()
-        } label: {
-            HStack(spacing: geom.ultraCompact ? 2 : 4) {
-                Text(title)
-                    .font(AidaTheme.compactSilkscreenFont(geom.ultraCompact ? 8.5 : layout.uiFontPx(0.0072), weight: .bold))
-                    .foregroundStyle(active ? AidaTheme.acidLimeBright : AidaTheme.silkscreenBrass)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.75)
-                Image(systemName: active ? "chevron.up" : "chevron.down")
-                    .font(.system(size: geom.ultraCompact ? 7.5 : 8.5, weight: .bold))
-                    .foregroundStyle(active ? AidaTheme.acidLimeFocus : AidaTheme.silkscreenMuted)
+        let open = viewModel.activeBay == .presets
+        let stepW: CGFloat = geom.ultraCompact ? 18 : 22
+        let slotH = geom.presetManagerRect.height
+        let displayTitle = viewModel.presetDirty
+            ? "\(viewModel.activePresetName)*"
+            : viewModel.activePresetName
+
+        return HStack(spacing: 0) {
+            Button {
+                viewModel.toggleBay(.presets)
+                AidaHaptics.lightTap()
+            } label: {
+                HStack(spacing: 4) {
+                    if viewModel.presetDirty {
+                        Circle()
+                            .fill(AidaTheme.meterYellow)
+                            .frame(width: 5, height: 5)
+                    }
+                    Text(displayTitle)
+                        .font(AidaTheme.compactSilkscreenFont(geom.ultraCompact ? 8.5 : layout.uiFontPx(0.0076), weight: .bold))
+                        .foregroundStyle(open ? AidaTheme.acidLimeBright : AidaTheme.silkscreenIvory)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                    Spacer(minLength: 2)
+                    Image(systemName: open ? "chevron.up" : "chevron.down")
+                        .font(.system(size: geom.ultraCompact ? 7.5 : 8.5, weight: .bold))
+                        .foregroundStyle(open ? AidaTheme.acidLimeFocus : AidaTheme.silkscreenMuted)
+                }
+                .padding(.horizontal, geom.ultraCompact ? 5 : 7)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .contentShape(Rectangle())
             }
-            .padding(.horizontal, geom.ultraCompact ? 4 : 7)
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(active ? AidaTheme.pillActiveOlive : AidaTheme.slotRecess, in: RoundedRectangle(cornerRadius: 5))
-            .overlay(
-                RoundedRectangle(cornerRadius: 5)
-                    .strokeBorder(active ? AidaTheme.acidLimeFocus : AidaTheme.slotBorder, lineWidth: active ? 1.25 : 1.0)
-            )
-            .contentShape(Rectangle())
+            .buttonStyle(.plain)
+            .accessibilityLabel("Preset Manager, active preset \(viewModel.activePresetName)\(viewModel.presetDirty ? ", modified" : "")")
+            .accessibilityValue(open ? "Open" : "Closed")
+
+            if !geom.ultraCompact {
+                Rectangle().fill(AidaTheme.barBorder).frame(width: 1)
+                Button {
+                    viewModel.stepPreset(delta: -1)
+                    AidaHaptics.lightTap()
+                } label: {
+                    Image(systemName: "chevron.left")
+                        .font(.system(size: 9.0, weight: .bold))
+                        .foregroundStyle(AidaTheme.silkscreenBrass)
+                        .frame(width: stepW, height: slotH)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Previous Preset")
+            }
+
+            Rectangle().fill(AidaTheme.barBorder).frame(width: 1)
+            Button {
+                viewModel.stepPreset(delta: 1)
+                AidaHaptics.lightTap()
+            } label: {
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 9.0, weight: .bold))
+                    .foregroundStyle(AidaTheme.silkscreenBrass)
+                    .frame(width: stepW, height: slotH)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Next Preset")
         }
-        .buttonStyle(.plain)
-        .accessibilityLabel("\(title) Panel")
-        .accessibilityValue(active ? "Open" : "Closed")
+        .background(open ? AidaTheme.pillActiveOlive : AidaTheme.slotRecess, in: RoundedRectangle(cornerRadius: 5))
+        .overlay(
+            RoundedRectangle(cornerRadius: 5)
+                .strokeBorder(open ? AidaTheme.acidLimeFocus : AidaTheme.slotBorder, lineWidth: open ? 1.25 : 1.0)
+        )
     }
 
     // MARK: - Zone 2: Dead-Centered Horizontal Acid-Lime Signal-Chain Strip
@@ -1205,6 +1205,20 @@ public struct AidaLandscapeAmpHeadView: View {
                     .shadow(color: .black.opacity(0.65), radius: 14, x: 0, y: 8)
                     .position(x: layout.stage.midX - ox, y: dropTop + dropH * 0.5)
 
+            case .presets:
+                let geom = layout.computeTopBarGeometry()
+                let dropW = min(max(layout.stage.width * 0.56, 440), layout.stage.width - 24)
+                let dropH = min(340, layout.stage.maxY - layout.topBar.maxY - 16)
+                let topY = layout.topBar.maxY - oy + 4
+                let minCenterX = layout.stage.minX - ox + dropW * 0.5 + 12
+                let maxCenterX = layout.stage.maxX - ox - dropW * 0.5 - 12
+                let anchorCenterX = geom.presetManagerRect.minX - ox + dropW * 0.5
+                let clampedX = min(max(anchorCenterX, minCenterX), max(minCenterX, maxCenterX))
+                AidaPresetManagerDropDownOverlay(viewModel: viewModel, layout: layout)
+                    .frame(width: dropW, height: dropH)
+                    .shadow(color: .black.opacity(0.68), radius: 14, x: 0, y: 8)
+                    .position(x: clampedX, y: topY + dropH * 0.5)
+
             case .fineTune:
                 let dropH: CGFloat = min(132, layout.ampHeadUnit.height * 0.36)
                 AidaFineTuneDropDownOverlay(viewModel: viewModel, layout: layout)
@@ -1227,8 +1241,8 @@ public struct AidaLandscapeAmpHeadView: View {
                     .position(x: layout.stage.midX - ox, y: dropTop + dropH * 0.5)
 
             case .standaloneSettings:
-                let modalW = min(max(layout.stage.width * 0.36, 350), min(layout.stage.width - 24, 460))
-                let modalH = min(286, layout.stage.maxY - layout.topBar.maxY - 24)
+                let modalW = min(max(layout.stage.width * 0.44, 420), min(layout.stage.width - 24, 540))
+                let modalH = min(310, layout.stage.maxY - layout.topBar.maxY - 20)
                 let topY = layout.topBar.maxY - oy + 6
                 let rightX = layout.stage.maxX - ox - 10
                 AidaStandaloneSettingsOverlay(viewModel: viewModel, standaloneAudio: standaloneAudio, layout: layout)

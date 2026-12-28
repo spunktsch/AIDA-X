@@ -17,7 +17,10 @@ use aidadx_core::pipeline::{
     DELAY_SYNC_ID, DELAY_TIME_MS_ID, DELAY_TRAILS_ID, DELAY_WIDTH_ID, GATE_ATTACK_ID,
     GATE_BYPASS_ID, GATE_HOLD_ID, GATE_HYST_ID, GATE_LOOKAHEAD_ID, GATE_MODE_ID, GATE_PARAMETERS,
     GATE_POS_ID, GATE_RANGE_ID, GATE_RELEASE_ID, GATE_SC_HPF_ID, GATE_THRESH_ID, IR1_ANGLE_ID,
-    IR1_DIST_ID, IR1_POS_ID, IR2_ANGLE_ID, IR2_DIST_ID, IR2_POS_ID, IR_BLEND_ID, REVERB_ATTACK_ID,
+    IR1_DIST_ID, IR1_POS_ID, IR2_ANGLE_ID, IR2_DIST_ID, IR2_POS_ID, IR_BLEND_ID,
+    REVERB2_BYPASS_ID, REVERB2_CHORUS_DEPTH_ID, REVERB2_CHORUS_FEEDBACK_ID,
+    REVERB2_CHORUS_SPEED_ID, REVERB2_DECAY_ID, REVERB2_DIFFUSION_ID, REVERB2_MIX_ID,
+    REVERB2_PARAMETERS, REVERB2_PREDELAY_ID, REVERB2_TRAILS_ID, REVERB2_VINTAGE_ID, REVERB_ATTACK_ID,
     REVERB_BYPASS_ID, REVERB_COLOR_ID, REVERB_DAMP_BF_ID, REVERB_DAMP_BM_ID, REVERB_DAMP_HF_ID,
     REVERB_DAMP_HS_ID, REVERB_DECAY_ID, REVERB_DIFF_EARLY_ID, REVERB_DIFF_LATE_ID,
     REVERB_FREEZE_ID, REVERB_HICUT_ID, REVERB_LOCUT_ID, REVERB_MIX_ID, REVERB_MODE_ID,
@@ -49,6 +52,8 @@ fn extended_descriptor(id: u32) -> Option<&'static ExtendedParamDescriptor> {
         Some(&DRUM_PARAMETERS[(id - DRUM_PLAY_ID) as usize])
     } else if (IR1_DIST_ID..=IR_BLEND_ID).contains(&id) {
         Some(&SPATIAL_IR_INPUT_PARAMETERS[(id - IR1_DIST_ID) as usize])
+    } else if (REVERB2_BYPASS_ID..=REVERB2_TRAILS_ID).contains(&id) {
+        Some(&REVERB2_PARAMETERS[(id - REVERB2_BYPASS_ID) as usize])
     } else {
         None
     }
@@ -304,6 +309,26 @@ impl ParamEditSink for NihPlugEditSink<'_, '_> {
             REVERB_HICUT_ID => self.setter.begin_set_parameter(&self.params.reverb_hicut),
             REVERB_FREEZE_ID => self.setter.begin_set_parameter(&self.params.reverb_freeze),
             REVERB_TRAILS_ID => self.setter.begin_set_parameter(&self.params.reverb_trails),
+            REVERB2_BYPASS_ID => self.setter.begin_set_parameter(&self.params.reverb2_bypass),
+            REVERB2_MIX_ID => self.setter.begin_set_parameter(&self.params.reverb2_mix),
+            REVERB2_PREDELAY_ID => self
+                .setter
+                .begin_set_parameter(&self.params.reverb2_predelay),
+            REVERB2_DECAY_ID => self.setter.begin_set_parameter(&self.params.reverb2_decay),
+            REVERB2_DIFFUSION_ID => self
+                .setter
+                .begin_set_parameter(&self.params.reverb2_diffusion),
+            REVERB2_CHORUS_SPEED_ID => self
+                .setter
+                .begin_set_parameter(&self.params.reverb2_chorus_speed),
+            REVERB2_CHORUS_DEPTH_ID => self
+                .setter
+                .begin_set_parameter(&self.params.reverb2_chorus_depth),
+            REVERB2_CHORUS_FEEDBACK_ID => self
+                .setter
+                .begin_set_parameter(&self.params.reverb2_chorus_feedback),
+            REVERB2_VINTAGE_ID => self.setter.begin_set_parameter(&self.params.reverb2_vintage),
+            REVERB2_TRAILS_ID => self.setter.begin_set_parameter(&self.params.reverb2_trails),
             DRUM_PLAY_ID => self.setter.begin_set_parameter(&self.params.drum_play),
             DRUM_HOST_SYNC_ID => self.setter.begin_set_parameter(&self.params.drum_host_sync),
             DRUM_BPM_ID => self.setter.begin_set_parameter(&self.params.drum_bpm),
@@ -436,6 +461,28 @@ impl ParamEditSink for NihPlugEditSink<'_, '_> {
             REVERB_TRAILS_ID => self
                 .setter
                 .set_parameter(&self.params.reverb_trails, v > 0.5),
+            REVERB2_BYPASS_ID => self
+                .setter
+                .set_parameter(&self.params.reverb2_bypass, v > 0.5),
+            REVERB2_MIX_ID => self.setter.set_parameter(&self.params.reverb2_mix, v),
+            REVERB2_PREDELAY_ID => self.setter.set_parameter(&self.params.reverb2_predelay, v),
+            REVERB2_DECAY_ID => self.setter.set_parameter(&self.params.reverb2_decay, v),
+            REVERB2_DIFFUSION_ID => self.setter.set_parameter(&self.params.reverb2_diffusion, v),
+            REVERB2_CHORUS_SPEED_ID => self
+                .setter
+                .set_parameter(&self.params.reverb2_chorus_speed, v),
+            REVERB2_CHORUS_DEPTH_ID => self
+                .setter
+                .set_parameter(&self.params.reverb2_chorus_depth, v),
+            REVERB2_CHORUS_FEEDBACK_ID => self
+                .setter
+                .set_parameter(&self.params.reverb2_chorus_feedback, v),
+            REVERB2_VINTAGE_ID => self
+                .setter
+                .set_parameter(&self.params.reverb2_vintage, v > 0.5),
+            REVERB2_TRAILS_ID => self
+                .setter
+                .set_parameter(&self.params.reverb2_trails, v > 0.5),
             DRUM_PLAY_ID => self.setter.set_parameter(&self.params.drum_play, v > 0.5),
             DRUM_HOST_SYNC_ID => self
                 .setter
@@ -551,6 +598,22 @@ impl ParamEditSink for NihPlugEditSink<'_, '_> {
             REVERB_HICUT_ID => self.setter.end_set_parameter(&self.params.reverb_hicut),
             REVERB_FREEZE_ID => self.setter.end_set_parameter(&self.params.reverb_freeze),
             REVERB_TRAILS_ID => self.setter.end_set_parameter(&self.params.reverb_trails),
+            REVERB2_BYPASS_ID => self.setter.end_set_parameter(&self.params.reverb2_bypass),
+            REVERB2_MIX_ID => self.setter.end_set_parameter(&self.params.reverb2_mix),
+            REVERB2_PREDELAY_ID => self.setter.end_set_parameter(&self.params.reverb2_predelay),
+            REVERB2_DECAY_ID => self.setter.end_set_parameter(&self.params.reverb2_decay),
+            REVERB2_DIFFUSION_ID => self.setter.end_set_parameter(&self.params.reverb2_diffusion),
+            REVERB2_CHORUS_SPEED_ID => self
+                .setter
+                .end_set_parameter(&self.params.reverb2_chorus_speed),
+            REVERB2_CHORUS_DEPTH_ID => self
+                .setter
+                .end_set_parameter(&self.params.reverb2_chorus_depth),
+            REVERB2_CHORUS_FEEDBACK_ID => self
+                .setter
+                .end_set_parameter(&self.params.reverb2_chorus_feedback),
+            REVERB2_VINTAGE_ID => self.setter.end_set_parameter(&self.params.reverb2_vintage),
+            REVERB2_TRAILS_ID => self.setter.end_set_parameter(&self.params.reverb2_trails),
             DRUM_PLAY_ID => self.setter.end_set_parameter(&self.params.drum_play),
             DRUM_HOST_SYNC_ID => self.setter.end_set_parameter(&self.params.drum_host_sync),
             DRUM_BPM_ID => self.setter.end_set_parameter(&self.params.drum_bpm),
@@ -791,6 +854,7 @@ mod tests {
             .chain(REVERB_PARAMETERS.iter())
             .chain(DRUM_PARAMETERS.iter())
             .chain(SPATIAL_IR_INPUT_PARAMETERS.iter())
+            .chain(REVERB2_PARAMETERS.iter())
         {
             let target = if desc.is_bool {
                 if desc.default > 0.5 {
@@ -824,9 +888,9 @@ mod tests {
             assert_eq!(ctx.sets.lock().unwrap().len(), sets_before);
         }
 
-        assert_eq!(ctx.begins.lock().unwrap().len(), 69);
-        assert_eq!(ctx.sets.lock().unwrap().len(), 69);
-        assert_eq!(ctx.ends.lock().unwrap().len(), 69);
+        assert_eq!(ctx.begins.lock().unwrap().len(), 79);
+        assert_eq!(ctx.sets.lock().unwrap().len(), 79);
+        assert_eq!(ctx.ends.lock().unwrap().len(), 79);
 
         // Clamping check: out-of-range values clamp to [min, max].
         sink.set_extended_parameter(GATE_THRESH_ID, -999.0);

@@ -319,6 +319,7 @@ fn ui_model_extended_edit_sink_dispatch_and_reset_all() {
             + TUNER_PARAMETERS.len()
             + DELAY_PARAMETERS.len()
             + REVERB_PARAMETERS.len()
+            + aidadx_core::pipeline::REVERB2_PARAMETERS.len()
             + DRUM_PARAMETERS.len()
     );
 }
@@ -575,8 +576,12 @@ mod headless_egui_tests {
         let texts = collect_texts(&out);
         let (_, reverb_text_rect) = texts
             .iter()
-            .find(|(t, _)| t == "REVERB")
-            .expect("REVERB pill must appear in signal chain strip");
+            .find(|(t, _)| t == "REVERB 1")
+            .expect("REVERB 1 pill must appear in signal chain strip");
+        assert!(
+            texts.iter().any(|(t, _)| t == "REVERB 2"),
+            "REVERB 2 pill must appear in signal chain strip"
+        );
 
         // Click left side of REVERB pill (power LED hit target) -> toggles REVERB_BYPASS (ID 56)
         let layout = aidadx_ui::theme::StageLayout::compute(1280.0, 720.0);
@@ -969,5 +974,52 @@ mod headless_egui_tests {
             !model.reverb_bay_open,
             "bare `T` opening Tuner must close Reverb Bay atomically"
         );
+    }
+
+    #[test]
+    fn reverb2_toggle_bypass_vintage_trails_and_descriptor_lookup() {
+        use aidadx_core::pipeline::{
+            REVERB2_BYPASS_ID, REVERB2_PARAMETERS, REVERB2_TRAILS_ID, REVERB2_VINTAGE_ID,
+        };
+        use aidadx_ui::model::extended_param_descriptor;
+
+        // Every Reverb 2 parameter (98..=107) must resolve in extended_param_descriptor.
+        for desc in &REVERB2_PARAMETERS {
+            let resolved = extended_param_descriptor(desc.id)
+                .unwrap_or_else(|| panic!("missing extended_param_descriptor for {}", desc.symbol));
+            assert_eq!(resolved.id, desc.id);
+        }
+
+        let outputs = Arc::new(EngineOutputs::new());
+        let mut model = UiModel::new(Arc::clone(&outputs));
+        let mut sink = RecordingExtendedSink::default();
+
+        // Default is bypassed (true); toggling must turn Reverb 2 ON (false) and emit REVERB2_BYPASS_ID = 0.0.
+        assert!(model.params.reverb2.bypass);
+        model.toggle_reverb2_bypass(&mut sink);
+        assert!(
+            !model.params.reverb2.bypass,
+            "toggle_reverb2_bypass must engage Reverb 2"
+        );
+        assert_eq!(sink.ext_sets.last().copied(), Some((REVERB2_BYPASS_ID, 0.0)));
+
+        // Toggling again bypasses Reverb 2 (true) and emits REVERB2_BYPASS_ID = 1.0.
+        model.toggle_reverb2_bypass(&mut sink);
+        assert!(
+            model.params.reverb2.bypass,
+            "second toggle_reverb2_bypass must bypass Reverb 2"
+        );
+        assert_eq!(sink.ext_sets.last().copied(), Some((REVERB2_BYPASS_ID, 1.0)));
+
+        // Vintage and Trails toggles must also mutate state and emit extended edits.
+        let orig_vintage = model.params.reverb2.vintage;
+        model.toggle_reverb2_vintage(&mut sink);
+        assert_eq!(model.params.reverb2.vintage, !orig_vintage);
+        assert_eq!(sink.ext_sets.last().map(|(id, _)| *id), Some(REVERB2_VINTAGE_ID));
+
+        let orig_trails = model.params.reverb2.trails;
+        model.toggle_reverb2_trails(&mut sink);
+        assert_eq!(model.params.reverb2.trails, !orig_trails);
+        assert_eq!(sink.ext_sets.last().map(|(id, _)| *id), Some(REVERB2_TRAILS_ID));
     }
 }

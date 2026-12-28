@@ -103,6 +103,40 @@ pub const CABINET_BADGE_INK: RgbaColor = RgbaColor::rgb(0xA7, 0xA2, 0x95);
 /// Locked conditioning knob tint (`#7E7A70`).
 pub const KNOB_LOCKED: RgbaColor = RgbaColor::rgb(0x7E, 0x7A, 0x70);
 
+// ==================== SIGNAL-CHAIN BLOCK PALETTE (1:1 MOD DWARF HMI LED <-> UI) ====================
+// Mirrors `mode_aidax.c` on MOD Dwarf (7 discrete RGB-LEDs: YELLOW, GREEN, RED, WHITE, CYAN, MAGENTA, BLUE).
+
+/// Signal-chain `GATE` block accent — Dwarf `YELLOW` -> Amber (`#F5A623`).
+pub const BLOCK_GATE_ACCENT: RgbaColor = RgbaColor::rgb(0xF5, 0xA6, 0x23);
+/// Signal-chain `GATE` block active recessed fill (`#2F230C`).
+pub const BLOCK_GATE_FILL: RgbaColor = RgbaColor::rgb(0x2F, 0x23, 0x0C);
+/// Signal-chain `NEURAL AMP` block accent — Dwarf `GREEN` -> Acid-Lime (`#9EF902`).
+pub const BLOCK_AMP_ACCENT: RgbaColor = ACID_LIME;
+/// Signal-chain `NEURAL AMP` block active recessed fill (`#2A3911`).
+pub const BLOCK_AMP_FILL: RgbaColor = PILL_ACTIVE_OLIVE;
+/// Signal-chain `TONE EQ` block accent — Dwarf `RED` -> Crimson (`#F04E4E`).
+pub const BLOCK_EQ_ACCENT: RgbaColor = RgbaColor::rgb(0xF0, 0x4E, 0x4E);
+/// Signal-chain `TONE EQ` block active recessed fill (`#311414`).
+pub const BLOCK_EQ_FILL: RgbaColor = RgbaColor::rgb(0x31, 0x14, 0x14);
+/// Signal-chain `CAB IR` block accent — Dwarf `WHITE` -> Silkscreen (`#E8DFC8`).
+pub const BLOCK_CAB_ACCENT: RgbaColor = RgbaColor::rgb(0xE8, 0xDF, 0xC8);
+/// Signal-chain `CAB IR` block active recessed fill (`#2A2823`).
+pub const BLOCK_CAB_FILL: RgbaColor = RgbaColor::rgb(0x2A, 0x28, 0x23);
+/// Signal-chain `DELAY` block accent — Dwarf `CYAN` -> Cyan (`#7CE8FF`).
+pub const BLOCK_DELAY_ACCENT: RgbaColor = RgbaColor::rgb(0x7C, 0xE8, 0xFF);
+/// Signal-chain `DELAY` block bright pulse highlight (`#B8F4FF`).
+pub const BLOCK_DELAY_BRIGHT: RgbaColor = RgbaColor::rgb(0xB8, 0xF4, 0xFF);
+/// Signal-chain `DELAY` block active recessed fill (`#12272F`).
+pub const BLOCK_DELAY_FILL: RgbaColor = RgbaColor::rgb(0x12, 0x27, 0x2F);
+/// Signal-chain `REVERB 1` (Aether) block accent — Dwarf `MAGENTA` -> Purple/Magenta (`#C77DFF`).
+pub const BLOCK_REVERB1_ACCENT: RgbaColor = RgbaColor::rgb(0xC7, 0x7D, 0xFF);
+/// Signal-chain `REVERB 1` (Aether) block active recessed fill (`#271734`).
+pub const BLOCK_REVERB1_FILL: RgbaColor = RgbaColor::rgb(0x27, 0x17, 0x34);
+/// Signal-chain `REVERB 2` (Taj Mahal) block accent — Dwarf `BLUE` -> Cobalt Blue (`#4DA6FF`).
+pub const BLOCK_REVERB2_ACCENT: RgbaColor = RgbaColor::rgb(0x4D, 0xA6, 0xFF);
+/// Signal-chain `REVERB 2` (Taj Mahal) block active recessed fill (`#122336`).
+pub const BLOCK_REVERB2_FILL: RgbaColor = RgbaColor::rgb(0x12, 0x23, 0x36);
+
 // ==================== TUNER & REVERB COMP 3 TOKENS ====================
 
 /// Acid-Lime in-tune center lock (`#53F700`, `|cents| <= 2.0`, `TICKET-028`).
@@ -124,14 +158,23 @@ pub const REVERB_ERA_1970S_FILL: RgbaColor = RgbaColor::rgb(0x2D, 0x24, 0x14);
 pub const REVERB_ERA_1980S_ACCENT: RgbaColor = RgbaColor::rgb(0x6E, 0xC4, 0xD8);
 /// Reverb `1980s` era dark cool recessed surface (`#16272E`).
 pub const REVERB_ERA_1980S_FILL: RgbaColor = RgbaColor::rgb(0x16, 0x27, 0x2E);
-/// Reverb `NOW` era canonical Acid-Lime accent (`#9EF902`).
-pub const REVERB_ERA_NOW_ACCENT: RgbaColor = ACID_LIME;
-/// Reverb `NOW` era dark olive surface (`#2A3911`).
-pub const REVERB_ERA_NOW_FILL: RgbaColor = PILL_ACTIVE_OLIVE;
+/// Reverb `NOW` era canonical Reverb 1 Magenta accent (`#C77DFF`, Dwarf `MAGENTA`).
+pub const REVERB_ERA_NOW_ACCENT: RgbaColor = BLOCK_REVERB1_ACCENT;
+/// Reverb `NOW` era dark recessed Magenta surface (`#271734`).
+pub const REVERB_ERA_NOW_FILL: RgbaColor = BLOCK_REVERB1_FILL;
 /// Reverb `FREEZE` latch icy-cyan accent (`#7CE8FF`).
 pub const REVERB_FREEZE_ACCENT: RgbaColor = RgbaColor::rgb(0x7C, 0xE8, 0xFF);
 /// Reverb `FREEZE` latch recessed icy-blue surface (`#142933`).
 pub const REVERB_FREEZE_FILL: RgbaColor = RgbaColor::rgb(0x14, 0x29, 0x33);
+
+/// Reverb 2 (NHE Taj Mahal) `VINTAGE` 1988 accent — Dwarf `BLUE` -> Cobalt Blue (`#4DA6FF`).
+pub const REVERB2_VINTAGE_ACCENT: RgbaColor = BLOCK_REVERB2_ACCENT;
+/// Reverb 2 (NHE Taj Mahal) `VINTAGE` dark cobalt recessed fill (`#122336`).
+pub const REVERB2_VINTAGE_FILL: RgbaColor = BLOCK_REVERB2_FILL;
+/// Reverb 2 (NHE Taj Mahal) clean modern bright ice-blue accent (`#78BEFF`).
+pub const REVERB2_CLEAN_ACCENT: RgbaColor = RgbaColor::rgb(0x78, 0xBE, 0xFF);
+/// Reverb 2 (NHE Taj Mahal) clean dark slate-blue fill (`#162A3D`).
+pub const REVERB2_CLEAN_FILL: RgbaColor = RgbaColor::rgb(0x16, 0x2A, 0x3D);
 
 /// Maps a [`ReverbColor`] era to its `(accent, fill)` Comp 3 tint pair.
 pub const fn reverb_era_colors(color: ReverbColor) -> (RgbaColor, RgbaColor) {
@@ -179,10 +222,10 @@ pub const fn gate_state_color(state: GateState, bypassed: bool) -> RgbaColor {
 
 // ==================== STEREO DELAY COMP 3 TOKENS (TICKET-029) ====================
 
-/// Stereo Delay tempo-pulsing LED bright core (`#CDFF05`, `TICKET-029`).
-pub const DELAY_PULSE_CORE: RgbaColor = ACID_LIME_BRIGHT;
-/// Stereo Delay active LED base color: canonical Acid-Lime (`#9EF902`).
-pub const DELAY_LED_ON: RgbaColor = ACID_LIME;
+/// Stereo Delay tempo-pulsing LED bright core (`#B8F4FF`, Dwarf `CYAN`).
+pub const DELAY_PULSE_CORE: RgbaColor = BLOCK_DELAY_BRIGHT;
+/// Stereo Delay active LED base color: Dwarf `CYAN` (`#7CE8FF`).
+pub const DELAY_LED_ON: RgbaColor = BLOCK_DELAY_ACCENT;
 /// Stereo Delay bypassed LED color: unlit charcoal (`#363530`).
 pub const DELAY_LED_OFF: RgbaColor = GATE_LED_OFF;
 /// Stereo Delay `FEEDBACK > 100%` self-oscillation warning arc amber (`#F5A623`).
@@ -191,8 +234,8 @@ pub const DELAY_SELF_OSC_WARN: RgbaColor = TUNER_AMBER;
 pub const DELAY_HOST_SYNC_ACCENT: RgbaColor = REVERB_FREEZE_ACCENT;
 /// Stereo Delay `HOST` tempo-sync subtle recessed fill (`#142933`).
 pub const DELAY_HOST_SYNC_FILL: RgbaColor = REVERB_FREEZE_FILL;
-/// Stereo Delay `TAP` / `SYNC` / `TRAILS` active olive surface (`#2A3911`).
-pub const DELAY_ACTIVE_FILL: RgbaColor = PILL_ACTIVE_OLIVE;
+/// Stereo Delay `TAP` / `SYNC` / `TRAILS` active cyan recessed surface (`#12272F`).
+pub const DELAY_ACTIVE_FILL: RgbaColor = BLOCK_DELAY_FILL;
 
 // ==================== DRUM SEQUENCER COMP 3 TOKENS (TICKET-031) ====================
 
@@ -385,14 +428,14 @@ impl StageLayout {
             amp_w,
             amp_h,
         );
-        // Exact natural UV bounds of `amp-head-chassis.png` (`1920x902`) — 1:1 unstretched:
-        // - acid-lime baffle: `u = 0.0597..0.9403`, `v = 0.15948..0.58621`
+        // Exact visible woven acid-lime baffle UV bounds of `amp-head-chassis.png` (`3840x1804`):
+        // - woven baffle: `u = 0.0643..0.9341` (center `0.4992`), `v = 0.1685..0.5865` (center `0.3775`)
         // - bronze faceplate + bottom Tolex + feet + floor shadow: `v = 0.59483..1.00000`
         let baffle_stage = amp_head_unit.sub_rect(
-            0.0597,
-            CHASSIS_BAFFLE_TOP_UV,
-            0.8806,
-            0.58621 - CHASSIS_BAFFLE_TOP_UV,
+            0.0643,
+            0.1685,
+            0.8698,
+            0.5865 - 0.1685,
         );
         let faceplate_band = amp_head_unit.sub_rect(
             0.0,
@@ -469,8 +512,7 @@ pub struct TopBarDrumGeometry {
     pub show_drums_bpm: bool,
     pub model_slot: LogicalRect,
     pub cab_slot: LogicalRect,
-    pub fine_tune_rect: LogicalRect,
-    pub cab_ir_rect: LogicalRect,
+    pub preset_manager_rect: LogicalRect,
     pub os_rect: LogicalRect,
     pub reset_rect: LogicalRect,
     pub cpu_bar_rect: LogicalRect,
@@ -497,43 +539,34 @@ pub fn compute_top_bar_drum_geometry(
     let slot_h = (h * 0.72).max(24.0);
     let slot_y = cy - slot_h * 0.5;
 
-    // With DRUMS moved to the Zone 4 Bottom Bar, give AMP slightly more width than CAB
-    // (long neural amp model names vs. shorter cabinet IR names) while keeping total span identical.
+    // Balanced AMP + CAB + segmented PRESETS (<name>* ⌄ | < | >) cluster in Zone 1 Top Bar.
     let (model_slot, cab_slot) = if compact_header {
-        let model_w = w * 0.235;
-        let cab_w = w * 0.195;
-        let m = LogicalRect::new(top_bar.x + w * 0.145, slot_y, model_w, slot_h);
-        let c = LogicalRect::new(m.right() + 36.0, slot_y, cab_w, slot_h);
+        let model_w = w * 0.215;
+        let cab_w = w * 0.180;
+        let m = LogicalRect::new(top_bar.x + w * 0.140, slot_y, model_w, slot_h);
+        let c = LogicalRect::new(m.right() + 34.0, slot_y, cab_w, slot_h);
         (m, c)
     } else {
-        let model_w = w * 0.230;
-        let cab_w = w * 0.180;
-        let cab_gap = if w < 1200.0 { 40.0 } else { 44.0 };
-        let m = LogicalRect::new(top_bar.x + w * 0.180, slot_y, model_w, slot_h);
+        let model_w = w * 0.215;
+        let cab_w = w * 0.172;
+        let cab_gap = if w < 1200.0 { 38.0 } else { 42.0 };
+        let m = LogicalRect::new(top_bar.x + w * 0.176, slot_y, model_w, slot_h);
         let c = LogicalRect::new(m.right() + cab_gap, slot_y, cab_w, slot_h);
         (m, c)
     };
 
-    let btn_h = (slot_h * 0.88).max(24.0);
+    let btn_h = (slot_h * 0.92).max(24.0);
     let btn_y = cy - btn_h * 0.5;
 
-    let ft_w = if compact_header {
-        64.0
+    let preset_w = if compact_header {
+        152.0
     } else if w < 1200.0 {
-        80.0
+        172.0
     } else {
-        (w * 0.068).clamp(80.0, 92.0)
+        (w * 0.148).clamp(174.0, 200.0)
     };
-    let cab_ir_w = if compact_header {
-        56.0
-    } else if w < 1200.0 {
-        64.0
-    } else {
-        (w * 0.055).clamp(66.0, 76.0)
-    };
-    let btn_gap = if compact_header { 5.0 } else { 6.0 };
-    let fine_tune_rect = LogicalRect::new(cab_slot.right() + btn_gap + 2.0, btn_y, ft_w, btn_h);
-    let cab_ir_rect = LogicalRect::new(fine_tune_rect.right() + btn_gap, btn_y, cab_ir_w, btn_h);
+    let btn_gap = if compact_header { 8.0 } else { 10.0 };
+    let preset_manager_rect = LogicalRect::new(cab_slot.right() + btn_gap, btn_y, preset_w, btn_h);
 
     let right_edge = top_bar.right() - if compact_header { 6.0 } else { pad_x };
     let gear_w = (w * 0.020).max(24.0);
@@ -577,15 +610,14 @@ pub fn compute_top_bar_drum_geometry(
     let host_gap = if compact_header { 6.0 } else { 8.0 };
     let host_right = os_rect.x - host_gap;
     let use_full_host_status =
-        !compact_header && (host_right - host_status_full_w >= cab_ir_rect.right() + 8.0);
+        !compact_header && (host_right - host_status_full_w >= preset_manager_rect.right() + 8.0);
 
     TopBarDrumGeometry {
         compact_header,
         show_drums_bpm,
         model_slot,
         cab_slot,
-        fine_tune_rect,
-        cab_ir_rect,
+        preset_manager_rect,
         os_rect,
         reset_rect,
         cpu_bar_rect,
