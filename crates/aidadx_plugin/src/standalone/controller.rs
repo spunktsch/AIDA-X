@@ -4,6 +4,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::mpsc;
 use std::sync::Arc;
 
 use aidadx_core::pipeline::drums::{DrumRuntimeConfig, StepPattern};
@@ -12,13 +13,14 @@ use aidadx_core::pipeline::{
     IR1_DIST_ID, IR_BLEND_ID, SPATIAL_IR_INPUT_PARAMETERS, STATE_DEFAULT_FILE,
 };
 use aidadx_ui::model::{
-    DrumStatusSeverity, FileSlotKind, MicrophonePermissionState, NoopEditSink, ParamEditSink,
-    StandaloneAudioUiState, UiModel, STANDALONE_BUFFER_SIZES,
+    DrumStatusSeverity, DwarfTransferStatus, FileSlotKind, MicrophonePermissionState, NoopEditSink,
+    ParamEditSink, RigPresetEntry, StandaloneAudioUiState, UiModel, STANDALONE_BUFFER_SIZES,
 };
 
 use crate::{DrumBridgeFeedback, PluginDrumBridge};
 
 use super::audio_io::{AtomicParamBridge, AudioBackend, AudioStreamRequest, CpalAudioBackend};
+use super::dwarf::{send_rig_to_dwarf_blocking, DwarfTransferOutcome};
 use super::files::{
     build_preset_entries_for_dir, build_preset_entries_for_path, FileDialogBackend,
     NativeFileDialog,
@@ -74,6 +76,7 @@ pub struct StandaloneController {
     pre_frame_audio_snapshot: Option<AudioSelectionSnapshot>,
     last_auto_restart: Option<std::time::Instant>,
     last_xrun_counts: (u64, u64),
+    dwarf_rx: Option<mpsc::Receiver<DwarfTransferOutcome>>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -297,6 +300,7 @@ impl StandaloneController {
             pre_frame_audio_snapshot: None,
             last_auto_restart: None,
             last_xrun_counts: (0, 0),
+            dwarf_rx: None,
         };
 
         if let Some(model_path) = &options.initial_model_path {
@@ -457,6 +461,34 @@ impl StandaloneController {
             .sync_model_metadata(loader_ref.model_metadata_generation(), || {
                 loader_ref.active_model_metadata()
             });
+        if let Some(rx) = &self.dwarf_rx {
+            match rx.try_recv() {
+                Ok(DwarfTransferOutcome::LiveOnDwarf { summary }) => {
+                    self.ui_model.dwarf_transfer.status =
+                        DwarfTransferStatus::Success(summary.clone());
+                    self.ui_model.preset_notice = Some(summary);
+                    self.dwarf_rx = None;
+                }
+                Ok(DwarfTransferOutcome::SavedLocallyOnly { summary }) => {
+                    self.ui_model.dwarf_transfer.status =
+                        DwarfTransferStatus::Success(summary.clone());
+                    self.ui_model.preset_notice = Some(summary);
+                    self.dwarf_rx = None;
+                }
+                Ok(DwarfTransferOutcome::Failed { error }) => {
+                    self.ui_model.dwarf_transfer.status =
+                        DwarfTransferStatus::Error(error.clone());
+                    self.ui_model.preset_notice = Some(error);
+                    self.dwarf_rx = None;
+                }
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    self.ui_model.dwarf_transfer.status =
+                        DwarfTransferStatus::Error("Dwarf transfer worker stopped".to_owned());
+                    self.dwarf_rx = None;
+                }
+                Err(mpsc::TryRecvError::Empty) => {}
+            }
+        }
     }
 
     /// Returns a reference to the shared [`EngineOutputs`] (`ModelInputSize`, `MeterIn`, `MeterOut`).
@@ -768,6 +800,18 @@ impl StandaloneController {
                     let sr = (self.ui_model.sample_rate_hz.max(8_000)) as f64;
                     let _ = self.drum_bridge.load_kit(&path, sr);
                     self.drain_drum_feedback();
+                }
+                DeferredStandaloneAction::SendRigToDwarf { preset, host } => {
+                    let (tx, rx) = mpsc::channel();
+                    self.dwarf_rx = Some(rx);
+                    self.ui_model.dwarf_transfer.status = DwarfTransferStatus::Sending;
+                    std::thread::Builder::new()
+                        .name("aida-dwarf-transfer".to_owned())
+                        .spawn(move || {
+                            let outcome = send_rig_to_dwarf_blocking(preset, host);
+                            let _ = tx.send(outcome);
+                        })
+                        .ok();
                 }
                 DeferredStandaloneAction::PersistState => {
                     should_persist = true;
@@ -1223,6 +1267,10 @@ pub enum DeferredStandaloneAction {
     LoadDrumMidi(String),
     LoadDrumSample { pad: usize, path: String },
     LoadDrumKit(String),
+    SendRigToDwarf {
+        preset: RigPresetEntry,
+        host: String,
+    },
     PersistState,
 }
 
@@ -1396,5 +1444,13 @@ impl ParamEditSink for StandaloneSinkBorrow<'_> {
 
     fn set_drum_config(&mut self, config: &DrumRuntimeConfig) {
         self.drum_bridge.set_config(config.clone());
+    }
+
+    fn send_rig_to_dwarf(&mut self, preset: &RigPresetEntry, host: &str) {
+        self.pending_actions
+            .push(DeferredStandaloneAction::SendRigToDwarf {
+                preset: preset.clone(),
+                host: host.to_owned(),
+            });
     }
 }
