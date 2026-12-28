@@ -81,6 +81,15 @@ enum Commands {
         #[command(subcommand)]
         command: TrainSubcommand,
     },
+    /// Run the lightweight MOD Dwarf HTTP Rig Import API (`POST /api/rigs/import?activate=1`)
+    DwarfApi {
+        /// TCP address to bind (e.g. `0.0.0.0:8088` behind port-80 reverse proxy, or `0.0.0.0:80`)
+        #[arg(long, default_value = "0.0.0.0:8088")]
+        bind: String,
+        /// MOD Dwarf data root directory (stores `rigs/`, `models/`, `cabinets/`)
+        #[arg(long, default_value = "/data")]
+        data_root: PathBuf,
+    },
     /// Print the roff-formatted manual page (view with `aidadx_cli man | man -l -`)
     Man,
 }
@@ -255,6 +264,33 @@ fn run(cli: Cli) -> Result<(), CliError> {
         }
         Commands::CaptureCheck(args) => run_capture_check(args),
         Commands::Train { command } => run_train_command(command),
+        Commands::DwarfApi { bind, data_root } => {
+            let listener = std::net::TcpListener::bind(&bind)
+                .map_err(|e| CliError(format!("bind {bind}: {e}")))?;
+            eprintln!(
+                "AIDA-X MOD Dwarf Rig HTTP API listening on http://{bind} (data_root={})",
+                data_root.display()
+            );
+            for stream in listener.incoming().flatten() {
+                let root = data_root.clone();
+                std::thread::spawn(move || {
+                    let _ = aidadx_core::dwarf_rig::serve_dwarf_http_connection(
+                        stream,
+                        &root,
+                        |imported| {
+                            eprintln!(
+                                "[dwarf-api] activated rig '{}' ({}) -> {}",
+                                imported.name,
+                                imported.slug,
+                                imported.rig_dir.display()
+                            );
+                            Ok(())
+                        },
+                    );
+                });
+            }
+            Ok(())
+        }
         Commands::Man => {
             print!("{MAN_PAGE}");
             Ok(())
