@@ -3,12 +3,14 @@ import SwiftUI
 /// Compact iOS Noise Gate stage (`GATE_BYPASS_ID = 24` .. `GATE_LOOKAHEAD_ID = 34`, `TICKET-041`).
 public struct AidaGateStageView: View {
     @ObservedObject var viewModel: AidaViewModel
+    @ObservedObject var telemetry: AidaTelemetryState
     let isWide: Bool
     let isCompact: Bool
     let embedded: Bool
 
     public init(viewModel: AidaViewModel, isWide: Bool, isCompact: Bool, embedded: Bool = false) {
         self.viewModel = viewModel
+        self.telemetry = viewModel.telemetry
         self.isWide = isWide
         self.isCompact = isCompact
         self.embedded = embedded

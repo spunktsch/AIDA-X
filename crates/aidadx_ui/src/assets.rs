@@ -99,9 +99,9 @@ pub static PLATES: [PlateDescriptor; 7] = [
         id: PlateAssetId::AmpHeadChassis,
         name: "amp-head-chassis",
         relative_path: "docs/ui-preview/plates/amp-head-chassis.png",
-        width: 1920,
-        height: 861,
-        has_alpha_cutout: false,
+        width: 3840,
+        height: 1804,
+        has_alpha_cutout: true,
         png_bytes: include_bytes!("../../../docs/ui-preview/plates/amp-head-chassis.png"),
     },
     PlateDescriptor {
@@ -223,6 +223,15 @@ pub static KNOB_CREAM_FILMSTRIP: FilmstripDescriptor = FilmstripDescriptor {
     frame_size: 256,
     png_bytes: include_bytes!("../../../docs/ui-preview/plates/knob-cream-strip.png"),
 };
+
+/// Embroidered matte-black woven twill baffle patch (`768x600` RGBA) with merrowed stitched border,
+/// acid-lime embroidered `AX`, cream `AIDA DSP`, and antique-brass `AI CRAFTED TONE`.
+pub static AX_BAFFLE_PATCH: (&str, u32, u32, &[u8]) = (
+    "ax-baffle-patch",
+    768,
+    600,
+    include_bytes!("../../../docs/ui-preview/plates/ax-baffle-patch.png"),
+);
 
 /// Identifier for canonical vector brand SVG assets in `graphics/`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -624,7 +633,7 @@ pub fn decode_plate(id: PlateAssetId) -> Result<DecodedRgbaImage, AssetError> {
     decode_png_bytes(desc.name, desc.png_bytes, desc.width, desc.height)
 }
 
-/// Decodes the embedded 64-frame 3D-lit cream Bakelite knob filmstrip into straight-alpha RGBA8 pixels.
+/// Decodes the embedded 81-frame 3D-lit cream Bakelite knob filmstrip into straight-alpha RGBA8 pixels.
 pub fn decode_knob_cream_filmstrip() -> Result<DecodedRgbaImage, AssetError> {
     decode_png_bytes(
         KNOB_CREAM_FILMSTRIP.name,
@@ -632,6 +641,12 @@ pub fn decode_knob_cream_filmstrip() -> Result<DecodedRgbaImage, AssetError> {
         KNOB_CREAM_FILMSTRIP.sheet_width,
         KNOB_CREAM_FILMSTRIP.sheet_height,
     )
+}
+
+/// Decodes the embedded embroidered `AX` baffle cloth patch (`768x600`) into straight-alpha RGBA8 pixels.
+pub fn decode_ax_baffle_patch() -> Result<DecodedRgbaImage, AssetError> {
+    let (name, w, h, bytes) = AX_BAFFLE_PATCH;
+    decode_png_bytes(name, bytes, w, h)
 }
 
 fn decode_png_bytes(

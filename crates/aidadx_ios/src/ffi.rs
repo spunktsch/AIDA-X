@@ -27,6 +27,9 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
+use aidadx_core::convolver::TwoStageConvolver;
+use aidadx_core::ir::{load_ir_bytes, load_ir_file, IrData};
+use aidadx_core::model::DynamicModel;
 use aidadx_core::pipeline::{
     create_tuner_ring,
     drums::{
@@ -39,16 +42,17 @@ use aidadx_core::pipeline::{
         NUM_DRUM_PADS, STATE_KEY_DRUM_CONFIG, STATE_KEY_DRUM_KIT, STATE_KEY_DRUM_MIDI,
         STATE_KEY_DRUM_PATTERN,
     },
-    AudioGraph, DelayMode, DelaySubdiv, EngineOutputs, ExtendedParamDescriptor, FileLoader,
-    FileSource, GateMode, GatePosition, MeterBallistics, MeterColor, ModelInputSize,
-    OversamplingFactor, ParamKind, ParamSnapshot, ParameterIndex, ReverbColor, ReverbMode,
-    TransportContext, TunerAccidentals, TunerConsumer, TunerDisplayMode, TunerProcessor,
-    DEFAULT_TUNER_RING_CAPACITY, DELAY_MODE_ID, DELAY_PARAMETERS, DELAY_PARAM_COUNT,
-    DELAY_SUBDIV_ID, GATE_MODE_ID, GATE_PARAMETERS, GATE_PARAM_COUNT, GATE_POS_ID,
-    INPUT_PARAMETER_COUNT, OVERSAMPLING_DESCRIPTOR, OVERSAMPLING_ID, PARAMETERS, PARAMETER_COUNT,
-    REVERB_COLOR_ID, REVERB_MODE_ID, REVERB_PARAMETERS, REVERB_PARAM_COUNT, STATE_DEFAULT_FILE,
-    STATE_KEY_CABINET, STATE_KEY_MODEL, TUNER_ACCIDENTALS_ID, TUNER_ACTIVE_ID, TUNER_DISPLAY_ID,
-    TUNER_PARAMETERS, TUNER_PARAM_COUNT, TUNER_REF_A4_DEFAULT, TUNER_REF_A4_ID,
+    AudioGraph, CabinetSlot, DelayMode, DelaySubdiv, EngineOutputs, ExtendedParamDescriptor,
+    FileLoader, FileSource, GateMode, GatePosition, MeterBallistics, MeterColor, ModelInputSize,
+    ModelSlot, OversamplingFactor, ParamKind, ParamSnapshot, ParameterIndex, ReverbColor,
+    ReverbMode, TransportContext, TunerAccidentals, TunerConsumer, TunerDisplayMode,
+    TunerProcessor, DEFAULT_CABINET_WAV, DEFAULT_MODEL_JSON, DEFAULT_TUNER_RING_CAPACITY,
+    DELAY_MODE_ID, DELAY_PARAMETERS, DELAY_PARAM_COUNT, DELAY_SUBDIV_ID, GATE_MODE_ID,
+    GATE_PARAMETERS, GATE_PARAM_COUNT, GATE_POS_ID, INPUT_PARAMETER_COUNT, OVERSAMPLING_DESCRIPTOR,
+    OVERSAMPLING_ID, PARAMETERS, PARAMETER_COUNT, REVERB_COLOR_ID, REVERB_MODE_ID,
+    REVERB_PARAMETERS, REVERB_PARAM_COUNT, STATE_DEFAULT_FILE, STATE_KEY_CABINET, STATE_KEY_MODEL,
+    TUNER_ACCIDENTALS_ID, TUNER_ACTIVE_ID, TUNER_DISPLAY_ID, TUNER_PARAMETERS, TUNER_PARAM_COUNT,
+    TUNER_REF_A4_DEFAULT, TUNER_REF_A4_ID,
 };
 use aidadx_ui::model::{
     extended_normalized_to_plain, extended_param_descriptor, extended_plain_to_normalized,
@@ -608,6 +612,28 @@ impl IosDrumBridge {
     }
 }
 
+/// Maximum number of preloaded model / cabinet IR slots for instant click-free switching.
+pub const AIDADX_IOS_MAX_PRELOAD_SLOTS: usize = 8;
+
+struct PreloadedModelSlot {
+    path: String,
+    json: String,
+    ready: Option<Box<DynamicModel>>,
+}
+
+struct PreloadedCabinetSlot {
+    path: String,
+    sample_rate: f64,
+    ir: IrData,
+    ready: Option<Box<TwoStageConvolver>>,
+}
+
+#[derive(Default)]
+struct PreloadedSlots {
+    models: [Option<PreloadedModelSlot>; AIDADX_IOS_MAX_PRELOAD_SLOTS],
+    cabinets: [Option<PreloadedCabinetSlot>; AIDADX_IOS_MAX_PRELOAD_SLOTS],
+}
+
 /// Opaque C-ABI handle owning the AIDA-X audio engine, lock-free parameter/transport bridge,
 /// background file loader, off-RT tuner pitch engine, Drum Machine bridge, and UI meter ballistics
 /// (`AidaIosGraph *` in C/Swift).
@@ -616,6 +642,9 @@ pub struct AidaIosGraph {
     params: AtomicIosParams,
     transport: AtomicIosTransport,
     outputs: Arc<EngineOutputs>,
+    model_slot: Arc<ModelSlot>,
+    cabinet_slot: Arc<CabinetSlot>,
+    preloaded: Mutex<PreloadedSlots>,
     loader: FileLoader,
     drums: IosDrumBridge,
     files: Mutex<PersistedFiles>,
@@ -1006,7 +1035,9 @@ pub extern "C" fn aidadx_ios_graph_create(
 
     let initial_params = graph.params();
     let outputs = graph.outputs();
-    let loader = FileLoader::spawn(graph.engine().model_slot(), graph.engine().cabinet_slot());
+    let model_slot = graph.engine().model_slot();
+    let cabinet_slot = graph.engine().cabinet_slot();
+    let loader = FileLoader::spawn(Arc::clone(&model_slot), Arc::clone(&cabinet_slot));
     loader.request_model(
         FileSource::Default,
         initial_params.param1,
@@ -1031,6 +1062,9 @@ pub extern "C" fn aidadx_ios_graph_create(
         params: AtomicIosParams::new(&initial_params, safe_sr),
         transport,
         outputs,
+        model_slot,
+        cabinet_slot,
+        preloaded: Mutex::new(PreloadedSlots::default()),
         loader,
         drums,
         files: Mutex::new(PersistedFiles::default()),
@@ -1545,6 +1579,242 @@ pub unsafe extern "C" fn aidadx_ios_graph_load_cabinet(
     let sr = f64::from_bits(this.params.sample_rate_bits.load(Ordering::Acquire)).max(8_000.0);
     this.loader
         .request_cabinet(FileSource::from_state(normalized), sr, true);
+    true
+}
+
+/// Preloads a `.json` / `.aidax` neural model off the RT thread into `slot` (`0..8`) for instant,
+/// click-free, zero-disk-I/O switching via [`aidadx_ios_graph_select_model_slot`].
+/// Pass `"default"` or `""` to preload the bundled default model.
+///
+/// # Safety
+/// `handle` must be valid and `utf8_path` must be a valid NUL-terminated UTF-8 C string.
+#[no_mangle]
+pub unsafe extern "C" fn aidadx_ios_graph_preload_model_slot(
+    handle: *const AidaIosGraph,
+    slot: u32,
+    utf8_path: *const c_char,
+) -> bool {
+    let slot_idx = slot as usize;
+    if handle.is_null() || utf8_path.is_null() || slot_idx >= AIDADX_IOS_MAX_PRELOAD_SLOTS {
+        return false;
+    }
+    let Ok(path_str) = unsafe { CStr::from_ptr(utf8_path) }.to_str() else {
+        return false;
+    };
+    let normalized = if path_str.trim().is_empty() {
+        STATE_DEFAULT_FILE
+    } else {
+        path_str
+    };
+
+    let json = if normalized == STATE_DEFAULT_FILE {
+        let Ok(s) = std::str::from_utf8(DEFAULT_MODEL_JSON) else {
+            return false;
+        };
+        s.to_owned()
+    } else {
+        let Ok(s) = std::fs::read_to_string(normalized) else {
+            return false;
+        };
+        s
+    };
+
+    let Ok(mut model) = DynamicModel::from_json(&json) else {
+        return false;
+    };
+    let this = unsafe { &*handle };
+    let p1 = this
+        .params
+        .get_legacy(ParameterIndex::PARAM1)
+        .unwrap_or(ParameterIndex::PARAM1.descriptor().default);
+    let p2 = this
+        .params
+        .get_legacy(ParameterIndex::PARAM2)
+        .unwrap_or(ParameterIndex::PARAM2.descriptor().default);
+    let _ = model.prewarm(p1, p2);
+
+    let Ok(mut slots) = this.preloaded.lock() else {
+        return false;
+    };
+    slots.models[slot_idx] = Some(PreloadedModelSlot {
+        path: normalized.to_owned(),
+        json,
+        ready: Some(Box::new(model)),
+    });
+    true
+}
+
+/// Immediately publishes a preloaded neural model `slot` (`0..8`) into the lock-free RT handoff
+/// slot with zero disk I/O and zero real-time audio-thread allocations.
+///
+/// # Safety
+/// `handle` must be valid.
+#[no_mangle]
+pub unsafe extern "C" fn aidadx_ios_graph_select_model_slot(
+    handle: *const AidaIosGraph,
+    slot: u32,
+) -> bool {
+    let slot_idx = slot as usize;
+    if handle.is_null() || slot_idx >= AIDADX_IOS_MAX_PRELOAD_SLOTS {
+        return false;
+    }
+    let this = unsafe { &*handle };
+    let p1 = this
+        .params
+        .get_legacy(ParameterIndex::PARAM1)
+        .unwrap_or(ParameterIndex::PARAM1.descriptor().default);
+    let p2 = this
+        .params
+        .get_legacy(ParameterIndex::PARAM2)
+        .unwrap_or(ParameterIndex::PARAM2.descriptor().default);
+
+    let (boxed_model, path) = {
+        let Ok(mut slots) = this.preloaded.lock() else {
+            return false;
+        };
+        let Some(entry) = slots.models[slot_idx].as_mut() else {
+            return false;
+        };
+        let model = match entry.ready.take() {
+            Some(m) => m,
+            None => {
+                let Ok(mut rebuilt) = DynamicModel::from_json(&entry.json) else {
+                    return false;
+                };
+                let _ = rebuilt.prewarm(p1, p2);
+                Box::new(rebuilt)
+            }
+        };
+        (model, entry.path.clone())
+    };
+
+    this.outputs
+        .model_input_size
+        .store(boxed_model.input_size() as u32, Ordering::Release);
+    this.model_slot.publish(boxed_model);
+    this.model_slot.collect_garbage();
+    if let Ok(mut files) = this.files.lock() {
+        files.model = path;
+    }
+    true
+}
+
+/// Preloads and resamples a `.wav` / `.flac` cabinet IR off the RT thread into `slot` (`0..8`)
+/// for instant, click-free, zero-disk-I/O switching via [`aidadx_ios_graph_select_cabinet_slot`].
+/// Pass `"default"` or `""` to preload the bundled default cabinet IR.
+///
+/// # Safety
+/// `handle` must be valid and `utf8_path` must be a valid NUL-terminated UTF-8 C string.
+#[no_mangle]
+pub unsafe extern "C" fn aidadx_ios_graph_preload_cabinet_slot(
+    handle: *const AidaIosGraph,
+    slot: u32,
+    utf8_path: *const c_char,
+) -> bool {
+    let slot_idx = slot as usize;
+    if handle.is_null() || utf8_path.is_null() || slot_idx >= AIDADX_IOS_MAX_PRELOAD_SLOTS {
+        return false;
+    }
+    let Ok(path_str) = unsafe { CStr::from_ptr(utf8_path) }.to_str() else {
+        return false;
+    };
+    let normalized = if path_str.trim().is_empty() {
+        STATE_DEFAULT_FILE
+    } else {
+        path_str
+    };
+
+    let this = unsafe { &*handle };
+    let sr = f64::from_bits(this.params.sample_rate_bits.load(Ordering::Acquire)).max(8_000.0);
+    let ir = if normalized == STATE_DEFAULT_FILE {
+        let Ok(d) = load_ir_bytes(DEFAULT_CABINET_WAV, sr) else {
+            return false;
+        };
+        d
+    } else {
+        let Ok(d) = load_ir_file(Path::new(normalized), sr) else {
+            return false;
+        };
+        d
+    };
+    let Ok(convolver) = ir.build_convolver() else {
+        return false;
+    };
+
+    let Ok(mut slots) = this.preloaded.lock() else {
+        return false;
+    };
+    slots.cabinets[slot_idx] = Some(PreloadedCabinetSlot {
+        path: normalized.to_owned(),
+        sample_rate: sr,
+        ir,
+        ready: Some(Box::new(convolver)),
+    });
+    true
+}
+
+/// Immediately publishes a preloaded cabinet IR `slot` (`0..8`) into the lock-free RT handoff slot
+/// with zero disk I/O and zero real-time audio-thread allocations.
+///
+/// # Safety
+/// `handle` must be valid.
+#[no_mangle]
+pub unsafe extern "C" fn aidadx_ios_graph_select_cabinet_slot(
+    handle: *const AidaIosGraph,
+    slot: u32,
+) -> bool {
+    let slot_idx = slot as usize;
+    if handle.is_null() || slot_idx >= AIDADX_IOS_MAX_PRELOAD_SLOTS {
+        return false;
+    }
+    let this = unsafe { &*handle };
+    let sr = f64::from_bits(this.params.sample_rate_bits.load(Ordering::Acquire)).max(8_000.0);
+
+    let (boxed_conv, path) = {
+        let Ok(mut slots) = this.preloaded.lock() else {
+            return false;
+        };
+        let Some(entry) = slots.cabinets[slot_idx].as_mut() else {
+            return false;
+        };
+        let conv = if (entry.sample_rate - sr).abs() <= 0.5 {
+            match entry.ready.take() {
+                Some(c) => c,
+                None => {
+                    let Ok(rebuilt) = entry.ir.build_convolver() else {
+                        return false;
+                    };
+                    Box::new(rebuilt)
+                }
+            }
+        } else {
+            // Re-decode at the new sample rate if the session sample rate changed since preload.
+            let fresh_ir = if entry.path == STATE_DEFAULT_FILE {
+                let Ok(d) = load_ir_bytes(DEFAULT_CABINET_WAV, sr) else {
+                    return false;
+                };
+                d
+            } else {
+                let Ok(d) = load_ir_file(Path::new(&entry.path), sr) else {
+                    return false;
+                };
+                d
+            };
+            let Ok(rebuilt) = fresh_ir.build_convolver() else {
+                return false;
+            };
+            entry.ir = fresh_ir;
+            entry.sample_rate = sr;
+            Box::new(rebuilt)
+        };
+        (conv, entry.path.clone())
+    };
+
+    this.cabinet_slot.publish(boxed_conv);
+    this.cabinet_slot.collect_garbage();
+    if let Ok(mut files) = this.files.lock() {
+        files.cabinet = path;
+    }
     true
 }
 

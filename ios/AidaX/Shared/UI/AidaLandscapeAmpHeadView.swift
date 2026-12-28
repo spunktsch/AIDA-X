@@ -121,9 +121,9 @@ public struct AidaLandscapeAmpHeadView: View {
                     kind: .neuralModel,
                     slotHeight: geom.modelSlot.height,
                     layout: layout,
-                    showPrevButton: false
+                    showPrevButton: !geom.ultraCompact
                 )
-                .frame(minWidth: geom.ultraCompact ? 86 : 110, maxWidth: geom.modelSlot.width)
+                .frame(minWidth: geom.ultraCompact ? 96 : 124, maxWidth: geom.modelSlot.width)
                 .frame(height: geom.modelSlot.height)
             }
 
@@ -137,7 +137,7 @@ public struct AidaLandscapeAmpHeadView: View {
                     kind: .cabinetIR,
                     slotHeight: geom.cabSlot.height,
                     layout: layout,
-                    showPrevButton: true
+                    showPrevButton: !geom.ultraCompact
                 )
                 .frame(minWidth: geom.ultraCompact ? 105 : 124, maxWidth: geom.cabSlot.width)
                 .frame(height: geom.cabSlot.height)
@@ -206,7 +206,7 @@ public struct AidaLandscapeAmpHeadView: View {
                     .font(AidaTheme.compactSilkscreenFont(layout.uiFontPx(0.0072), weight: .semibold))
                     .foregroundStyle(AidaTheme.silkscreenMuted)
                     .fixedSize()
-                AidaComp3CpuMeterBar(cpuLoadNorm: viewModel.cpuLoadNorm)
+                AidaLiveCpuMeterBar(telemetry: viewModel.telemetry)
                     .frame(width: geom.cpuBarRect.width, height: geom.cpuBarRect.height)
             }
             .layoutPriority(1)
@@ -772,79 +772,48 @@ public struct AidaLandscapeAmpHeadView: View {
         let ox = stageOrigin.x
         let oy = stageOrigin.y
 
-        // Clean inner brushed bronze faceplate bounds (masks baked PNG dividers/lines)
-        let innerLeft = cab.minX - ox + cab.width * 0.044
-        let innerRight = cab.minX - ox + cab.width * 0.956
-        let innerTop = layout.faceplateY(0.6400) - oy
-        let innerBot = layout.faceplateY(0.8960) - oy
+        // Inner brushed bronze faceplate bounds of the mastered dark-studio `amp-head-chassis.png`
+        let innerLeft = cab.minX - ox + cab.width * 0.060
+        let innerRight = cab.minX - ox + cab.width * 0.940
+        let innerTop = layout.faceplateY(0.5980) - oy
+        let innerBot = layout.faceplateY(0.8260) - oy
         let innerW = max(innerRight - innerLeft, 10)
         let innerH = max(innerBot - innerTop, 10)
 
-        // Unified horizontal center axis (`0.7660`) and bottom label baseline (`0.8660`)
-        let controlCy = layout.faceplateY(0.7660) - oy
-        let topLabelY = layout.faceplateY(0.6920) - oy
-        let bottomLabelY = layout.faceplateY(0.8660) - oy
-        let hdrY = layout.faceplateY(0.6620) - oy
+        // Unified horizontal center axis (`0.7150`) and bottom label baseline (`0.8060`)
+        let controlCy = layout.faceplateY(0.7150) - oy
+        let topLabelY = layout.faceplateY(0.6520) - oy
+        let bottomLabelY = layout.faceplateY(0.8060) - oy
+        let hdrY = layout.faceplateY(0.6200) - oy
 
         ZStack(alignment: .topLeading) {
-            // 3-slice Amp-Head Chassis Plate (`amp-head-chassis`)
-            AidaComp3ThreeSlicePlate(
-                plate: .ampHeadChassis,
-                topUVEnd: AidaStageLayout.chassisBaffleTopUV,
-                bottomUVStart: AidaStageLayout.chassisFaceplateTopUV,
-                topSliceHeight: max(baffle.minY - cab.minY, 0),
-                bottomSliceHeight: fp.height
-            )
-            .frame(width: cab.width, height: cab.height)
-            .position(x: cab.midX - ox, y: cab.midY - oy)
+            // Single 1:1 aspect-locked `amp-head-chassis.png` (`1920x902`) — zero 3-slice stretch,
+            // zero double piping; its own recessed acid-lime triangle baffle & blank brushed bronze shine directly.
+            Image(uiImage: AidaTheme.plateUIImage(.ampHeadChassis))
+                .resizable()
+                .interpolation(.high)
+                .frame(width: cab.width, height: cab.height)
+                .position(x: cab.midX - ox, y: cab.midY - oy)
+                .allowsHitTesting(false)
 
-            // Mask blank metal badge plate under MASTER on lower-right tolex rail
-            let badgeLeft = cab.minX - ox + cab.width * 0.818
-            let badgeW = cab.width * 0.116
-            let badgeTop = layout.faceplateY(0.8980) - oy
-            let badgeBot = layout.faceplateY(0.9740) - oy
-            let badgeH = max(badgeBot - badgeTop, 4)
-            tolexBadgeMaskPatch(width: badgeW, height: badgeH)
-                .frame(width: badgeW, height: badgeH)
-                .position(x: badgeLeft + badgeW * 0.5, y: badgeTop + badgeH * 0.5)
-
-            // Layer 2 (Baffle) + Layer 3 (Branding Badge): decoupled & recessed cleanly inside the tolex cabinet
-            ZStack {
-                AidaAmpBaffleView(
-                    style: .acidLimeTriangles,
-                    isBypassed: viewModel.isGlobalBypassed
-                )
-                AidaAmpBrandingBadge(
-                    style: .aidaDefault,
-                    containerSize: baffle.size,
-                    isBypassed: viewModel.isGlobalBypassed
-                )
+            if viewModel.isGlobalBypassed {
+                RoundedRectangle(cornerRadius: 3)
+                    .fill(Color(red: 0x18 / 255.0, green: 0x1A / 255.0, blue: 0x16 / 255.0).opacity(0.42))
+                    .frame(width: baffle.width, height: baffle.height)
+                    .position(x: baffle.midX - ox, y: baffle.midY - oy)
+                    .allowsHitTesting(false)
             }
+
+            // Crisp aspect-locked vector `AX` branding badge directly over the chassis's own acid-lime baffle
+            AidaAmpBrandingBadge(
+                style: .aidaDefault,
+                containerSize: baffle.size,
+                isBypassed: viewModel.isGlobalBypassed
+            )
             .frame(width: baffle.width, height: baffle.height)
             .position(x: baffle.midX - ox, y: baffle.midY - oy)
 
-            // Clean brushed dark-bronze inner faceplate surface
-            RoundedRectangle(cornerRadius: 3)
-                .fill(
-                    LinearGradient(
-                        colors: [
-                            Color(red: 0x24 / 255.0, green: 0x1E / 255.0, blue: 0x13 / 255.0),
-                            Color(red: 0x1A / 255.0, green: 0x15 / 255.0, blue: 0x0C / 255.0),
-                            Color(red: 0x21 / 255.0, green: 0x1B / 255.0, blue: 0x10 / 255.0)
-                        ],
-                        startPoint: .top,
-                        endPoint: .bottom
-                    )
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 3)
-                        .strokeBorder(Color(red: 0x45 / 255.0, green: 0x3B / 255.0, blue: 0x24 / 255.0).opacity(0.65), lineWidth: 1)
-                )
-                .frame(width: innerW, height: innerH)
-                .position(x: innerLeft + innerW * 0.5, y: innerTop + innerH * 0.5)
-                .allowsHitTesting(false)
-
-            // 4 Dynamic Vertical Bay Dividers (`0.244`, `0.402`, `0.710`, `0.868`)
+            // 4 Dynamic Vertical Bay Dividers over the photographed brushed dark-bronze faceplate
             ForEach(AidaStageLayout.faceplateDividers, id: \.self) { divFrac in
                 Rectangle()
                     .fill(
@@ -863,38 +832,43 @@ public struct AidaLandscapeAmpHeadView: View {
                     .allowsHitTesting(false)
             }
 
-            // 5 Dynamic Section Headers with Flanking Hairline Brass Rules
+            // 5 Dynamic Section Headers with Flanking Hairline Brass Rules (omit cramped stubs on narrow MASTER bay)
             let hdrFontSz = layout.isCompactLandscape ? max(7.0, layout.scale * 13.0) : layout.uiFontPx(0.0076)
             let hdrFont = AidaTheme.compactSilkscreenFont(hdrFontSz, weight: .bold)
             ForEach(AidaStageLayout.faceplateBays) { bay in
                 let bayLeft = cab.minX - ox + cab.width * bay.leftFrac + 8
                 let bayRight = cab.minX - ox + cab.width * bay.rightFrac - 8
                 let bayW = max(bayRight - bayLeft, 24)
+                let showHairlines = bay.title != "MASTER" && bayW >= 96
                 HStack(spacing: 5) {
-                    Rectangle()
-                        .fill(Color(red: 0x6E / 255.0, green: 0x62 / 255.0, blue: 0x42 / 255.0).opacity(0.55))
-                        .frame(height: 1)
+                    if showHairlines {
+                        Rectangle()
+                            .fill(Color(red: 0x6E / 255.0, green: 0x62 / 255.0, blue: 0x42 / 255.0).opacity(0.55))
+                            .frame(height: 1)
+                    }
                     Text(bay.title)
                         .font(hdrFont)
                         .foregroundStyle(AidaTheme.silkscreenBrass)
                         .lineLimit(1)
                         .fixedSize()
-                    Rectangle()
-                        .fill(Color(red: 0x6E / 255.0, green: 0x62 / 255.0, blue: 0x42 / 255.0).opacity(0.55))
-                        .frame(height: 1)
+                    if showHairlines {
+                        Rectangle()
+                            .fill(Color(red: 0x6E / 255.0, green: 0x62 / 255.0, blue: 0x42 / 255.0).opacity(0.55))
+                            .frame(height: 1)
+                    }
                 }
                 .frame(width: bayW)
                 .position(x: bayLeft + bayW * 0.5, y: hdrY)
                 .allowsHitTesting(false)
             }
 
-            // Faceted Emerald Pilot Jewel (centered dead-on `controlCy` at `0.0880`)
+            // Faceted Emerald Pilot Jewel (centered dead-on `controlCy` at `0.1040`)
             let jewelSize = min(layout.pilotJewel.width, layout.pilotJewel.height)
             AidaComp3PilotJewel(viewModel: viewModel, size: max(jewelSize, 20.0), isInteractive: false)
-                .position(x: cab.minX - ox + cab.width * 0.0880, y: controlCy)
+                .position(x: cab.minX - ox + cab.width * 0.1040, y: controlCy)
 
             // 3 Sculpted 3D Acid-Lime Vertical Pill Switches (`ON/BYP`, `PRE/POST`, `PEAK/BP`)
-            let swHeight = max(min(layout.stage.width * 0.040, layout.faceplateBand.height * 0.31), 28.0)
+            let swHeight = max(min(cab.width * 0.038, innerH * 0.38), 24.0)
             let lblFontSz = layout.isCompactLandscape ? max(7.5, layout.scale * 13.5) : layout.uiFontPx(0.0076)
             ForEach(AidaStageLayout.faceplateSwitches) { sw in
                 let swX = cab.minX - ox + cab.width * sw.xFrac
@@ -934,9 +908,8 @@ public struct AidaLandscapeAmpHeadView: View {
                     .allowsHitTesting(false)
             }
 
-            // 9 Large Cream Bakelite Rotary Knobs (uniform `0.068` rhythm, centered dead-on `controlCy`,
-            // bottom labels aligned on `bottomLabelY`, drag-only floating value tooltips)
-            let knobDialSize = max(min(layout.stage.width * 0.052, layout.faceplateBand.height * 0.44), 26.0)
+            // 9 Cream Bakelite Rotary Knobs scaled directly to the 1:1 amp head width (matches Desktop)
+            let knobDialSize = max(min(cab.width * 0.049, innerH * 0.48), 24.0)
             ForEach(AidaStageLayout.faceplateKnobs) { spec in
                 let kx = cab.minX - ox + cab.width * spec.xFrac
                 let locked = viewModel.isLocked(address: spec.address)
@@ -1012,10 +985,10 @@ public struct AidaLandscapeAmpHeadView: View {
             // LEFT: INPUT Rotary Knob + Horizontal IN LED Meter
             HStack(spacing: compact ? 4 : 7) {
                 AidaBottomBarRotaryKnob(viewModel: viewModel, address: AidaParamAddr.inLevel.rawValue, size: knobSz)
-                AidaBottomBarHorizontalMeter(
+                AidaLiveBottomBarHorizontalMeter(
+                    telemetry: viewModel.telemetry,
                     label: "INPUT",
-                    normalizedLevel: viewModel.meterSnapshot.in_normalized,
-                    colorCode: viewModel.meterSnapshot.in_color,
+                    isInput: true,
                     compact: compact
                 )
             }
@@ -1158,10 +1131,10 @@ public struct AidaLandscapeAmpHeadView: View {
             // RIGHT: OUTPUT Rotary Knob + Horizontal OUT LED Meter
             HStack(spacing: compact ? 4 : 7) {
                 AidaBottomBarRotaryKnob(viewModel: viewModel, address: AidaParamAddr.outLevel.rawValue, size: knobSz)
-                AidaBottomBarHorizontalMeter(
+                AidaLiveBottomBarHorizontalMeter(
+                    telemetry: viewModel.telemetry,
                     label: "OUTPUT",
-                    normalizedLevel: viewModel.meterSnapshot.out_normalized,
-                    colorCode: viewModel.meterSnapshot.out_color,
+                    isInput: false,
                     compact: compact
                 )
             }

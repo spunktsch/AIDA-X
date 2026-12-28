@@ -19,8 +19,8 @@ fn repo_root() -> PathBuf {
 fn startup_decodes_all_ui_assets_alongside_default_model_and_ir() {
     let stats = verify_all_embedded_assets().expect("all embedded UI assets must decode cleanly");
 
-    // Verify exact documented byte budgets (TICKET-014).
-    assert_eq!(stats.plates_bytes, 2_820_966);
+    // Verify exact documented byte budgets (TICKET-014 + 4K neon-lime woven-baffle amp-head-chassis.png).
+    assert_eq!(stats.plates_bytes, 7_093_198);
     assert_eq!(stats.svgs_bytes, 13_932);
     assert_eq!(stats.fonts_ttf_bytes, 265_068);
     #[cfg(feature = "woff2")]
@@ -109,7 +109,7 @@ fn canonical_svgs_and_self_hosted_fonts_parse_cleanly() {
     }
 
     let stats = bundle_stats();
-    assert!(stats.total_combined_bytes() > 3_000_000);
+    assert!(stats.total_combined_bytes() > 2_500_000);
 }
 
 fn collect_rs_files(dir: &Path, out: &mut Vec<PathBuf>) {

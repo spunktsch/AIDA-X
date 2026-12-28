@@ -144,9 +144,17 @@ bool aidadx_ios_graph_poll_meters(const AidaIosGraph *handle, AidaIosMeterSnapsh
 bool aidadx_ios_graph_poll_telemetry(const AidaIosGraph *handle,
                                      AidaIosTelemetrySnapshot *out_snapshot);
 
-/* --- Background Model / Cabinet IR Loading, Split Errors & JSON fullState Persistence --- */
+/* --- Background Model / Cabinet IR Loading, Preload Slots, Split Errors & JSON Persistence --- */
 bool aidadx_ios_graph_load_model(const AidaIosGraph *handle, const char *utf8_path);
 bool aidadx_ios_graph_load_cabinet(const AidaIosGraph *handle, const char *utf8_path);
+bool aidadx_ios_graph_preload_model_slot(const AidaIosGraph *handle,
+                                         uint32_t slot,
+                                         const char *utf8_path);
+bool aidadx_ios_graph_select_model_slot(const AidaIosGraph *handle, uint32_t slot);
+bool aidadx_ios_graph_preload_cabinet_slot(const AidaIosGraph *handle,
+                                           uint32_t slot,
+                                           const char *utf8_path);
+bool aidadx_ios_graph_select_cabinet_slot(const AidaIosGraph *handle, uint32_t slot);
 size_t aidadx_ios_graph_active_file_path(const AidaIosGraph *handle,
                                          uint8_t slot,
                                          char *out_buf,

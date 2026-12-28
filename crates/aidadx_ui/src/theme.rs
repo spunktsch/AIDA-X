@@ -294,26 +294,26 @@ impl LogicalRect {
 /// Five silkscreened faceplate section bays `(title, left_frac, right_frac)` rendered dynamically
 /// onto the clean brushed bronze faceplate so dividers & hairlines match knob spacing pixel-for-pixel.
 pub const FACEPLATE_BAYS: [(&str, f32, f32); 5] = [
-    ("POWER & INPUT", 0.048, 0.244),
-    ("NEURAL", 0.244, 0.402),
-    ("TONE STACK", 0.402, 0.710),
-    ("POWER AMP", 0.710, 0.868),
-    ("MASTER", 0.868, 0.952),
+    ("POWER & INPUT", 0.064, 0.254),
+    ("NEURAL", 0.254, 0.406),
+    ("TONE STACK", 0.406, 0.703),
+    ("POWER AMP", 0.703, 0.855),
+    ("MASTER", 0.855, 0.936),
 ];
 
-/// Five silkscreened faceplate section header centers (`y = 66.43%`).
+/// Five silkscreened faceplate section header centers (`y = 62.0%`).
 pub const FACEPLATE_HEADERS: [(&str, f32); 5] = [
-    ("POWER & INPUT", 0.1450),
-    ("NEURAL", 0.3230),
-    ("TONE STACK", 0.5560),
-    ("POWER AMP", 0.7890),
-    ("MASTER", 0.9110),
+    ("POWER & INPUT", 0.1590),
+    ("NEURAL", 0.3300),
+    ("TONE STACK", 0.5545),
+    ("POWER AMP", 0.7790),
+    ("MASTER", 0.8955),
 ];
 
-/// Original `amp-head-chassis.png` vertical UV split where the recessed baffle begins.
-pub const CHASSIS_BAFFLE_TOP_UV: f32 = 0.12718;
-/// Original `amp-head-chassis.png` vertical UV split where the bronze faceplate begins.
-pub const CHASSIS_FACEPLATE_TOP_UV: f32 = 0.62892;
+/// Mastered dark-studio `amp-head-chassis.png` (`1920x902`) vertical UV split where the recessed baffle begins.
+pub const CHASSIS_BAFFLE_TOP_UV: f32 = 0.15948;
+/// Mastered dark-studio `amp-head-chassis.png` (`1920x902`) vertical UV split where the bronze faceplate begins.
+pub const CHASSIS_FACEPLATE_TOP_UV: f32 = 0.59483;
 /// `lime-triangle-baffle.png` vertical UV bounds for distortion-free 3-slice rendering.
 pub const BAFFLE_TOP_BEVEL_START_UV: f32 = 0.048;
 pub const BAFFLE_TOP_BEVEL_END_UV: f32 = 0.108;
@@ -367,13 +367,39 @@ impl StageLayout {
 
         let top_bar = stage.sub_rect(0.0, 0.0, 1.0, 0.06667);
         let signal_chain_strip = stage.sub_rect(0.175, 0.08056, 0.650, 0.06944);
-        let amp_head_unit = stage.sub_rect(0.02381, 0.16389, 0.95238, 0.70000);
-        // 3-slice vertical split inside `amp_head_unit` (504 px total at 720p):
-        // - top tolex + handle: `0.00000..0.13690` (69 px at 720p, natural 1:1)
-        // - acid-lime baffle:   `0.13690..0.53373` (200 px at 720p, 1:1 center-cropped 3-slice)
-        // - bronze faceplate:   `0.53373..1.00000` (235 px at 720p, crisp hardware ratio)
-        let baffle_stage = amp_head_unit.sub_rect(0.03203, 0.13690, 0.93594, 0.39683);
-        let faceplate_band = amp_head_unit.sub_rect(0.0, 0.53373, 1.0, 0.46627);
+        // Lock `amp_head_unit` to the exact 1:1 natural aspect ratio of `amp-head-chassis.png`
+        // (`1920x902` = 2.128603) so the handle, Tolex, corner protectors, bronze faceplate,
+        // rubber feet, and floor shadow render with ZERO horizontal or vertical distortion.
+        let chassis_aspect = 1920.0_f32 / 902.0_f32;
+        let max_h = stage.h * 0.742;
+        let max_w = stage.w * 0.960;
+        let (amp_w, amp_h) = if max_h * chassis_aspect <= max_w {
+            (max_h * chassis_aspect, max_h)
+        } else {
+            (max_w, max_w / chassis_aspect)
+        };
+        let amp_top = stage.y + stage.h * 0.155 + (max_h - amp_h) * 0.5;
+        let amp_head_unit = LogicalRect::new(
+            stage.x + (stage.w - amp_w) * 0.5,
+            amp_top,
+            amp_w,
+            amp_h,
+        );
+        // Exact natural UV bounds of `amp-head-chassis.png` (`1920x902`) — 1:1 unstretched:
+        // - acid-lime baffle: `u = 0.0597..0.9403`, `v = 0.15948..0.58621`
+        // - bronze faceplate + bottom Tolex + feet + floor shadow: `v = 0.59483..1.00000`
+        let baffle_stage = amp_head_unit.sub_rect(
+            0.0597,
+            CHASSIS_BAFFLE_TOP_UV,
+            0.8806,
+            0.58621 - CHASSIS_BAFFLE_TOP_UV,
+        );
+        let faceplate_band = amp_head_unit.sub_rect(
+            0.0,
+            CHASSIS_FACEPLATE_TOP_UV,
+            1.0,
+            1.0 - CHASSIS_FACEPLATE_TOP_UV,
+        );
 
         let orig_span = 1.0 - CHASSIS_FACEPLATE_TOP_UV;
         let map_y = |orig_y: f32| {
@@ -381,11 +407,11 @@ impl StageLayout {
         };
         let map_h = |orig_h: f32| (orig_h / orig_span) * faceplate_band.h;
 
-        let jewel_w = amp_head_unit.w * 0.0480;
-        let jewel_h = map_h(0.1080);
-        let control_cy = map_y(0.7660);
+        let jewel_w = amp_head_unit.w * 0.0430;
+        let jewel_h = map_h(0.0890);
+        let control_cy = map_y(0.7140);
         let pilot_jewel = LogicalRect::new(
-            amp_head_unit.x + amp_head_unit.w * 0.0880 - jewel_w * 0.5,
+            amp_head_unit.x + amp_head_unit.w * 0.1040 - jewel_w * 0.5,
             control_cy - jewel_h * 0.5,
             jewel_w,
             jewel_h,
@@ -471,17 +497,20 @@ pub fn compute_top_bar_drum_geometry(
     let slot_h = (h * 0.72).max(24.0);
     let slot_y = cy - slot_h * 0.5;
 
-    // With DRUMS moved to the Zone 4 Bottom Bar, AMP and CAB slots enjoy generous width at all viewports.
+    // With DRUMS moved to the Zone 4 Bottom Bar, give AMP slightly more width than CAB
+    // (long neural amp model names vs. shorter cabinet IR names) while keeping total span identical.
     let (model_slot, cab_slot) = if compact_header {
-        let slot_w = w * 0.215;
-        let m = LogicalRect::new(top_bar.x + w * 0.145, slot_y, slot_w, slot_h);
-        let c = LogicalRect::new(m.right() + 36.0, slot_y, slot_w, slot_h);
+        let model_w = w * 0.235;
+        let cab_w = w * 0.195;
+        let m = LogicalRect::new(top_bar.x + w * 0.145, slot_y, model_w, slot_h);
+        let c = LogicalRect::new(m.right() + 36.0, slot_y, cab_w, slot_h);
         (m, c)
     } else {
-        let slot_w = w * 0.205;
+        let model_w = w * 0.230;
+        let cab_w = w * 0.180;
         let cab_gap = if w < 1200.0 { 40.0 } else { 44.0 };
-        let m = LogicalRect::new(top_bar.x + w * 0.180, slot_y, slot_w, slot_h);
-        let c = LogicalRect::new(m.right() + cab_gap, slot_y, slot_w, slot_h);
+        let m = LogicalRect::new(top_bar.x + w * 0.180, slot_y, model_w, slot_h);
+        let c = LogicalRect::new(m.right() + cab_gap, slot_y, cab_w, slot_h);
         (m, c)
     };
 

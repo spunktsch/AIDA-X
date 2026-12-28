@@ -44,7 +44,7 @@ public enum AidaTheme {
     public static let meterGreen = Color(red: 0xA4 / 255.0, green: 0xF4 / 255.0, blue: 0x4D / 255.0)
     public static let meterYellow = Color(red: 0xF4 / 255.0, green: 0xF1 / 255.0, blue: 0x4D / 255.0)
     public static let meterRed = Color(red: 0xF4 / 255.0, green: 0x4D / 255.0, blue: 0x50 / 255.0)
-    public static let meterUnlit = Color(red: 0x25 / 255.0, green: 0x26 / 255.0, blue: 0x21 / 255.0)
+    public static let meterUnlit = Color(red: 0x38 / 255.0, green: 0x3A / 255.0, blue: 0x33 / 255.0)
     public static let meterWell = Color(red: 0x10 / 255.0, green: 0x10 / 255.0, blue: 0x0E / 255.0)
 
     // MARK: - FX & Status Semantic Accents (`GATE`, `TUNER`, `DELAY`, `REVERB`)
@@ -189,6 +189,22 @@ public enum AidaTheme {
             return cg
         }
         return nil
+    }
+
+    @MainActor
+    private static var cachedAxBafflePatch: UIImage?
+
+    /// Returns the cached embroidered `AX` baffle cloth patch (`768x600` RGBA) from `Assets.xcassets`.
+    @MainActor
+    public static func axBafflePatchImage() -> UIImage? {
+        if let hit = cachedAxBafflePatch {
+            return hit
+        }
+        let bundle = Bundle(for: AidaAudioUnit.self)
+        let img = UIImage(named: "ax-baffle-patch", in: bundle, compatibleWith: nil)
+            ?? UIImage(named: "ax-baffle-patch", in: .main, compatibleWith: nil)
+        cachedAxBafflePatch = img
+        return img
     }
 
     /// Registers all 5 embedded TrueType fonts (`Lexend`, `Public Sans`, `Barlow Condensed`
@@ -397,9 +413,9 @@ public struct AidaStageLayout: Equatable {
     public static let stageAspectRatio: CGFloat = 16.0 / 9.0
     public static let minUiFontPt: CGFloat = 11.0
 
-    // UV splits matching `crates/aidadx_ui/src/theme.rs`
-    public static let chassisBaffleTopUV: CGFloat = 0.12718
-    public static let chassisFaceplateTopUV: CGFloat = 0.62892
+    // UV splits matching `crates/aidadx_ui/src/theme.rs` for mastered dark-studio `amp-head-chassis.png` (`1920x902`)
+    public static let chassisBaffleTopUV: CGFloat = 0.15948
+    public static let chassisFaceplateTopUV: CGFloat = 0.59483
     public static let baffleTopBevelStartUV: CGFloat = 0.048
     public static let baffleTopBevelEndUV: CGFloat = 0.108
     public static let baffleInnerTopUV: CGFloat = 0.180
@@ -407,39 +423,39 @@ public struct AidaStageLayout: Equatable {
     public static let baffleBotBevelStartUV: CGFloat = 0.950
 
     public static let faceplateBays: [AidaFaceplateBaySpec] = [
-        AidaFaceplateBaySpec(title: "POWER & INPUT", leftFrac: 0.048, rightFrac: 0.244),
-        AidaFaceplateBaySpec(title: "NEURAL", leftFrac: 0.244, rightFrac: 0.402),
-        AidaFaceplateBaySpec(title: "TONE STACK", leftFrac: 0.402, rightFrac: 0.710),
-        AidaFaceplateBaySpec(title: "POWER AMP", leftFrac: 0.710, rightFrac: 0.868),
-        AidaFaceplateBaySpec(title: "MASTER", leftFrac: 0.868, rightFrac: 0.952),
+        AidaFaceplateBaySpec(title: "POWER & INPUT", leftFrac: 0.064, rightFrac: 0.254),
+        AidaFaceplateBaySpec(title: "NEURAL", leftFrac: 0.254, rightFrac: 0.406),
+        AidaFaceplateBaySpec(title: "TONE STACK", leftFrac: 0.406, rightFrac: 0.703),
+        AidaFaceplateBaySpec(title: "POWER AMP", leftFrac: 0.703, rightFrac: 0.855),
+        AidaFaceplateBaySpec(title: "MASTER", leftFrac: 0.855, rightFrac: 0.936),
     ]
 
-    public static let faceplateDividers: [CGFloat] = [0.244, 0.402, 0.710, 0.868]
+    public static let faceplateDividers: [CGFloat] = [0.254, 0.406, 0.703, 0.855]
 
     public static let sectionHeaders: [AidaFaceplateHeaderSpec] = [
-        AidaFaceplateHeaderSpec(title: "POWER & INPUT", xFrac: 0.1460),
-        AidaFaceplateHeaderSpec(title: "NEURAL", xFrac: 0.3230),
-        AidaFaceplateHeaderSpec(title: "TONE STACK", xFrac: 0.5560),
-        AidaFaceplateHeaderSpec(title: "POWER AMP", xFrac: 0.7890),
-        AidaFaceplateHeaderSpec(title: "MASTER", xFrac: 0.9100),
+        AidaFaceplateHeaderSpec(title: "POWER & INPUT", xFrac: 0.1590),
+        AidaFaceplateHeaderSpec(title: "NEURAL", xFrac: 0.3300),
+        AidaFaceplateHeaderSpec(title: "TONE STACK", xFrac: 0.5545),
+        AidaFaceplateHeaderSpec(title: "POWER AMP", xFrac: 0.7790),
+        AidaFaceplateHeaderSpec(title: "MASTER", xFrac: 0.8955),
     ]
 
     public static let faceplateKnobs: [AidaFaceplateKnobSpec] = [
-        AidaFaceplateKnobSpec(address: 1, label: "INPUT", xFrac: 0.2020, scale: .centerZero, minModelInputDim: nil),
-        AidaFaceplateKnobSpec(address: 18, label: "PARAM 1", xFrac: 0.2890, scale: .ticksOnly, minModelInputDim: 2),
-        AidaFaceplateKnobSpec(address: 19, label: "PARAM 2", xFrac: 0.3570, scale: .ticksOnly, minModelInputDim: 3),
-        AidaFaceplateKnobSpec(address: 5, label: "BASS", xFrac: 0.5380, scale: .centerZero, minModelInputDim: nil),
-        AidaFaceplateKnobSpec(address: 7, label: "MID", xFrac: 0.6060, scale: .centerZero, minModelInputDim: nil),
-        AidaFaceplateKnobSpec(address: 11, label: "TREBLE", xFrac: 0.6740, scale: .centerZero, minModelInputDim: nil),
-        AidaFaceplateKnobSpec(address: 13, label: "DEPTH", xFrac: 0.7550, scale: .ticksOnly, minModelInputDim: nil),
-        AidaFaceplateKnobSpec(address: 14, label: "PRESENCE", xFrac: 0.8230, scale: .ticksOnly, minModelInputDim: nil),
-        AidaFaceplateKnobSpec(address: 15, label: "OUTPUT", xFrac: 0.9110, scale: .centerZero, minModelInputDim: nil),
+        AidaFaceplateKnobSpec(address: 1, label: "INPUT", xFrac: 0.2140, scale: .centerZero, minModelInputDim: nil),
+        AidaFaceplateKnobSpec(address: 18, label: "PARAM 1", xFrac: 0.2980, scale: .ticksOnly, minModelInputDim: 2),
+        AidaFaceplateKnobSpec(address: 19, label: "PARAM 2", xFrac: 0.3640, scale: .ticksOnly, minModelInputDim: 3),
+        AidaFaceplateKnobSpec(address: 5, label: "BASS", xFrac: 0.5370, scale: .centerZero, minModelInputDim: nil),
+        AidaFaceplateKnobSpec(address: 7, label: "MID", xFrac: 0.6020, scale: .centerZero, minModelInputDim: nil),
+        AidaFaceplateKnobSpec(address: 11, label: "TREBLE", xFrac: 0.6680, scale: .centerZero, minModelInputDim: nil),
+        AidaFaceplateKnobSpec(address: 13, label: "DEPTH", xFrac: 0.7460, scale: .ticksOnly, minModelInputDim: nil),
+        AidaFaceplateKnobSpec(address: 14, label: "PRESENCE", xFrac: 0.8120, scale: .ticksOnly, minModelInputDim: nil),
+        AidaFaceplateKnobSpec(address: 15, label: "OUTPUT", xFrac: 0.8960, scale: .centerZero, minModelInputDim: nil),
     ]
 
     public static let faceplateSwitches: [AidaFaceplateSwitchSpec] = [
-        AidaFaceplateSwitchSpec(address: 17, topPoleLabel: "ON", bottomPoleLabel: "BYP", xFrac: 0.1450, invertUpPole: false),
-        AidaFaceplateSwitchSpec(address: 4, topPoleLabel: "PRE", bottomPoleLabel: "POST", xFrac: 0.4360, invertUpPole: true),
-        AidaFaceplateSwitchSpec(address: 10, topPoleLabel: "PEAK", bottomPoleLabel: "BP", xFrac: 0.4800, invertUpPole: false),
+        AidaFaceplateSwitchSpec(address: 17, topPoleLabel: "ON", bottomPoleLabel: "BYP", xFrac: 0.1580, invertUpPole: false),
+        AidaFaceplateSwitchSpec(address: 4, topPoleLabel: "PRE", bottomPoleLabel: "POST", xFrac: 0.4380, invertUpPole: true),
+        AidaFaceplateSwitchSpec(address: 10, topPoleLabel: "PEAK", bottomPoleLabel: "BP", xFrac: 0.4820, invertUpPole: false),
     ]
 
     public static let fineTuneTrims: [AidaFineTuneTrimSpec] = [
@@ -495,49 +511,51 @@ public struct AidaStageLayout: Equatable {
             height: stripH
         )
 
-        // Zone 3: Amp-Head Cabinet — fills all remaining space between Zone 2 and Zone 4
-        let ampGapTop = clampCG(stage.height * 0.012, min: 4.0, max: 12.0)
-        let ampGapBot = clampCG(stage.height * 0.014, min: 4.0, max: 14.0)
-        let ampTop = signalChainStrip.maxY + ampGapTop
-        let ampBottom = bottomBar.minY - ampGapBot
-        let ampH = max(ampBottom - ampTop, 180.0)
+        // Zone 3: Amp-Head Cabinet — lock to exact 1:1 natural aspect ratio of `amp-head-chassis.png`
+        // (`1920x902` = 2.128603) centered between Zone 2 and Zone 4 so zero stretching ever occurs.
+        let ampGapTop = clampCG(stage.height * 0.010, min: 4.0, max: 10.0)
+        let ampGapBot = clampCG(stage.height * 0.010, min: 4.0, max: 10.0)
+        let ampTopBound = signalChainStrip.maxY + ampGapTop
+        let ampBottomBound = bottomBar.minY - ampGapBot
+        let availH = max(ampBottomBound - ampTopBound, 160.0)
         let sideMargin = clampCG(stage.width * 0.016, min: 6.0, max: 24.0)
-        let ampW = max(stage.width - sideMargin * 2.0, 320.0)
+        let availW = max(stage.width - sideMargin * 2.0, 320.0)
+        let chassisAspect: CGFloat = 1920.0 / 902.0
+        let ampW: CGFloat
+        let ampH: CGFloat
+        if availH * chassisAspect <= availW {
+            ampH = availH
+            ampW = availH * chassisAspect
+        } else {
+            ampW = availW
+            ampH = availW / chassisAspect
+        }
         let ampHeadUnit = CGRect(
-            x: stage.minX + sideMargin,
-            y: ampTop,
+            x: stage.minX + (stage.width - ampW) * 0.5,
+            y: ampTopBound + (availH - ampH) * 0.5,
             width: ampW,
             height: ampH
         )
 
-        // Keep faceplate proportions authentic on both taller iPads (1.44:1) and wider iPhones (2.16:1):
-        // anchor faceplateBand to the bottom of ampHeadUnit and let the 3-slice lime baffle expand
-        // naturally into any extra vertical room on taller iPads!
-        let idealFaceplateH = min(ampH * 0.46627, max(ampW * 0.258, 118.0))
-        let faceplateH = clampCG(idealFaceplateH, min: ampH * 0.36, max: ampH * 0.49)
+        // Exact natural UV bounds of `amp-head-chassis.png` (`1920x902`) — 1:1 unstretched:
         let faceplateBand = CGRect(
             x: ampHeadUnit.minX,
-            y: ampHeadUnit.maxY - faceplateH,
+            y: ampHeadUnit.minY + ampHeadUnit.height * chassisFaceplateTopUV,
             width: ampHeadUnit.width,
-            height: faceplateH
+            height: ampHeadUnit.height * (1.0 - chassisFaceplateTopUV)
         )
-
-        let topRailH = clampCG(ampH * 0.145, min: 24.0, max: 76.0)
-        let baffleGapBot = clampCG(ampH * 0.012, min: 3.0, max: 8.0)
-        let baffleTop = ampHeadUnit.minY + topRailH
-        let baffleH = max(faceplateBand.minY - baffleTop - baffleGapBot, 40.0)
         let baffleStage = CGRect(
-            x: ampHeadUnit.minX + ampHeadUnit.width * 0.044,
-            y: baffleTop,
-            width: ampHeadUnit.width * 0.912,
-            height: baffleH
+            x: ampHeadUnit.minX + ampHeadUnit.width * 0.0597,
+            y: ampHeadUnit.minY + ampHeadUnit.height * chassisBaffleTopUV,
+            width: ampHeadUnit.width * 0.8806,
+            height: ampHeadUnit.height * (0.58621 - chassisBaffleTopUV)
         )
 
         let origSpan: CGFloat = 1.0 - chassisFaceplateTopUV
-        let controlCy = faceplateBand.minY + ((0.7660 - chassisFaceplateTopUV) / origSpan) * faceplateBand.height
-        let jewelD = min(ampHeadUnit.width * 0.044, faceplateBand.height * 0.28)
+        let controlCy = faceplateBand.minY + ((0.7140 - chassisFaceplateTopUV) / origSpan) * faceplateBand.height
+        let jewelD = min(ampHeadUnit.width * 0.043, faceplateBand.height * 0.23)
         let pilotJewel = CGRect(
-            x: ampHeadUnit.minX + ampHeadUnit.width * 0.0880 - jewelD * 0.5,
+            x: ampHeadUnit.minX + ampHeadUnit.width * 0.1040 - jewelD * 0.5,
             y: controlCy - jewelD * 0.5,
             width: jewelD,
             height: jewelD

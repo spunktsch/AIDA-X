@@ -4,10 +4,12 @@ import SwiftUI
 
 public struct AidaGateBayOverlay: View {
     @ObservedObject var viewModel: AidaViewModel
+    @ObservedObject var telemetry: AidaTelemetryState
     let layout: AidaStageLayout
 
     public init(viewModel: AidaViewModel, layout: AidaStageLayout) {
         self.viewModel = viewModel
+        self.telemetry = viewModel.telemetry
         self.layout = layout
     }
 
@@ -16,7 +18,7 @@ public struct AidaGateBayOverlay: View {
         let knobSz: CGFloat = compact ? 34 : 42
         let active = !viewModel.isBlockBypassed(.gate)
         let grNorm = CGFloat(viewModel.gateGainReductionNormalized)
-        let grDb = viewModel.telemetrySnapshot.gate_gr_db
+        let grDb = telemetry.telemetrySnapshot.gate_gr_db
 
         VStack(spacing: compact ? 6 : 8) {
             // Primary Row
@@ -616,6 +618,7 @@ public struct AidaCabIrDropDownOverlay: View {
 
 public struct AidaTunerModalOverlay: View {
     @ObservedObject var viewModel: AidaViewModel
+    @ObservedObject var telemetry: AidaTelemetryState
     let layout: AidaStageLayout
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -625,12 +628,13 @@ public struct AidaTunerModalOverlay: View {
 
     public init(viewModel: AidaViewModel, layout: AidaStageLayout) {
         self.viewModel = viewModel
+        self.telemetry = viewModel.telemetry
         self.layout = layout
     }
 
     public var body: some View {
         let compact = layout.isCompactLandscape
-        let tel = viewModel.telemetrySnapshot
+        let tel = telemetry.telemetrySnapshot
         let hasNote = tel.tuner_midi_note >= 0 && tel.tuner_midi_note <= 127
         let isLocked = tel.tuner_locked && hasNote
         let isHolding = hasNote && !tel.tuner_locked

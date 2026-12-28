@@ -96,10 +96,10 @@ impl<'a> AidaKnob<'a> {
     pub fn show(self, ui: &mut Ui, model: &mut UiModel, sink: &mut dyn ParamEditSink) -> Response {
         let scale = self.layout.scale;
         let cx = self.cab_rect.left() + self.cab_rect.width() * self.spec.x_frac;
-        let control_cy = self.layout.faceplate_y(0.7660);
-        let dial_size = self.layout.stage.w * 0.052;
+        let control_cy = self.layout.faceplate_y(0.7140);
+        let dial_size = self.layout.amp_head_unit.w * 0.049;
         let dial_center = Pos2::new(cx, control_cy);
-        let label_y = self.layout.faceplate_y(0.8660);
+        let label_y = self.layout.faceplate_y(0.8060);
 
         let hit_w = self.cab_rect.width() * 0.057;
         let hit_rect = Rect::from_min_max(
@@ -349,13 +349,13 @@ impl<'a> AidaBatSwitch<'a> {
     pub fn show(self, ui: &mut Ui, model: &mut UiModel, sink: &mut dyn ParamEditSink) -> Response {
         let scale = self.layout.scale;
         let cx = self.cab_rect.left() + self.cab_rect.width() * self.spec.x_frac;
-        let control_cy = self.layout.faceplate_y(0.7660);
+        let control_cy = self.layout.faceplate_y(0.7140);
 
-        let pill_w = (24.0 * scale).clamp(18.0, 28.0);
-        let pill_h = (52.0 * scale).clamp(38.0, 58.0);
+        let pill_w = (20.0 * scale).clamp(16.0, 24.0);
+        let pill_h = (42.0 * scale).clamp(32.0, 48.0);
         let pill_rect = Rect::from_center_size(Pos2::new(cx, control_cy), Vec2::new(pill_w, pill_h));
-        let top_label_y = pill_rect.top() - 10.0 * scale;
-        let bot_label_y = self.layout.faceplate_y(0.8660);
+        let top_label_y = pill_rect.top() - 8.5 * scale;
+        let bot_label_y = self.layout.faceplate_y(0.8060);
 
         let hit_w = (self.cab_rect.width() * 0.034).max(32.0);
         let hit_rect = Rect::from_min_max(
@@ -1478,15 +1478,15 @@ impl<'a> AidaFineTuneBar<'a> {
 
         // --- 3. Center: Always-Visible Inline TONEX Chromatic Tuner ---
         let fork_w = ctrl_h;
-        let strip_w = (224.0 * scale).clamp(156.0, 244.0);
+        let strip_w = (268.0 * scale).clamp(174.0, 284.0);
         let tuner_gap = 6.0_f32;
         let total_tuner_w = fork_w + tuner_gap + strip_w;
-        // Slightly left-of-center bias so CAPTURE (left) and DRUMS + transport (right) balance visually
+        // Left-of-center bias keeps CAPTURE compact while giving Inline Tuner & DRUMS BPM room
         let mid_left = in_meter_rect.right() + gap;
         let mid_right = reset_btn_rect.left() - gap;
-        let tuner_left = (bar.center().x - total_tuner_w * 0.5 - 24.0 * scale)
-            .max(mid_left + 88.0)
-            .min((mid_right - 160.0 - total_tuner_w).max(mid_left + 72.0));
+        let tuner_left = (bar.center().x - total_tuner_w * 0.5 - 62.0 * scale)
+            .max(mid_left + 92.0)
+            .min((mid_right - 180.0 - total_tuner_w).max(mid_left + 72.0));
 
         let fork_rect = Rect::from_min_size(
             Pos2::new(tuner_left, cy - ctrl_h * 0.5),
@@ -1865,7 +1865,7 @@ impl<'a> AidaFineTuneBar<'a> {
                 ACID_LIME.to_color32()
             }
         } else {
-            Color32::from_rgb(0x36, 0x35, 0x30)
+            Color32::from_rgb(0x64, 0x62, 0x58)
         };
         if drums_playing && led_flash > 0.05 {
             ui.painter().circle_filled(
@@ -1893,7 +1893,7 @@ impl<'a> AidaFineTuneBar<'a> {
                 font_ui(self.layout.ui_font_px(0.0074)),
                 label_col,
             );
-            let bpm_txt = if bay_rect.width() >= 140.0 {
+            let bpm_txt = if bay_rect.width() >= 122.0 {
                 format!("{drum_bpm:.0} BPM")
             } else {
                 format!("{drum_bpm:.0}")
@@ -2187,7 +2187,7 @@ fn paint_tonex_inline_tuner(
                 cents < -2.5 && (-cents) >= threshold_ct - 3.5
             };
             let col = if !lit {
-                Color32::from_rgb(0x32, 0x32, 0x2E)
+                Color32::from_rgb(0x42, 0x42, 0x3C)
             } else if is_holding {
                 TUNER_HOLD_DIM.to_color32()
             } else if in_tune {

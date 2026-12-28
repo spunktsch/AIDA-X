@@ -1110,6 +1110,67 @@ public struct AidaComp3SegmentedMeter: View {
 }
 
 /// Comp 3 Zone 1 `CPU` horizontal utilization bar (`#10100E` well + `#A4F44D` / `#F4F14D` / `#F44D50` fill).
+/// Isolated 60 Hz CPU load meter bar — observes ONLY `AidaTelemetryState`.
+public struct AidaLiveCpuMeterBar: View {
+    @ObservedObject public var telemetry: AidaTelemetryState
+
+    public init(telemetry: AidaTelemetryState) {
+        self.telemetry = telemetry
+    }
+
+    public var body: some View {
+        AidaComp3CpuMeterBar(cpuLoadNorm: telemetry.cpuLoadNorm)
+    }
+}
+
+/// Isolated 60 Hz Portrait compact meter box — observes ONLY `AidaTelemetryState`.
+public struct AidaLiveCompactMeterBox: View {
+    @ObservedObject public var telemetry: AidaTelemetryState
+    public let label: String
+    public let isInput: Bool
+
+    public init(telemetry: AidaTelemetryState, label: String, isInput: Bool) {
+        self.telemetry = telemetry
+        self.label = label
+        self.isInput = isInput
+    }
+
+    public var body: some View {
+        let rawDb = isInput ? telemetry.inMeterDbText : telemetry.outMeterDbText
+        let shortDb = rawDb
+            .replacingOccurrences(of: " dB", with: "")
+            .replacingOccurrences(of: "-inf", with: "-∞")
+        let norm = isInput ? telemetry.meterSnapshot.in_normalized : telemetry.meterSnapshot.out_normalized
+        AidaCompactMeterBox(label: label, dbText: shortDb, normalizedLevel: norm)
+    }
+}
+
+/// Isolated 60 Hz Landscape bottom-bar horizontal LED meter — observes ONLY `AidaTelemetryState`.
+public struct AidaLiveBottomBarHorizontalMeter: View {
+    @ObservedObject public var telemetry: AidaTelemetryState
+    public let label: String
+    public let isInput: Bool
+    public let compact: Bool
+
+    public init(telemetry: AidaTelemetryState, label: String, isInput: Bool, compact: Bool) {
+        self.telemetry = telemetry
+        self.label = label
+        self.isInput = isInput
+        self.compact = compact
+    }
+
+    public var body: some View {
+        let norm = isInput ? telemetry.meterSnapshot.in_normalized : telemetry.meterSnapshot.out_normalized
+        let color = isInput ? telemetry.meterSnapshot.in_color : telemetry.meterSnapshot.out_color
+        AidaBottomBarHorizontalMeter(
+            label: label,
+            normalizedLevel: norm,
+            colorCode: color,
+            compact: compact
+        )
+    }
+}
+
 public struct AidaComp3CpuMeterBar: View {
     public let cpuLoadNorm: Float
 
@@ -2016,15 +2077,17 @@ public struct AidaBottomBarHorizontalMeter: View {
 /// Always-visible TONEX-style inline chromatic tuner display for Zone 4 (`||||||||  E2  ||||||||`).
 public struct AidaInlineTunerStrip: View {
     @ObservedObject var viewModel: AidaViewModel
+    @ObservedObject var telemetry: AidaTelemetryState
     var compact: Bool = false
 
     public init(viewModel: AidaViewModel, compact: Bool = false) {
         self.viewModel = viewModel
+        self.telemetry = viewModel.telemetry
         self.compact = compact
     }
 
     public var body: some View {
-        let tel = viewModel.telemetrySnapshot
+        let tel = telemetry.telemetrySnapshot
         let hasNote = tel.tuner_midi_note >= 0 && tel.tuner_midi_note <= 127
         let isLocked = tel.tuner_locked && hasNote
         let cents = Double(tel.tuner_cents)
@@ -2415,49 +2478,62 @@ public struct AidaAmpBrandingBadge: View {
     public var body: some View {
         let h = max(containerSize.height, 32)
         let w = max(containerSize.width, 120)
-        let ultraCompact = h < 56
-        let axH = ultraCompact
-            ? max(min(h * 0.42, w * 0.12), 14.0)
-            : max(min(h * 0.34, w * 0.12), 20.0)
-        let axW = axH * (744.392 / 331.48)
-        let titleSz = ultraCompact
-            ? max(min(h * 0.22, w * 0.024), 9.0)
-            : max(min(h * 0.12, w * 0.024), 11.0)
-        let subSz = max(min(h * 0.056, w * 0.0115), 8.5)
 
-        VStack(spacing: ultraCompact ? 2.0 : max(h * 0.042, 3.0)) {
-            AidaAxMonogramShape()
-                .fill(AidaTheme.baffleDarkInk)
-                .frame(width: axW, height: axH)
-                .shadow(color: Color.white.opacity(0.22), radius: 0.5, x: 0, y: 1)
+        Group {
+            if case .aidaDefault = style, let patchImg = AidaTheme.axBafflePatchImage() {
+                let patchAspect: CGFloat = 768.0 / 600.0
+                let patchH = min(h * 0.78, (w * 0.42) / patchAspect)
+                let patchW = patchH * patchAspect
+                Image(uiImage: patchImg)
+                    .resizable()
+                    .interpolation(.high)
+                    .frame(width: patchW, height: patchH)
+            } else {
+                let ultraCompact = h < 56
+                let axH = ultraCompact
+                    ? max(min(h * 0.42, w * 0.12), 14.0)
+                    : max(min(h * 0.34, w * 0.12), 20.0)
+                let axW = axH * (744.392 / 331.48)
+                let titleSz = ultraCompact
+                    ? max(min(h * 0.22, w * 0.024), 9.0)
+                    : max(min(h * 0.12, w * 0.024), 11.0)
+                let subSz = max(min(h * 0.056, w * 0.0115), 8.5)
 
-            switch style {
-            case .aidaDefault:
-                VStack(spacing: max(h * 0.014, 1.0)) {
-                    Text("AIDA DSP")
-                        .font(AidaTheme.displayFont(titleSz))
-                        .tracking(1.6)
-                        .foregroundStyle(AidaTheme.baffleDarkInk)
-                    if !ultraCompact {
-                        Text("AI CRAFTED TONE")
-                            .font(AidaTheme.compactSilkscreenFont(subSz, weight: .bold))
-                            .tracking(1.2)
-                            .foregroundStyle(AidaTheme.baffleSubInk)
-                    }
-                }
-            case .modelBadge(let title, let subtitle):
-                VStack(spacing: max(h * 0.014, 1.0)) {
-                    Text(title)
-                        .font(AidaTheme.displayFont(titleSz))
-                        .tracking(1.4)
-                        .foregroundStyle(AidaTheme.baffleDarkInk)
-                        .lineLimit(1)
-                    if !ultraCompact {
-                        Text(subtitle)
-                            .font(AidaTheme.compactSilkscreenFont(subSz, weight: .bold))
-                            .tracking(1.1)
-                            .foregroundStyle(AidaTheme.baffleSubInk)
-                            .lineLimit(1)
+                VStack(spacing: ultraCompact ? 2.0 : max(h * 0.042, 3.0)) {
+                    AidaAxMonogramShape()
+                        .fill(AidaTheme.baffleDarkInk)
+                        .frame(width: axW, height: axH)
+                        .shadow(color: Color.white.opacity(0.22), radius: 0.5, x: 0, y: 1)
+
+                    switch style {
+                    case .aidaDefault:
+                        VStack(spacing: max(h * 0.014, 1.0)) {
+                            Text("AIDA DSP")
+                                .font(AidaTheme.displayFont(titleSz))
+                                .tracking(1.6)
+                                .foregroundStyle(AidaTheme.baffleDarkInk)
+                            if !ultraCompact {
+                                Text("AI CRAFTED TONE")
+                                    .font(AidaTheme.compactSilkscreenFont(subSz, weight: .bold))
+                                    .tracking(1.2)
+                                    .foregroundStyle(AidaTheme.baffleSubInk)
+                            }
+                        }
+                    case .modelBadge(let title, let subtitle):
+                        VStack(spacing: max(h * 0.014, 1.0)) {
+                            Text(title)
+                                .font(AidaTheme.displayFont(titleSz))
+                                .tracking(1.4)
+                                .foregroundStyle(AidaTheme.baffleDarkInk)
+                                .lineLimit(1)
+                            if !ultraCompact {
+                                Text(subtitle)
+                                    .font(AidaTheme.compactSilkscreenFont(subSz, weight: .bold))
+                                    .tracking(1.1)
+                                    .foregroundStyle(AidaTheme.baffleSubInk)
+                                    .lineLimit(1)
+                            }
+                        }
                     }
                 }
             }
