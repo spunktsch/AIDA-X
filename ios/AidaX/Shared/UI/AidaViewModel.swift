@@ -36,7 +36,7 @@ public struct AidaUserRig: Identifiable, Codable, Equatable {
     }
 }
 
-/// Canonical 6-block compact iOS signal-chain order (`GATE -> AMP -> EQ -> CAB -> DELAY -> REVERB`).
+/// Canonical 7-block compact iOS signal-chain order (`GATE -> AMP -> EQ -> CAB -> DELAY -> REV 1 -> REV 2`).
 public enum AidaSignalBlock: String, CaseIterable, Identifiable {
     case gate
     case amp
@@ -44,6 +44,7 @@ public enum AidaSignalBlock: String, CaseIterable, Identifiable {
     case cab
     case delay
     case reverb
+    case reverb2
 
     public var id: String { rawValue }
 
@@ -54,7 +55,8 @@ public enum AidaSignalBlock: String, CaseIterable, Identifiable {
         case .eq: return "EQ"
         case .cab: return "CAB"
         case .delay: return "DELAY"
-        case .reverb: return "REVERB"
+        case .reverb: return "REV 1"
+        case .reverb2: return "REV 2"
         }
     }
 
@@ -65,7 +67,8 @@ public enum AidaSignalBlock: String, CaseIterable, Identifiable {
         case .eq: return "Tone Stack & Mid Filter"
         case .cab: return "Zero-Latency Two-Stage FFT Convolver"
         case .delay: return "Mono-to-Stereo FX Loop"
-        case .reverb: return "Vintage Algorithmic Reverb"
+        case .reverb: return "Aether Algorithmic Reverb"
+        case .reverb2: return "NHE Taj Mahal Chorused Hall"
         }
     }
 
@@ -77,6 +80,31 @@ public enum AidaSignalBlock: String, CaseIterable, Identifiable {
         case .cab: return AidaParamAddr.cabBypass.rawValue
         case .delay: return AidaExtParamAddr.delayBypass
         case .reverb: return AidaExtParamAddr.reverbBypass
+        case .reverb2: return AidaExtParamAddr.reverb2Bypass
+        }
+    }
+
+    public var dwarfAccentColor: Color {
+        switch self {
+        case .gate: return AidaTheme.blockGate
+        case .amp: return AidaTheme.blockAmp
+        case .eq: return AidaTheme.blockEq
+        case .cab: return AidaTheme.blockCab
+        case .delay: return AidaTheme.blockDelay
+        case .reverb: return AidaTheme.blockReverb1
+        case .reverb2: return AidaTheme.blockReverb2
+        }
+    }
+
+    public var dwarfActiveFill: Color {
+        switch self {
+        case .gate: return AidaTheme.blockGateFill
+        case .amp: return AidaTheme.blockAmpFill
+        case .eq: return AidaTheme.blockEqFill
+        case .cab: return AidaTheme.blockCabFill
+        case .delay: return AidaTheme.blockDelayFill
+        case .reverb: return AidaTheme.blockReverb1Fill
+        case .reverb2: return AidaTheme.blockReverb2Fill
         }
     }
 }
@@ -86,6 +114,7 @@ public enum AidaActiveBay: String, Equatable, Hashable, Identifiable {
     case gate
     case delay
     case reverb
+    case reverb2
     case fineTune
     case cabIR
     case presets
@@ -198,6 +227,50 @@ public enum AidaExtParamAddr {
     public static let drumHumanize: UInt32 = 84
     public static let drumRateMult: UInt32 = 85
     public static let drumPatternIdx: UInt32 = 86
+
+    // Spatial Cab IR (`87..=93`)
+    public static let ir1Dist: UInt32 = 87
+    public static let ir1Pos: UInt32 = 88
+    public static let ir1Angle: UInt32 = 89
+    public static let ir2Dist: UInt32 = 90
+    public static let ir2Pos: UInt32 = 91
+    public static let ir2Angle: UInt32 = 92
+    public static let irBlend: UInt32 = 93
+
+    // Reverb 2 — NHE Taj Mahal Chorused Hall (`98..=107`)
+    public static let reverb2Bypass: UInt32 = 98
+    public static let reverb2Mix: UInt32 = 99
+    public static let reverb2PreDelay: UInt32 = 100
+    public static let reverb2Decay: UInt32 = 101
+    public static let reverb2Diffusion: UInt32 = 102
+    public static let reverb2ChorusSpeed: UInt32 = 103
+    public static let reverb2ChorusDepth: UInt32 = 104
+    public static let reverb2ChorusFeedback: UInt32 = 105
+    public static let reverb2Vintage: UInt32 = 106
+    public static let reverb2Trails: UInt32 = 107
+}
+
+/// Curated factory presets for Reverb 2 (NHE Taj Mahal), matching `aidadx_core::pipeline::TajMahalPreset`.
+public enum AidaTajMahalPreset: String, CaseIterable, Identifiable {
+    case taj1988 = "1988"
+    case studioHall = "STUDIO HALL"
+    case wideChorus = "WIDE CHORUS"
+    case ambientWash = "AMBIENT WASH"
+
+    public var id: String { rawValue }
+
+    public var values: (preDelay: Float, decay: Float, diffusion: Float, chorusSpeed: Float, chorusDepth: Float, chorusFeedback: Float, vintage: Bool) {
+        switch self {
+        case .taj1988:
+            return (81.0, 72.0, 9.0, 61.0, 31.0, 20.0, true)
+        case .studioHall:
+            return (35.0, 58.0, 8.0, 32.0, 18.0, 12.0, true)
+        case .wideChorus:
+            return (65.0, 68.0, 9.0, 70.0, 68.0, 35.0, true)
+        case .ambientWash:
+            return (110.0, 92.0, 9.0, 48.0, 52.0, 42.0, false)
+        }
+    }
 }
 
 // MARK: - Tap Tempo Tracker (40..=300 BPM, 8 Taps, 2.5 s Reset)
@@ -1007,6 +1080,7 @@ public final class AidaViewModel: ObservableObject {
     @Published public var gateAdvancedOpen: Bool = false
     @Published public var delayAdvancedOpen: Bool = false
     @Published public var reverbAdvancedOpen: Bool = false
+    @Published public var reverb2AdvancedOpen: Bool = false
 
     @Published public private(set) var activeBlockSize: UInt32 = 128
 
@@ -1202,6 +1276,8 @@ public final class AidaViewModel: ObservableObject {
                 focusedBlock = .delay
             case .reverb:
                 focusedBlock = .reverb
+            case .reverb2:
+                focusedBlock = .reverb2
             case .fineTune:
                 showFineTuneSheet = true
             case .cabIR:
@@ -1378,6 +1454,18 @@ public final class AidaViewModel: ObservableObject {
     public func toggleBlockBypass(_ block: AidaSignalBlock) {
         toggleSwitch(address: block.bypassAddress)
         AidaHaptics.mediumImpact()
+    }
+
+    public func applyReverb2Preset(_ preset: AidaTajMahalPreset) {
+        let v = preset.values
+        setPlainValue(address: AidaExtParamAddr.reverb2PreDelay, plain: v.preDelay)
+        setPlainValue(address: AidaExtParamAddr.reverb2Decay, plain: v.decay)
+        setPlainValue(address: AidaExtParamAddr.reverb2Diffusion, plain: v.diffusion)
+        setPlainValue(address: AidaExtParamAddr.reverb2ChorusSpeed, plain: v.chorusSpeed)
+        setPlainValue(address: AidaExtParamAddr.reverb2ChorusDepth, plain: v.chorusDepth)
+        setPlainValue(address: AidaExtParamAddr.reverb2ChorusFeedback, plain: v.chorusFeedback)
+        setPlainValue(address: AidaExtParamAddr.reverb2Vintage, plain: v.vintage ? 1.0 : 0.0)
+        AidaHaptics.lightTap()
     }
 
     public func signalBlockTitle(_ block: AidaSignalBlock) -> String {

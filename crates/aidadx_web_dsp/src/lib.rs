@@ -16,7 +16,8 @@ use std::sync::Arc;
 use aidadx_core::ir::load_ir_bytes;
 use aidadx_core::model::custom_model_creator;
 use aidadx_core::pipeline::{
-    AidaEngine, CabinetSlot, EngineOutputs, ModelSlot, ParamSnapshot, ParameterIndex, PARAMETERS,
+    AidaEngine, CabinetSlot, EngineOutputs, ModelSlot, ParamSnapshot, ParameterIndex,
+    TransportContext, PARAMETERS,
 };
 
 /// Embedded bundled default model (`tw40_california_clean_deerinkstudios.json`).
@@ -121,6 +122,32 @@ impl WebDsp {
         self.engine.set_params(&self.params);
     }
 
+    pub fn set_extended_param(&mut self, id: u32, plain_value: f32) -> bool {
+        if !plain_value.is_finite() {
+            return false;
+        }
+        if self.params.set_extended_param(id, plain_value) {
+            self.engine.set_params(&self.params);
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn get_extended_param(&self, id: u32) -> f32 {
+        self.params.get_extended_param(id).unwrap_or(0.0)
+    }
+
+    pub fn set_internal_bpm(&mut self, bpm: f64) {
+        if bpm.is_finite() && bpm > 0.0 {
+            self.engine.set_transport(TransportContext {
+                tempo_bpm: Some(bpm.clamp(20.0, 300.0)),
+                is_playing: false,
+                pos_beats: None,
+            });
+        }
+    }
+
     pub fn load_model_bytes(&mut self, json_bytes: &[u8]) -> bool {
         let json_str = match std::str::from_utf8(json_bytes) {
             Ok(s) => s,
@@ -206,6 +233,26 @@ impl WebDsp {
 
     pub fn meter_out(&self) -> f32 {
         self.outputs.meter_out.load(Ordering::Acquire)
+    }
+
+    pub fn delay_tail_level(&self) -> f32 {
+        self.outputs.delay_tail_level()
+    }
+
+    pub fn reverb_tail_level(&self) -> f32 {
+        self.outputs.reverb_tail_level()
+    }
+
+    pub fn reverb2_tail_level(&self) -> f32 {
+        self.outputs.reverb2_tail_level()
+    }
+
+    pub fn gate_gr_db(&self) -> f32 {
+        self.outputs.gate().snapshot().gain_reduction_db
+    }
+
+    pub fn gate_state(&self) -> u8 {
+        self.outputs.gate().snapshot().state as u8
     }
 
     pub fn model_input_size(&self) -> u32 {
@@ -313,6 +360,37 @@ pub unsafe extern "C" fn aidax_web_dsp_set_bypass(handle: *mut WebDsp, bypass: b
 }
 
 /// # Safety
+/// `handle` must be a valid pointer from [`aidax_web_dsp_create`].
+#[no_mangle]
+pub unsafe extern "C" fn aidax_web_dsp_set_extended_param(
+    handle: *mut WebDsp,
+    id: u32,
+    plain_value: f32,
+) -> bool {
+    handle
+        .as_mut()
+        .is_some_and(|dsp| dsp.set_extended_param(id, plain_value))
+}
+
+/// # Safety
+/// `handle` must be a valid pointer from [`aidax_web_dsp_create`].
+#[no_mangle]
+pub unsafe extern "C" fn aidax_web_dsp_get_extended_param(handle: *const WebDsp, id: u32) -> f32 {
+    handle
+        .as_ref()
+        .map_or(0.0, |dsp| dsp.get_extended_param(id))
+}
+
+/// # Safety
+/// `handle` must be a valid pointer from [`aidax_web_dsp_create`].
+#[no_mangle]
+pub unsafe extern "C" fn aidax_web_dsp_set_internal_bpm(handle: *mut WebDsp, bpm: f64) {
+    if let Some(dsp) = handle.as_mut() {
+        dsp.set_internal_bpm(bpm);
+    }
+}
+
+/// # Safety
 /// `handle` must be valid and `data..data+len` must be readable UTF-8 JSON bytes.
 #[no_mangle]
 pub unsafe extern "C" fn aidax_web_dsp_load_model_bytes(
@@ -390,6 +468,41 @@ pub unsafe extern "C" fn aidax_web_dsp_meter_out(handle: *const WebDsp) -> f32 {
 /// # Safety
 /// `handle` must be a valid pointer from [`aidax_web_dsp_create`].
 #[no_mangle]
+pub unsafe extern "C" fn aidax_web_dsp_delay_tail_level(handle: *const WebDsp) -> f32 {
+    handle.as_ref().map_or(0.0, WebDsp::delay_tail_level)
+}
+
+/// # Safety
+/// `handle` must be a valid pointer from [`aidax_web_dsp_create`].
+#[no_mangle]
+pub unsafe extern "C" fn aidax_web_dsp_reverb_tail_level(handle: *const WebDsp) -> f32 {
+    handle.as_ref().map_or(0.0, WebDsp::reverb_tail_level)
+}
+
+/// # Safety
+/// `handle` must be a valid pointer from [`aidax_web_dsp_create`].
+#[no_mangle]
+pub unsafe extern "C" fn aidax_web_dsp_reverb2_tail_level(handle: *const WebDsp) -> f32 {
+    handle.as_ref().map_or(0.0, WebDsp::reverb2_tail_level)
+}
+
+/// # Safety
+/// `handle` must be a valid pointer from [`aidax_web_dsp_create`].
+#[no_mangle]
+pub unsafe extern "C" fn aidax_web_dsp_gate_gr_db(handle: *const WebDsp) -> f32 {
+    handle.as_ref().map_or(0.0, WebDsp::gate_gr_db)
+}
+
+/// # Safety
+/// `handle` must be a valid pointer from [`aidax_web_dsp_create`].
+#[no_mangle]
+pub unsafe extern "C" fn aidax_web_dsp_gate_state(handle: *const WebDsp) -> u8 {
+    handle.as_ref().map_or(2, WebDsp::gate_state)
+}
+
+/// # Safety
+/// `handle` must be a valid pointer from [`aidax_web_dsp_create`].
+#[no_mangle]
 pub unsafe extern "C" fn aidax_web_dsp_model_input_size(handle: *const WebDsp) -> u32 {
     handle.as_ref().map_or(0, WebDsp::model_input_size)
 }
@@ -438,5 +551,31 @@ mod tests {
         assert!(!dsp.last_error().is_empty());
         assert!(!dsp.load_cabinet_bytes(b"not a wav"));
         assert!(!dsp.last_error().is_empty());
+    }
+
+    #[test]
+    fn dsp_supports_extended_params_including_reverb2_and_tails() {
+        use aidadx_core::pipeline::{REVERB2_BYPASS_ID, REVERB2_MIX_ID};
+
+        let mut dsp = WebDsp::new(48_000.0, 128);
+        assert!(dsp.set_extended_param(REVERB2_BYPASS_ID, 0.0));
+        assert!(dsp.set_extended_param(REVERB2_MIX_ID, 50.0));
+        assert!((dsp.get_extended_param(REVERB2_MIX_ID) - 50.0).abs() < 1e-3);
+        dsp.set_internal_bpm(132.0);
+
+        let mut in_l = vec![0.0f32; 128];
+        in_l[0] = 0.8;
+        let in_r = in_l.clone();
+        let mut out_l = vec![0.0f32; 128];
+        let mut out_r = vec![0.0f32; 128];
+        for b in 0..40 {
+            if b > 0 {
+                in_l[0] = 0.0;
+            }
+            dsp.process_stereo(&in_l, &in_r, &mut out_l, &mut out_r);
+            assert!(out_l.iter().all(|s| s.is_finite()));
+            assert!(out_r.iter().all(|s| s.is_finite()));
+        }
+        assert!(dsp.reverb2_tail_level() >= 0.0);
     }
 }

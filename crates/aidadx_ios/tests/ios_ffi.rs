@@ -44,7 +44,7 @@ use aidadx_ios::{
     aidadx_ios_train_cancel, aidadx_ios_train_poll_json, aidadx_ios_train_pull_and_load,
     aidadx_ios_train_submit_json, AidaIosMeterSnapshot, AidaIosParamDescriptor,
     AidaIosSpatialIrState, AidaIosTelemetrySnapshot, EXTENDED_PARAM_COUNT,
-    EXTENDED_PARAM_FIRST_ID, EXTENDED_PARAM_LAST_ID,
+    EXTENDED_PARAM_FIRST_ID, EXTENDED_PARAM_IDS, EXTENDED_PARAM_LAST_ID,
 };
 
 fn c_buf_to_str(buf: &[c_char]) -> &str {
@@ -385,11 +385,12 @@ fn ffi_stereo_render_custom_file_loading_meters_and_fullstate_json_round_trip() 
 }
 
 #[test]
-fn extended_param_descriptors_enums_and_scaling_cover_ids_24_to_86() {
+fn extended_param_descriptors_enums_and_scaling_cover_ids_24_to_107() {
     let ext_count = aidadx_ios_extended_param_count();
     assert_eq!(ext_count as usize, EXTENDED_PARAM_COUNT);
-    assert_eq!(ext_count, 63);
-    assert_eq!(ext_count, EXTENDED_PARAM_LAST_ID - EXTENDED_PARAM_FIRST_ID + 1);
+    assert_eq!(ext_count, 80);
+    assert_eq!(EXTENDED_PARAM_IDS[0], EXTENDED_PARAM_FIRST_ID);
+    assert_eq!(*EXTENDED_PARAM_IDS.last().unwrap(), EXTENDED_PARAM_LAST_ID);
 
     let mut c_desc = AidaIosParamDescriptor {
         address: 0,
@@ -409,7 +410,7 @@ fn extended_param_descriptors_enums_and_scaling_cover_ids_24_to_86() {
 
     for slot in 0..ext_count {
         assert!(unsafe { aidadx_ios_extended_param_descriptor(slot, &mut c_desc) });
-        assert_eq!(c_desc.address, EXTENDED_PARAM_FIRST_ID + slot);
+        assert_eq!(c_desc.address, EXTENDED_PARAM_IDS[slot as usize]);
         assert!(!c_buf_to_str(&c_desc.symbol).is_empty());
         assert!(!c_buf_to_str(&c_desc.name).is_empty());
         assert!(!c_desc.is_output);

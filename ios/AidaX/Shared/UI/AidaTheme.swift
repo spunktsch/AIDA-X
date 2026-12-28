@@ -47,6 +47,22 @@ public enum AidaTheme {
     public static let meterUnlit = Color(red: 0x38 / 255.0, green: 0x3A / 255.0, blue: 0x33 / 255.0)
     public static let meterWell = Color(red: 0x10 / 255.0, green: 0x10 / 255.0, blue: 0x0E / 255.0)
 
+    // MARK: - 7-Block MOD Dwarf Signal-Chain Palette (`DESIGN.md`)
+    public static let blockGate = Color(red: 0xF5 / 255.0, green: 0xA6 / 255.0, blue: 0x23 / 255.0)
+    public static let blockGateFill = Color(red: 0x2F / 255.0, green: 0x23 / 255.0, blue: 0x0C / 255.0)
+    public static let blockAmp = Color(red: 0x9E / 255.0, green: 0xF9 / 255.0, blue: 0x02 / 255.0)
+    public static let blockAmpFill = Color(red: 0x2A / 255.0, green: 0x39 / 255.0, blue: 0x11 / 255.0)
+    public static let blockEq = Color(red: 0xF0 / 255.0, green: 0x4E / 255.0, blue: 0x4E / 255.0)
+    public static let blockEqFill = Color(red: 0x31 / 255.0, green: 0x14 / 255.0, blue: 0x14 / 255.0)
+    public static let blockCab = Color(red: 0xE8 / 255.0, green: 0xDF / 255.0, blue: 0xC8 / 255.0)
+    public static let blockCabFill = Color(red: 0x2A / 255.0, green: 0x28 / 255.0, blue: 0x23 / 255.0)
+    public static let blockDelay = Color(red: 0x7C / 255.0, green: 0xE8 / 255.0, blue: 0xFF / 255.0)
+    public static let blockDelayFill = Color(red: 0x12 / 255.0, green: 0x27 / 255.0, blue: 0x2F / 255.0)
+    public static let blockReverb1 = Color(red: 0xC7 / 255.0, green: 0x7D / 255.0, blue: 0xFF / 255.0)
+    public static let blockReverb1Fill = Color(red: 0x27 / 255.0, green: 0x17 / 255.0, blue: 0x34 / 255.0)
+    public static let blockReverb2 = Color(red: 0x4D / 255.0, green: 0xA6 / 255.0, blue: 0xFF / 255.0)
+    public static let blockReverb2Fill = Color(red: 0x12 / 255.0, green: 0x23 / 255.0, blue: 0x36 / 255.0)
+
     // MARK: - FX & Status Semantic Accents (`GATE`, `TUNER`, `DELAY`, `REVERB`)
     public static let freezeCyan = Color(red: 0x7C / 255.0, green: 0xE8 / 255.0, blue: 0xFF / 255.0)
     public static let freezeFill = Color(red: 0x14 / 255.0, green: 0x29 / 255.0, blue: 0x33 / 255.0)
@@ -702,57 +718,54 @@ public struct AidaStageLayout: Equatable {
         )
     }
 
-    /// Computes dead-centered Zone 2 `signalChainStrip` geometry (6 pills + 5 flow chevrons,
-    /// no IN/OUT meters or Audio Input pill).
+    /// Computes dead-centered Zone 2 `signalChainStrip` geometry (7 pills + 6 flow chevrons:
+    /// `GATE -> AMP <-> EQ -> CAB -> DELAY -> REV 1 -> REV 2`).
     public func computeSignalChainGeometry() -> AidaSignalChainGeometry {
+        let count = 7
         let wireY = signalChainStrip.midY
         let pillH = min(max(signalChainStrip.height * 0.82, 22.0), signalChainStrip.height)
         let pillY = wireY - pillH * 0.5
         let compactMode = stage.width < 960.0
         let outerPad: CGFloat = compactMode ? 8.0 : max(stage.width * 0.015, 12.0)
         var pillW: CGFloat = compactMode
-            ? Self.clampCG(stage.width * 0.112, min: 64.0, max: 112.0)
-            : Self.clampCG(stage.width * 0.098, min: 108.0, max: 132.0)
-        var gap: CGFloat = compactMode ? 8.0 : max(stage.width * 0.014, 12.0)
+            ? Self.clampCG(stage.width * 0.102, min: 56.0, max: 100.0)
+            : Self.clampCG(stage.width * 0.090, min: 96.0, max: 122.0)
+        var gap: CGFloat = compactMode ? 7.0 : max(stage.width * 0.012, 10.0)
 
         let avail = max(stage.width - outerPad * 2.0, 0.0)
-        var total = pillW * 6.0 + gap * 5.0
+        var total = pillW * CGFloat(count) + gap * CGFloat(count - 1)
         if total > avail {
-            let minGap: CGFloat = compactMode ? 4.0 : 8.0
-            let maxGap = (avail - pillW * 6.0) / 5.0
+            let minGap: CGFloat = compactMode ? 4.0 : 7.0
+            let maxGap = (avail - pillW * CGFloat(count)) / CGFloat(count - 1)
             if maxGap >= minGap {
                 gap = maxGap
             } else {
                 gap = minGap
-                pillW = max((avail - gap * 5.0) / 6.0, 48.0)
+                pillW = max((avail - gap * CGFloat(count - 1)) / CGFloat(count), 42.0)
             }
-            total = pillW * 6.0 + gap * 5.0
+            total = pillW * CGFloat(count) + gap * CGFloat(count - 1)
         }
 
         let startX = stage.midX - total * 0.5
         var pills: [CGRect] = []
-        pills.reserveCapacity(6)
+        pills.reserveCapacity(count)
         var x = startX
-        for _ in 0..<6 {
+        for _ in 0..<count {
             let rect = CGRect(x: x, y: pillY, width: pillW, height: pillH)
             pills.append(rect)
             x += pillW + gap
         }
 
-        let chevronXs: [CGFloat] = [
-            pills[0].maxX + gap * 0.5,
-            pills[1].maxX + gap * 0.5,
-            pills[2].maxX + gap * 0.5,
-            pills[3].maxX + gap * 0.5,
-            pills[4].maxX + gap * 0.5,
-        ]
+        let chevronXs: [CGFloat] = (0..<(count - 1)).map { i in
+            pills[i].maxX + gap * 0.5
+        }
 
         return AidaSignalChainGeometry(
             compactMode: compactMode,
             pillRects: pills,
             chevronXs: chevronXs,
             wireLeft: pills[0].midX,
-            wireRight: pills[5].midX,
+            wireRight: pills[count - 1].midX,
             wireY: wireY
         )
     }

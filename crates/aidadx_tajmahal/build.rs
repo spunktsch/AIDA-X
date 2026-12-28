@@ -10,6 +10,11 @@ fn main() {
     rerun(&shim_cpp);
 
     let target = env::var("TARGET").unwrap_or_default();
+    if target == "wasm32-unknown-unknown" {
+        // UI-only wasm32-unknown-unknown builds (aidadx_web) never execute DSP;
+        // real browser DSP runs in aidadx_web_dsp on wasm32-unknown-emscripten.
+        return;
+    }
     let target_arch = env::var("CARGO_CFG_TARGET_ARCH").unwrap_or_default();
 
     let mut build = cc::Build::new();

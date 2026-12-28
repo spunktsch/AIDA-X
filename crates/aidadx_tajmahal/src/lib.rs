@@ -8,6 +8,7 @@
 //!
 //! [Kiwooky/NHE-Taj-Mahal]: https://github.com/Kiwooky/NHE-Taj-Mahal
 
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 use std::ptr::NonNull;
 
 /// C-ABI parameter block for the vendored NHE Taj Mahal reverb engine.
@@ -41,6 +42,7 @@ impl Default for TajMahalParams {
     }
 }
 
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 mod ffi {
     use super::TajMahalParams;
 
@@ -69,15 +71,18 @@ mod ffi {
 }
 
 /// Owned handle to a C++ `AidadxTajMahalReverb` instance.
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 pub struct TajMahalReverb {
     raw: NonNull<ffi::AidadxTajMahalReverb>,
     sample_rate: f32,
 }
 
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 // SAFETY: All state is owned per instance with no shared globals; all mutation
 // happens through `&mut self`.
 unsafe impl Send for TajMahalReverb {}
 
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 impl TajMahalReverb {
     /// Allocates and prepares a new Taj Mahal reverb engine for `sample_rate`.
     /// Non-RT (allocates internal delay lines).
@@ -146,10 +151,43 @@ impl TajMahalReverb {
     }
 }
 
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 impl Drop for TajMahalReverb {
     fn drop(&mut self) {
         // SAFETY: `self.raw` was allocated by `aidadx_tajmahal_create`.
         unsafe { ffi::aidadx_tajmahal_destroy(self.raw.as_ptr()) };
+    }
+}
+
+/// Zero-C++ stub for UI-only `wasm32-unknown-unknown` builds (`aidadx_web`).
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+pub struct TajMahalReverb {
+    sample_rate: f32,
+}
+
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+impl TajMahalReverb {
+    pub fn new(sample_rate: f32) -> Self {
+        Self { sample_rate }
+    }
+
+    pub fn sample_rate(&self) -> f32 {
+        self.sample_rate
+    }
+
+    pub fn clear(&mut self) {}
+
+    pub fn set_params(&mut self, _params: &TajMahalParams) {}
+
+    pub fn process_stereo(
+        &mut self,
+        _in_l: &[f32],
+        _in_r: &[f32],
+        out_l: &mut [f32],
+        out_r: &mut [f32],
+    ) {
+        out_l.fill(0.0);
+        out_r.fill(0.0);
     }
 }
 

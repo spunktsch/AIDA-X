@@ -71,6 +71,8 @@ public enum AidaParameterTreeBuilder {
         var tunerGroup: [AUParameter] = []
         var delayGroup: [AUParameter] = []
         var reverbGroup: [AUParameter] = []
+        var reverb2Group: [AUParameter] = []
+        var spatialIrGroup: [AUParameter] = []
         var drumGroup: [AUParameter] = []
 
         for spec in specs {
@@ -82,6 +84,8 @@ public enum AidaParameterTreeBuilder {
             case 40...55: delayGroup.append(param)
             case 56...75: reverbGroup.append(param)
             case 77...86: drumGroup.append(param)
+            case 87...93: spatialIrGroup.append(param)
+            case 98...107: reverb2Group.append(param)
             default: ampGroup.append(param)
             }
         }
@@ -98,7 +102,13 @@ public enum AidaParameterTreeBuilder {
             children.append(AUParameterTree.createGroup(withIdentifier: "delay", name: "Stereo Delay", children: delayGroup))
         }
         if !reverbGroup.isEmpty {
-            children.append(AUParameterTree.createGroup(withIdentifier: "reverb", name: "Vintage Reverb", children: reverbGroup))
+            children.append(AUParameterTree.createGroup(withIdentifier: "reverb", name: "Reverb 1 (Aether)", children: reverbGroup))
+        }
+        if !reverb2Group.isEmpty {
+            children.append(AUParameterTree.createGroup(withIdentifier: "reverb2", name: "Reverb 2 (Taj Mahal)", children: reverb2Group))
+        }
+        if !spatialIrGroup.isEmpty {
+            children.append(AUParameterTree.createGroup(withIdentifier: "spatial_ir", name: "Spatial Cab IR", children: spatialIrGroup))
         }
         if !drumGroup.isEmpty {
             children.append(AUParameterTree.createGroup(withIdentifier: "drums", name: "Drum Machine", children: drumGroup))

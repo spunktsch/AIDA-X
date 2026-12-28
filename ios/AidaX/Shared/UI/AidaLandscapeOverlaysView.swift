@@ -334,9 +334,9 @@ public struct AidaReverbBayOverlay: View {
                 }
 
                 VStack(alignment: .leading, spacing: 3) {
-                    Text("VINTAGE REVERB")
+                    Text("REVERB 1 · AETHER")
                         .font(AidaTheme.condensedFont(compact ? 11.5 : 13, extraBold: true))
-                        .foregroundStyle(active ? AidaTheme.silkscreenIvory : AidaTheme.silkscreenMuted)
+                        .foregroundStyle(active ? AidaTheme.blockReverb1 : AidaTheme.silkscreenMuted)
 
                     Menu {
                         ForEach(Array(modeLabels.enumerated()), id: \.offset) { idx, name in
@@ -445,6 +445,124 @@ public struct AidaReverbBayOverlay: View {
         .background(Color(red: 0x1D / 255.0, green: 0x1D / 255.0, blue: 0x1B / 255.0))
         .overlay(alignment: .top) {
             Rectangle().fill(accent.opacity(active ? 0.75 : 0.30)).frame(height: 1.5)
+        }
+    }
+}
+
+// MARK: - 3b. TONEX Top Drop-Down: Reverb 2 — NHE Taj Mahal (`AidaReverb2BayOverlay`)
+
+public struct AidaReverb2BayOverlay: View {
+    @ObservedObject var viewModel: AidaViewModel
+    let layout: AidaStageLayout
+
+    public init(viewModel: AidaViewModel, layout: AidaStageLayout) {
+        self.viewModel = viewModel
+        self.layout = layout
+    }
+
+    public var body: some View {
+        let compact = layout.isCompactLandscape
+        let knobSz: CGFloat = compact ? 34 : 42
+        let active = !viewModel.isBlockBypassed(.reverb2)
+        let accent = active ? AidaTheme.blockReverb2 : AidaTheme.silkscreenMuted
+        let fill = active ? AidaTheme.blockReverb2Fill : AidaTheme.pillSurface
+
+        VStack(spacing: compact ? 6 : 8) {
+            HStack(spacing: compact ? 8 : 14) {
+                AidaTonexPowerButton(active: active, accent: AidaTheme.blockReverb2) {
+                    viewModel.toggleBlockBypass(.reverb2)
+                }
+
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("REVERB 2 · TAJ MAHAL")
+                        .font(AidaTheme.condensedFont(compact ? 11.5 : 13, extraBold: true))
+                        .foregroundStyle(active ? AidaTheme.blockReverb2 : AidaTheme.silkscreenMuted)
+
+                    Menu {
+                        ForEach(AidaTajMahalPreset.allCases) { preset in
+                            Button(preset.rawValue) {
+                                viewModel.applyReverb2Preset(preset)
+                            }
+                        }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Text("PRESETS")
+                                .font(AidaTheme.compactMonoFont(10))
+                                .foregroundStyle(AidaTheme.silkscreenIvory)
+                                .lineLimit(1)
+                            Image(systemName: "chevron.down")
+                                .font(.system(size: 8, weight: .bold))
+                                .foregroundStyle(AidaTheme.silkscreenBrass)
+                        }
+                        .padding(.horizontal, 7)
+                        .frame(height: 22)
+                        .background(AidaTheme.slotRecess, in: RoundedRectangle(cornerRadius: 4))
+                        .overlay(RoundedRectangle(cornerRadius: 4).strokeBorder(AidaTheme.slotBorder, lineWidth: 1))
+                    }
+                }
+                .fixedSize()
+
+                Spacer(minLength: 4)
+
+                HStack(spacing: compact ? 8 : 16) {
+                    AidaTonexArcKnob(viewModel: viewModel, address: AidaExtParamAddr.reverb2Mix, label: "MIX", dialSize: knobSz, accentColor: accent)
+                    AidaTonexArcKnob(viewModel: viewModel, address: AidaExtParamAddr.reverb2PreDelay, label: "PRE-DELAY", dialSize: knobSz, accentColor: accent)
+                    AidaTonexArcKnob(viewModel: viewModel, address: AidaExtParamAddr.reverb2Decay, label: "DECAY", dialSize: knobSz, accentColor: accent)
+                    AidaTonexArcKnob(viewModel: viewModel, address: AidaExtParamAddr.reverb2Diffusion, label: "DIFFUSION", dialSize: knobSz, accentColor: accent)
+                }
+
+                Spacer(minLength: 4)
+
+                VStack(alignment: .trailing, spacing: 5) {
+                    HStack(spacing: 5) {
+                        AidaExtTogglePill(
+                            viewModel: viewModel,
+                            address: AidaExtParamAddr.reverb2Vintage,
+                            label: "VINTAGE",
+                            activeColor: accent,
+                            activeFill: fill
+                        )
+                        tonexResetButton {
+                            for addr in AidaExtParamAddr.reverb2Mix...AidaExtParamAddr.reverb2Trails {
+                                viewModel.resetToDefault(address: addr)
+                            }
+                        }
+                        AidaTonexCloseButton { viewModel.closeAllBays() }
+                    }
+                    HStack(spacing: 5) {
+                        AidaExtTogglePill(
+                            viewModel: viewModel,
+                            address: AidaExtParamAddr.reverb2Trails,
+                            label: "TRAILS",
+                            activeColor: accent,
+                            activeFill: fill
+                        )
+                        tonexMoreButton(expanded: viewModel.reverb2AdvancedOpen) {
+                            viewModel.reverb2AdvancedOpen.toggle()
+                        }
+                    }
+                }
+            }
+
+            if viewModel.reverb2AdvancedOpen {
+                Rectangle().fill(AidaTheme.barBorder).frame(height: 1)
+                HStack(spacing: compact ? 14 : 22) {
+                    let subSz: CGFloat = compact ? 30 : 36
+                    Text("CHORUS")
+                        .font(AidaTheme.compactSilkscreenFont(10, weight: .bold))
+                        .foregroundStyle(accent)
+                    AidaTonexArcKnob(viewModel: viewModel, address: AidaExtParamAddr.reverb2ChorusSpeed, label: "SPEED", dialSize: subSz, accentColor: accent)
+                    AidaTonexArcKnob(viewModel: viewModel, address: AidaExtParamAddr.reverb2ChorusDepth, label: "DEPTH", dialSize: subSz, accentColor: accent)
+                    AidaTonexArcKnob(viewModel: viewModel, address: AidaExtParamAddr.reverb2ChorusFeedback, label: "FEEDBACK", dialSize: subSz, accentColor: accent)
+                }
+            }
+        }
+        .padding(.horizontal, compact ? 10 : 18)
+        .padding(.vertical, compact ? 8 : 12)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Color(red: 0x1D / 255.0, green: 0x1D / 255.0, blue: 0x1B / 255.0))
+        .overlay(alignment: .top) {
+            Rectangle().fill(accent.opacity(active ? 0.80 : 0.30)).frame(height: 1.5)
         }
     }
 }

@@ -1473,7 +1473,7 @@ mod tests {
 
         // Legacy DPF IDs (0..=23), read-only Spatial IR output IDs (94..=97), and unknown IDs
         // return None / false on ParamSnapshot.
-        for id in [0u32, 17, 23, 94, 95, 96, 97, 98, 999] {
+        for id in [0u32, 17, 23, 94, 95, 96, 97, 108, 999] {
             assert_eq!(s.get_extended_param(id), None);
             assert!(!s.set_extended_param(id, 1.0));
         }

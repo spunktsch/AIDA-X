@@ -214,13 +214,26 @@ async function toggleAudio() {
       const msg = ev.data;
       if (msg.type === "meters") {
         ui?.set_meters(msg.in, msg.out);
+        if (typeof msg.delayTail === "number") ui?.set_delay_tail_level?.(msg.delayTail);
+        if (typeof msg.reverbTail === "number") ui?.set_reverb_tail_level?.(msg.reverbTail);
+        if (typeof msg.reverb2Tail === "number") ui?.set_reverb2_tail_level?.(msg.reverb2Tail);
       } else if (msg.type === "ready") {
         workletReady = true;
         ui?.set_model_input_size(msg.modelInputSize);
         for (const [k, v] of Object.entries(persistedParams)) {
           if (k === "bypass") {
             workletNode.port.postMessage({ type: "bypass", bypassed: !!v });
-          } else {
+          } else if (k === "bpm") {
+            workletNode.port.postMessage({ type: "internal_bpm", bpm: Number(v) });
+          } else if (k === "ext" && v && typeof v === "object") {
+            for (const [extId, extVal] of Object.entries(v)) {
+              workletNode.port.postMessage({
+                type: "extended_param",
+                id: Number(extId),
+                value: Number(extVal),
+              });
+            }
+          } else if (!Number.isNaN(Number(k))) {
             workletNode.port.postMessage({ type: "param", index: Number(k), value: Number(v) });
           }
         }
@@ -323,8 +336,17 @@ async function main() {
     }
   } catch (_) {}
   for (const [k, v] of Object.entries(persistedParams)) {
-    if (k === "bypass") ui.set_bypass(!!v);
-    else ui.set_param(Number(k), Number(v));
+    if (k === "bypass") {
+      ui.set_bypass(!!v);
+    } else if (k === "bpm") {
+      ui.set_internal_bpm?.(Number(v));
+    } else if (k === "ext" && v && typeof v === "object") {
+      for (const [extId, extVal] of Object.entries(v)) {
+        ui.set_extended_param?.(Number(extId), Number(extVal));
+      }
+    } else if (!Number.isNaN(Number(k))) {
+      ui.set_param(Number(k), Number(v));
+    }
   }
   syncCanvasSize();
   window.addEventListener("resize", syncCanvasSize);

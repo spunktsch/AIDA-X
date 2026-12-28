@@ -482,13 +482,14 @@ public struct AidaLandscapeAmpHeadView: View {
                     .position(x: cx - ox, y: geom.wireY - oy)
             }
 
-            // 6 Interactive Stage Pills (`GATE`, `NEURAL AMP` <-> `TONE EQ`, `CAB IR`, `DELAY`, `REVERB`)
+            // 7 Interactive Stage Pills (`GATE`, `NEURAL AMP` <-> `TONE EQ`, `CAB IR`, `DELAY`, `REV 1`, `REV 2`)
             let gateRect = geom.pillRects[0]
             let neuralRect = eqPre ? geom.pillRects[2] : geom.pillRects[1]
             let eqRect = eqPre ? geom.pillRects[1] : geom.pillRects[2]
             let cabRect = geom.pillRects[3]
             let delayRect = geom.pillRects[4]
             let reverbRect = geom.pillRects[5]
+            let reverb2Rect = geom.pillRects[6]
 
             gateChainPill(rect: gateRect, globalOn: globalOn, compact: geom.compactMode, layout: layout)
                 .frame(width: gateRect.width, height: gateRect.height)
@@ -498,6 +499,8 @@ public struct AidaLandscapeAmpHeadView: View {
                 title: geom.compactMode ? "AMP" : "NEURAL AMP",
                 active: globalOn && !viewModel.isBlockBypassed(.amp),
                 address: AidaParamAddr.netBypass.rawValue,
+                accentColor: AidaTheme.blockAmp,
+                activeFill: AidaTheme.blockAmpFill,
                 compact: geom.compactMode,
                 layout: layout
             )
@@ -508,6 +511,8 @@ public struct AidaLandscapeAmpHeadView: View {
                 title: eqPre ? (geom.compactMode ? "EQ·PRE" : "TONE EQ · PRE") : (geom.compactMode ? "EQ" : "TONE EQ"),
                 active: globalOn && !viewModel.isBlockBypassed(.eq),
                 address: AidaParamAddr.eqBypass.rawValue,
+                accentColor: AidaTheme.blockEq,
+                activeFill: AidaTheme.blockEqFill,
                 compact: geom.compactMode,
                 layout: layout
             )
@@ -518,6 +523,8 @@ public struct AidaLandscapeAmpHeadView: View {
                 title: geom.compactMode ? "CAB" : "CAB IR",
                 active: globalOn && !viewModel.isBlockBypassed(.cab),
                 address: AidaParamAddr.cabBypass.rawValue,
+                accentColor: AidaTheme.blockCab,
+                activeFill: AidaTheme.blockCabFill,
                 compact: geom.compactMode,
                 layout: layout
             )
@@ -531,6 +538,10 @@ public struct AidaLandscapeAmpHeadView: View {
             reverbChainPill(rect: reverbRect, globalOn: globalOn, compact: geom.compactMode, layout: layout)
                 .frame(width: reverbRect.width, height: reverbRect.height)
                 .position(x: reverbRect.midX - ox, y: reverbRect.midY - oy)
+
+            reverb2ChainPill(rect: reverb2Rect, globalOn: globalOn, compact: geom.compactMode, layout: layout)
+                .frame(width: reverb2Rect.width, height: reverb2Rect.height)
+                .position(x: reverb2Rect.midX - ox, y: reverb2Rect.midY - oy)
         }
     }
 
@@ -538,6 +549,8 @@ public struct AidaLandscapeAmpHeadView: View {
         title: String,
         active: Bool,
         address: UInt32,
+        accentColor: Color,
+        activeFill: Color,
         compact: Bool,
         layout: AidaStageLayout
     ) -> some View {
@@ -547,10 +560,10 @@ public struct AidaLandscapeAmpHeadView: View {
         } label: {
             HStack(spacing: compact ? 2.5 : 5) {
                 Circle()
-                    .fill(active ? AidaTheme.acidLimeBright : Color.clear)
+                    .fill(active ? accentColor : Color.clear)
                     .overlay(
                         Circle()
-                            .strokeBorder(active ? AidaTheme.acidLimeBright : AidaTheme.silkscreenMuted, lineWidth: 1.2)
+                            .strokeBorder(active ? accentColor : AidaTheme.silkscreenMuted, lineWidth: 1.2)
                     )
                     .frame(width: compact ? 4.5 : 6, height: compact ? 4.5 : 6)
                 Text(title)
@@ -562,10 +575,10 @@ public struct AidaLandscapeAmpHeadView: View {
             }
             .padding(.horizontal, compact ? 3 : 6)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(active ? AidaTheme.pillActiveOlive : AidaTheme.footerCharcoal, in: RoundedRectangle(cornerRadius: 6))
+            .background(active ? activeFill : AidaTheme.footerCharcoal, in: RoundedRectangle(cornerRadius: 6))
             .overlay(
                 RoundedRectangle(cornerRadius: 6)
-                    .strokeBorder(active ? AidaTheme.acidLimeFocus : AidaTheme.slotBorder, lineWidth: 1)
+                    .strokeBorder(active ? accentColor : AidaTheme.slotBorder, lineWidth: 1)
             )
             .shadow(color: .black.opacity(0.45), radius: 2, x: 0, y: 1.5)
             .contentShape(Rectangle())
@@ -650,21 +663,21 @@ public struct AidaLandscapeAmpHeadView: View {
     private func reverbChainPill(rect: CGRect, globalOn: Bool, compact: Bool, layout: AidaStageLayout) -> some View {
         let engaged = globalOn && !viewModel.isBlockBypassed(.reverb)
         let bayOpen = viewModel.activeBay == .reverb
-        let eraAccent = viewModel.activeReverbEraColor
+        let accent = AidaTheme.blockReverb1
         let tailLevel = viewModel.telemetrySnapshot.reverb_tail_level
         let tailGlow = tailLevel > 1e-4 ? CGFloat(min(max((20.0 * log10(Double(tailLevel)) + 60.0) / 60.0, 0.0), 1.0)) : 0.0
         let border: Color = bayOpen
-            ? eraAccent
-            : (engaged ? AidaTheme.acidLimeFocus : AidaTheme.pillBorder)
+            ? accent
+            : (engaged ? accent : AidaTheme.pillBorder)
 
         return bayTriggerPill(
-            title: "REVERB",
+            title: compact ? "REV 1" : "REVERB 1",
             engaged: engaged,
             bayOpen: bayOpen,
-            ledColor: engaged ? eraAccent : AidaTheme.pillBypassedLed,
+            ledColor: engaged ? accent : AidaTheme.pillBypassedLed,
             borderColor: border,
             tailProgress: tailGlow,
-            tailColor: AidaTheme.acidLimeBright,
+            tailColor: accent,
             compact: compact,
             layout: layout,
             onToggleBypass: { viewModel.toggleBlockBypass(.reverb) },
@@ -673,7 +686,39 @@ public struct AidaLandscapeAmpHeadView: View {
         .overlay(
             RoundedRectangle(cornerRadius: 6)
                 .strokeBorder(
-                    AidaTheme.acidLimeFocus.opacity(Double(tailGlow) * 0.55),
+                    accent.opacity(Double(tailGlow) * 0.55),
+                    lineWidth: tailGlow > 0.02 ? 1.5 : 0
+                )
+        )
+    }
+
+    private func reverb2ChainPill(rect: CGRect, globalOn: Bool, compact: Bool, layout: AidaStageLayout) -> some View {
+        let engaged = globalOn && !viewModel.isBlockBypassed(.reverb2)
+        let bayOpen = viewModel.activeBay == .reverb2
+        let accent = AidaTheme.blockReverb2
+        let tailLevel = viewModel.telemetrySnapshot.reverb2_tail_level
+        let tailGlow = tailLevel > 1e-4 ? CGFloat(min(max((20.0 * log10(Double(tailLevel)) + 60.0) / 60.0, 0.0), 1.0)) : 0.0
+        let border: Color = bayOpen
+            ? accent
+            : (engaged ? accent : AidaTheme.pillBorder)
+
+        return bayTriggerPill(
+            title: compact ? "REV 2" : "REVERB 2",
+            engaged: engaged,
+            bayOpen: bayOpen,
+            ledColor: engaged ? accent : AidaTheme.pillBypassedLed,
+            borderColor: border,
+            tailProgress: tailGlow,
+            tailColor: accent,
+            compact: compact,
+            layout: layout,
+            onToggleBypass: { viewModel.toggleBlockBypass(.reverb2) },
+            onToggleBay: { viewModel.toggleBay(.reverb2) }
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 6)
+                .strokeBorder(
+                    accent.opacity(Double(tailGlow) * 0.55),
                     lineWidth: tailGlow > 0.02 ? 1.5 : 0
                 )
         )
@@ -1201,6 +1246,15 @@ public struct AidaLandscapeAmpHeadView: View {
                     ? min(232, layout.ampHeadUnit.height * 0.60)
                     : min(132, layout.ampHeadUnit.height * 0.36)
                 AidaReverbBayOverlay(viewModel: viewModel, layout: layout)
+                    .frame(width: layout.stage.width, height: dropH)
+                    .shadow(color: .black.opacity(0.65), radius: 14, x: 0, y: 8)
+                    .position(x: layout.stage.midX - ox, y: dropTop + dropH * 0.5)
+
+            case .reverb2:
+                let dropH: CGFloat = viewModel.reverb2AdvancedOpen
+                    ? min(224, layout.ampHeadUnit.height * 0.58)
+                    : min(132, layout.ampHeadUnit.height * 0.36)
+                AidaReverb2BayOverlay(viewModel: viewModel, layout: layout)
                     .frame(width: layout.stage.width, height: dropH)
                     .shadow(color: .black.opacity(0.65), radius: 14, x: 0, y: 8)
                     .position(x: layout.stage.midX - ox, y: dropTop + dropH * 0.5)
