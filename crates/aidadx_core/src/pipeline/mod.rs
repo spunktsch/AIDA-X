@@ -23,6 +23,7 @@
 //!   - [`AidaEngine`], [`BypassMode`], [`FrequencySmoothing`], [`AudioGraph`],
 //!     [`AudioGraphBuilder`], and [`loader`].
 
+pub mod aether;
 pub mod delay;
 pub mod drums;
 pub mod gate;
