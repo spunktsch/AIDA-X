@@ -103,6 +103,34 @@ pub const CABINET_BADGE_INK: RgbaColor = RgbaColor::rgb(0xA7, 0xA2, 0x95);
 /// Locked conditioning knob tint (`#7E7A70`).
 pub const KNOB_LOCKED: RgbaColor = RgbaColor::rgb(0x7E, 0x7A, 0x70);
 
+// ==================== UNIFIED SIGNAL-CHAIN BLOCK COLORS ====================
+// Synchronized 1:1 across Desktop (egui), WebAssembly, iOS (SwiftUI), and MOD Dwarf RGB LEDs.
+
+/// Signal-chain `GATE` block identity color: Amber (`#F5A623`, MOD Dwarf `YELLOW`).
+pub const BLOCK_GATE_COLOR: RgbaColor = RgbaColor::rgb(0xF5, 0xA6, 0x23);
+/// Signal-chain `GATE` active recessed pill fill (`#30230D`).
+pub const BLOCK_GATE_FILL: RgbaColor = RgbaColor::rgb(0x30, 0x23, 0x0D);
+/// Signal-chain `AMP` block identity color: Acid-Lime (`#9EF902`, MOD Dwarf `GREEN`).
+pub const BLOCK_AMP_COLOR: RgbaColor = ACID_LIME;
+/// Signal-chain `AMP` active recessed pill fill (`#2A3911`).
+pub const BLOCK_AMP_FILL: RgbaColor = PILL_ACTIVE_OLIVE;
+/// Signal-chain `EQ` block identity color: Crimson (`#F04E4E`, MOD Dwarf `RED`).
+pub const BLOCK_EQ_COLOR: RgbaColor = RgbaColor::rgb(0xF0, 0x4E, 0x4E);
+/// Signal-chain `EQ` active recessed pill fill (`#351717`).
+pub const BLOCK_EQ_FILL: RgbaColor = RgbaColor::rgb(0x35, 0x17, 0x17);
+/// Signal-chain `CAB` block identity color: Silkscreen (`#E8DFC8`, MOD Dwarf `WHITE`).
+pub const BLOCK_CAB_COLOR: RgbaColor = RgbaColor::rgb(0xE8, 0xDF, 0xC8);
+/// Signal-chain `CAB` active recessed pill fill (`#2C2A24`).
+pub const BLOCK_CAB_FILL: RgbaColor = RgbaColor::rgb(0x2C, 0x2A, 0x24);
+/// Signal-chain `DELAY` block identity color: Cyan (`#7CE8FF`, MOD Dwarf `CYAN`).
+pub const BLOCK_DELAY_COLOR: RgbaColor = RgbaColor::rgb(0x7C, 0xE8, 0xFF);
+/// Signal-chain `DELAY` active recessed pill fill (`#142933`).
+pub const BLOCK_DELAY_FILL: RgbaColor = RgbaColor::rgb(0x14, 0x29, 0x33);
+/// Signal-chain `REVERB` block identity color: Magenta (`#C77DFF`, MOD Dwarf `MAGENTA`).
+pub const BLOCK_REVERB_COLOR: RgbaColor = RgbaColor::rgb(0xC7, 0x7D, 0xFF);
+/// Signal-chain `REVERB` active recessed pill fill (`#2B1938`).
+pub const BLOCK_REVERB_FILL: RgbaColor = RgbaColor::rgb(0x2B, 0x19, 0x38);
+
 // ==================== TUNER & REVERB COMP 3 TOKENS ====================
 
 /// Acid-Lime in-tune center lock (`#53F700`, `|cents| <= 2.0`, `TICKET-028`).

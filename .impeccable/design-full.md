@@ -258,6 +258,13 @@ Depth is architectural and top-lit: the black-tolex cabinet shell projects from 
 - **Do** bind every control range, default, unit, enum label, 60 fps `MeterReading`, and `ModelInputSize` state strictly to `aidadx_core::pipeline` (`PARAMETERS`, `EngineOutputs`, `MeterBallistics`).
 - **Do** map the bottom `FINE-TUNE` bar exclusively to AIDA-X's 7 real core trim parameters (`EQBYPASS`, `DCBLOCKER`, `BFREQ`, `MFREQ`, `MIDQ`, `TFREQ`, `ANTIALIASING` showing `"Off"` at `0.0`).
 - **Do** reflow compact portrait screens (`<= 860px` / iPhone AUv3) into the stacked single-column touch layout (`>= 44×44 pt` hit targets) rather than shrinking the `16:9` desktop stage.
+- **Do** keep the 6 signal-chain block identity colors synchronized 1:1 across Desktop (`egui`), WebAssembly, iOS (`SwiftUI`), and MOD Dwarf hardware RGB LEDs:
+  - `GATE`: `#F5A623` (Amber / Dwarf `YELLOW`)
+  - `AMP`: `#9EF902` (Acid-Lime / Dwarf `GREEN`)
+  - `EQ`: `#F04E4E` (Crimson / Dwarf `RED`)
+  - `CAB`: `#E8DFC8` (Silkscreen / Dwarf `WHITE`)
+  - `DELAY`: `#7CE8FF` (Cyan / Dwarf `CYAN`)
+  - `REVERB`: `#C77DFF` (Purple-Magenta / Dwarf `MAGENTA`)
 
 ### Don't:
 - **Don't** render a perforated hex/diamond speaker mesh or glowing vacuum-tube window in place of AIDA-X's acid-lime triangle-mosaic upper baffle.

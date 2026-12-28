@@ -28,6 +28,12 @@ colors:
   silkscreen-ivory: "#dbd8ce"
   silkscreen-brass: "#cfc7b2"
   silkscreen-muted: "#a6a59c"
+  block-gate: "#f5a623"
+  block-amp: "#9ef902"
+  block-eq: "#f04e4e"
+  block-cab: "#e8dfc8"
+  block-delay: "#7ce8ff"
+  block-reverb: "#c77dff"
 typography:
   display:
     fontFamily: "Lexend, SF Pro Display, system-ui, sans-serif"
@@ -124,6 +130,7 @@ North Star: "The Acid-Lime Boutique Head"
 Rules:
 - The No-Purple-Frame Rule. Never render the legacy C++ inverted-lime violet outer window border.
 - The Original Triangle-Baffle Rule. Always render AIDA-X's geometric low-poly acid-lime triangle mosaic (`graphics/background.svg`) inside the upper amp-head baffle—never substitute a generic perforated metal grille or visible vacuum tubes.
+- The Unified Signal-Chain Block Color Rule. Keep the 6 signal-chain blocks synchronized 1:1 across Desktop (`egui`), WebAssembly, iOS (`SwiftUI`), and MOD Dwarf hardware RGB LEDs: `GATE` `#F5A623` (Amber / `YELLOW`), `AMP` `#9EF902` (Acid-Lime / `GREEN`), `EQ` `#F04E4E` (Crimson / `RED`), `CAB` `#E8DFC8` (Silkscreen / `WHITE`), `DELAY` `#7CE8FF` (Cyan / `CYAN`), `REVERB` `#C77DFF` (Magenta / `MAGENTA`).
 - (+5 more)
 Elevation:
 - Signal-Chain Node Shadow: 0 3px 8px rgba(0, 0, 0, 0.52)
