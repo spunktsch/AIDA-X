@@ -58,9 +58,16 @@ fn main() {
         .define("RTNEURAL_DEFAULT_ALIGNMENT", "16")
         // Eigen is unusably slow unoptimised; the audio path must stay real-time
         // even in debug builds of the Rust code.
-        .opt_level(2)
+        .opt_level(3)
         .debug(false)
         .warnings(false);
+
+    if !target.contains("msvc") {
+        build
+            .flag_if_supported("-fno-math-errno")
+            .flag_if_supported("-fno-trapping-math")
+            .flag_if_supported("-ffp-contract=fast");
+    }
 
     if target.contains("msvc") {
         // 54 template instantiations of Eigen + nlohmann::json exceed the default

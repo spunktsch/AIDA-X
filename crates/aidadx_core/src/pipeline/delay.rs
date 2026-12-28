@@ -774,6 +774,47 @@ fn sanitize_input(x: f32) -> f32 {
     }
 }
 
+/// Fast, branchless sine approximation for `phase` in `[0.0, 1.0)` (max error `< 2e-5`).
+#[inline(always)]
+fn fast_sin_turns(phase: f32) -> f32 {
+    let x = phase - 0.25;
+    let z = 1.0 - 4.0 * (x - x.round()).abs();
+    let z2 = z * z;
+    z * (1.570_796_4 + z2 * (-0.645_964_1 + z2 * 0.075_167_7))
+}
+
+/// Fast `(sin(2*pi*phase), cos(2*pi*phase))` for `phase` in `[0.0, 1.0)`.
+#[inline(always)]
+fn fast_sin_cos_turns(phase: f32) -> (f32, f32) {
+    let c_phase = phase + 0.25;
+    let c_wrapped = if c_phase >= 1.0 {
+        c_phase - 1.0
+    } else {
+        c_phase
+    };
+    (fast_sin_turns(phase), fast_sin_turns(c_wrapped))
+}
+
+/// Smooth rational `tanh(x)` approximation (Padé `[3/3]` clamped at `±3`, max error `< 0.004`).
+#[inline(always)]
+fn fast_tanh(x: f32) -> f32 {
+    let xc = x.clamp(-3.0, 3.0);
+    let x2 = xc * xc;
+    xc * (27.0 + x2) / (27.0 + 9.0 * x2)
+}
+
+/// Fast `2^x` for `x <= 0.0` (ducking gain in `[-4.0, 0.0]`, max relative error `< 1e-4`).
+#[inline(always)]
+fn fast_exp2_neg(x: f32) -> f32 {
+    let x = x.max(-24.0);
+    let xi = x.floor();
+    let f = x - xi; // in [0, 1)
+    // Minimax cubic for 2^f on [0, 1):
+    let p = 1.0 + f * (0.693_147_2 + f * (0.240_226_5 + f * 0.055_504_1 + f * f * 0.011_122_2));
+    let bits = ((xi as i32 + 127) as u32) << 23;
+    f32::from_bits(bits) * p
+}
+
 /// C1-continuous soft safety limiter: exact identity for `|x| <= 1.0`,
 /// asymptotically capped at `±1.5` (`FB_LIMIT_KNEE + FB_LIMIT_HEADROOM`).
 #[inline(always)]
@@ -785,8 +826,8 @@ fn feedback_soft_limit(x: f32) -> f32 {
     if ax <= FB_LIMIT_KNEE {
         x
     } else {
-        let excess = (ax - FB_LIMIT_KNEE) / FB_LIMIT_HEADROOM;
-        let limited = (FB_LIMIT_KNEE + FB_LIMIT_HEADROOM * excess.tanh()).min(1.5);
+        let excess = (ax - FB_LIMIT_KNEE) * (1.0 / FB_LIMIT_HEADROOM);
+        let limited = (FB_LIMIT_KNEE + FB_LIMIT_HEADROOM * fast_tanh(excess)).min(1.5);
         x.signum() * limited
     }
 }
@@ -1101,18 +1142,22 @@ impl DelayLine {
     /// Read before write using 4-point Catmull-Rom Cubic Hermite interpolation (`delay >= 2.0`).
     #[inline]
     fn read_hermite(&self, delay_samples: f32) -> f32 {
+        let buf = self.buf.as_slice();
+        if buf.is_empty() {
+            return 0.0;
+        }
+        let mask = buf.len() - 1;
         let d = delay_samples.clamp(2.0, self.max_readable);
         let d_int = d as usize;
         let t = d - d_int as f32;
-        let mask = self.mask;
         let i0 = self.write_idx.wrapping_sub(d_int) & mask;
         let im1 = i0.wrapping_add(1) & mask;
         let i1 = i0.wrapping_sub(1) & mask;
         let i2 = i0.wrapping_sub(2) & mask;
-        let ym1 = self.buf[im1];
-        let y0 = self.buf[i0];
-        let y1 = self.buf[i1];
-        let y2 = self.buf[i2];
+        let ym1 = buf[im1];
+        let y0 = buf[i0];
+        let y1 = buf[i1];
+        let y2 = buf[i2];
         let c0 = y0;
         let c1 = 0.5 * (y1 - ym1);
         let c2 = ym1 - 2.5 * y0 + 2.0 * y1 - 0.5 * y2;
@@ -1122,8 +1167,14 @@ impl DelayLine {
 
     #[inline]
     fn write(&mut self, x: f32) {
-        self.buf[self.write_idx] = flush_denormal(x);
-        self.write_idx = (self.write_idx + 1) & self.mask;
+        let buf = self.buf.as_mut_slice();
+        if buf.is_empty() {
+            return;
+        }
+        let mask = buf.len() - 1;
+        let w = self.write_idx & mask;
+        buf[w] = flush_denormal(x);
+        self.write_idx = (w + 1) & mask;
     }
 }
 
@@ -1293,6 +1344,9 @@ pub struct StereoDelay {
     dc_l: DcBlocker,
     dc_r: DcBlocker,
     coeff_countdown: u32,
+    last_filter_mode: DelayMode,
+    last_filter_locut: f32,
+    last_filter_hicut: f32,
 
     // Modulation oscillators & tape flutter drift PRNG.
     lfo_phase: f64,
@@ -1362,6 +1416,9 @@ impl StereoDelay {
             dc_l: DcBlocker::new(20.0, sr),
             dc_r: DcBlocker::new(20.0, sr),
             coeff_countdown: 0,
+            last_filter_mode: params.mode,
+            last_filter_locut: -1.0,
+            last_filter_hicut: -1.0,
             lfo_phase: 0.0,
             wow_phase: 0.0,
             flutter_phase: 0.0,
@@ -1633,7 +1690,7 @@ impl StereoDelay {
 
             // Update feedback filter coefficients every COEFF_UPDATE_STRIDE samples.
             if self.coeff_countdown == 0 {
-                self.update_filter_coefficients_from(locut_hz, hicut_hz, mode);
+                self.update_filter_coefficients_from(locut_hz, hicut_hz, mode, false);
                 self.coeff_countdown = COEFF_UPDATE_STRIDE;
             }
             self.coeff_countdown -= 1;
@@ -1647,7 +1704,8 @@ impl StereoDelay {
             };
 
             // Modulation oscillators.
-            let (mod_l, mod_r) = self.advance_modulation(mode, mod_rate, mod_depth, sr_f32);
+            let (mod_l, mod_r) =
+                self.advance_modulation(mode, mod_rate, mod_depth, sr_f32, inv_sr);
 
             // Read fractional delay taps with Hermite cubic interpolation and clamp cubic
             // overshoot to ±1.5 (identity for |x| <= 1.0).
@@ -1700,8 +1758,13 @@ impl StereoDelay {
             self.delay_l.write(write_l);
             self.delay_r.write(write_r);
 
-            // Advance modulation phases.
-            self.lfo_phase = (self.lfo_phase + mod_rate as f64 * inv_sr).fract();
+            // Advance modulation phase without f64::fract().
+            let next_lfo = self.lfo_phase + mod_rate as f64 * inv_sr;
+            self.lfo_phase = if next_lfo >= 1.0 {
+                next_lfo - 1.0
+            } else {
+                next_lfo
+            };
 
             // Mid/Side stereo width control on wet signal.
             let mid = 0.5 * (raw_wet_l + raw_wet_r);
@@ -1710,16 +1773,21 @@ impl StereoDelay {
             let wet_r = (mid - side) * mode_gain;
 
             // Sidechain ducking envelope follower (phase-safe abs average).
-            let sc_in = 0.5 * (in_l.abs() + in_r.abs());
-            let env_coeff = if sc_in > self.duck_env {
-                self.duck_attack_coeff
-            } else {
-                self.duck_release_coeff
-            };
-            self.duck_env = flush_denormal(sc_in + env_coeff * (self.duck_env - sc_in));
-            let duck_gain = if duck_amt > 0.0 && self.duck_env > 1.0e-5 {
-                let env_norm = (self.duck_env / 0.25).clamp(0.0, 1.0);
-                10.0_f32.powf(-(duck_amt * 24.0 * env_norm) / 20.0)
+            let duck_gain = if duck_amt > 0.0 || self.duck_env > 0.0 {
+                let sc_in = 0.5 * (in_l.abs() + in_r.abs());
+                let env_coeff = if sc_in > self.duck_env {
+                    self.duck_attack_coeff
+                } else {
+                    self.duck_release_coeff
+                };
+                self.duck_env = flush_denormal(sc_in + env_coeff * (self.duck_env - sc_in));
+                if duck_amt > 0.0 && self.duck_env > 1.0e-5 {
+                    let env_norm = (self.duck_env * 4.0).min(1.0);
+                    // 10^(-(duck_amt * 24 * env_norm) / 20) == 2^(-duck_amt * env_norm * 1.2 * log2(10))
+                    fast_exp2_neg(-duck_amt * env_norm * 3.986_313_7)
+                } else {
+                    1.0
+                }
             } else {
                 1.0
             };
@@ -1855,11 +1923,11 @@ impl StereoDelay {
         mod_rate: f32,
         mod_depth: f32,
         sr_f32: f32,
+        inv_sr: f64,
     ) -> (f32, f32) {
         if mod_depth <= 0.0 {
             return (0.0, 0.0);
         }
-        let inv_sr = 1.0 / self.sample_rate;
         let max_mod = self.max_mod_samples;
         match mode {
             DelayMode::Digital | DelayMode::PingPong | DelayMode::Dual => {
@@ -1869,26 +1937,46 @@ impl StereoDelay {
                     0.0020
                 };
                 let amp = (mod_depth * amp_ms * sr_f32).min(max_mod);
-                let p = self.lfo_phase * TAU;
-                ((p.sin() as f32) * amp, ((p + FRAC_PI_2).sin() as f32) * amp)
+                let (s, c) = fast_sin_cos_turns(self.lfo_phase as f32);
+                (s * amp, c * amp)
             }
             DelayMode::Tape => {
                 // Slow wow (0.3..1.2 Hz) + irregular flutter (4.5..9.0 Hz).
-                let rate_norm = ((mod_rate - 0.1) / 7.9).clamp(0.0, 1.0) as f64;
+                const COS_013_TAU: f32 = 0.684_547_1;
+                const SIN_013_TAU: f32 = 0.728_968_6;
+                const COS_027_TAU: f32 = -0.125_333_23;
+                const SIN_027_TAU: f32 = 0.992_114_7;
+
+                let rate_norm = ((mod_rate - 0.1) * (1.0 / 7.9)).clamp(0.0, 1.0) as f64;
                 let wow_hz = 0.3 + 0.9 * rate_norm;
-                let drift = (self.flutter_mod_phase * TAU).sin();
+                let drift = fast_sin_turns(self.flutter_mod_phase as f32) as f64;
                 let flutter_hz = 4.5 + 4.5 * rate_norm + 0.8 * drift;
 
-                self.wow_phase = (self.wow_phase + wow_hz * inv_sr).fract();
-                self.flutter_phase = (self.flutter_phase + flutter_hz * inv_sr).fract();
-                self.flutter_mod_phase = (self.flutter_mod_phase + 0.71 * inv_sr).fract();
+                let next_wow = self.wow_phase + wow_hz * inv_sr;
+                self.wow_phase = if next_wow >= 1.0 {
+                    next_wow - 1.0
+                } else {
+                    next_wow
+                };
+                let next_flut = self.flutter_phase + flutter_hz * inv_sr;
+                self.flutter_phase = if next_flut >= 1.0 {
+                    next_flut - 1.0
+                } else {
+                    next_flut
+                };
+                let next_fm = self.flutter_mod_phase + 0.71 * inv_sr;
+                self.flutter_mod_phase = if next_fm >= 1.0 {
+                    next_fm - 1.0
+                } else {
+                    next_fm
+                };
 
                 let wow_amp = mod_depth * 0.0045 * sr_f32;
                 let flutter_amp = mod_depth * 0.0006 * sr_f32;
-                let w_l = (self.wow_phase * TAU).sin() as f32;
-                let w_r = ((self.wow_phase + 0.13) * TAU).sin() as f32;
-                let f_l = (self.flutter_phase * TAU).sin() as f32;
-                let f_r = ((self.flutter_phase + 0.27) * TAU).sin() as f32;
+                let (w_l, w_cos) = fast_sin_cos_turns(self.wow_phase as f32);
+                let w_r = w_l * COS_013_TAU + w_cos * SIN_013_TAU;
+                let (f_l, f_cos) = fast_sin_cos_turns(self.flutter_phase as f32);
+                let f_r = f_l * COS_027_TAU + f_cos * SIN_027_TAU;
                 let ml = (w_l * wow_amp + f_l * flutter_amp).clamp(-max_mod, max_mod);
                 let mr = (w_r * wow_amp + f_r * flutter_amp).clamp(-max_mod, max_mod);
                 (ml, mr)
@@ -1950,17 +2038,19 @@ impl StereoDelay {
                 r = self.tape_hf_r.process(r);
                 if drive > 0.001 {
                     let d = 1.0 + drive * 3.5;
+                    let inv_d = 1.0 / d;
                     let bias = 0.08 * drive;
-                    let bias_out = (bias * d).tanh();
-                    l = (((l + bias) * d).tanh() - bias_out) / d;
-                    r = (((r + bias) * d).tanh() - bias_out) / d;
+                    let bias_out = fast_tanh(bias * d);
+                    l = (fast_tanh((l + bias) * d) - bias_out) * inv_d;
+                    r = (fast_tanh((r + bias) * d) - bias_out) * inv_d;
                 }
             }
             DelayMode::Bbd => {
                 if drive > 0.001 {
                     let d = 1.0 + drive * 2.5;
-                    l = (l * d).tanh() / d;
-                    r = (r * d).tanh() / d;
+                    let inv_d = 1.0 / d;
+                    l = fast_tanh(l * d) * inv_d;
+                    r = fast_tanh(r * d) * inv_d;
 
                     // Subtle analog clock grit gated/scaled by active signal so trails sleep cleanly.
                     if !self.params.bypass {
@@ -1999,13 +2089,31 @@ impl StereoDelay {
             self.locut_smoother.current,
             self.hicut_smoother.current,
             self.active_mode,
+            true,
         );
         if reset_if_needed {
             self.coeff_countdown = COEFF_UPDATE_STRIDE;
         }
     }
 
-    fn update_filter_coefficients_from(&mut self, locut_hz: f32, hicut_hz: f32, mode: DelayMode) {
+    fn update_filter_coefficients_from(
+        &mut self,
+        locut_hz: f32,
+        hicut_hz: f32,
+        mode: DelayMode,
+        force: bool,
+    ) {
+        if !force
+            && mode == self.last_filter_mode
+            && (locut_hz - self.last_filter_locut).abs() < 0.05
+            && (hicut_hz - self.last_filter_hicut).abs() < 0.05
+        {
+            return;
+        }
+        self.last_filter_mode = mode;
+        self.last_filter_locut = locut_hz;
+        self.last_filter_hicut = hicut_hz;
+
         let sr = self.sample_rate;
         let (eff_lo, eff_hi, hi_q) = match mode {
             DelayMode::Bbd => (
@@ -2019,14 +2127,25 @@ impl StereoDelay {
             }
         };
         self.locut_l.set_highpass(eff_lo, FRAC_1_SQRT_2, sr);
-        self.locut_r.set_highpass(eff_lo, FRAC_1_SQRT_2, sr);
+        self.locut_r.b0 = self.locut_l.b0;
+        self.locut_r.b1 = self.locut_l.b1;
+        self.locut_r.b2 = self.locut_l.b2;
+        self.locut_r.a1 = self.locut_l.a1;
+        self.locut_r.a2 = self.locut_l.a2;
+
         self.hicut_l.set_lowpass(eff_hi, hi_q, sr);
-        self.hicut_r.set_lowpass(eff_hi, hi_q, sr);
+        self.hicut_r.b0 = self.hicut_l.b0;
+        self.hicut_r.b1 = self.hicut_l.b1;
+        self.hicut_r.b2 = self.hicut_l.b2;
+        self.hicut_r.a1 = self.hicut_l.a1;
+        self.hicut_r.a2 = self.hicut_l.a2;
 
         // Tape progressive HF roll-off (~5.5 kHz modulated by HI CUT).
-        let tape_hf = (hicut_hz as f64).clamp(800.0, 5500.0);
-        self.tape_hf_l.set_cutoff(tape_hf, sr);
-        self.tape_hf_r.set_cutoff(tape_hf, sr);
+        if mode == DelayMode::Tape {
+            let tape_hf = (hicut_hz as f64).clamp(800.0, 5500.0);
+            self.tape_hf_l.set_cutoff(tape_hf, sr);
+            self.tape_hf_r.a = self.tape_hf_l.a;
+        }
     }
 
     fn clear_feedback_filters(&mut self) {

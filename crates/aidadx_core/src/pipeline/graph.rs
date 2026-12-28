@@ -431,6 +431,7 @@ impl AudioGraph {
         self.outputs.request_meter_reset();
         self.outputs.set_delay_tail_level(0.0);
         self.outputs.set_reverb_tail_level(0.0);
+        self.outputs.set_reverb2_tail_level(0.0);
         self.outputs.gate().reset();
         self.outputs.tuner().clear();
         self.outputs.drums().reset();
@@ -446,6 +447,7 @@ impl AudioGraph {
         self.outputs.request_meter_reset();
         self.outputs.set_delay_tail_level(0.0);
         self.outputs.set_reverb_tail_level(0.0);
+        self.outputs.set_reverb2_tail_level(0.0);
         self.outputs.gate().reset();
         self.outputs.tuner().clear();
     }

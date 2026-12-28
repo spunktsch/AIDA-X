@@ -11,6 +11,7 @@ use super::delay::DelayParams;
 use super::drums::DrumParams;
 use super::gate::GateParams;
 use super::reverb::ReverbParams;
+use super::reverb2::Reverb2Params;
 use super::tuner::TunerParams;
 
 /// Total number of DPF parameters (`0..=23`: 21 input parameters + 3 output parameters).
@@ -735,6 +736,8 @@ pub struct ParamSnapshot {
     pub delay: DelayParams,
     /// Algorithmic Stereo Reverb parameters (`56..=75`, default: bypassed).
     pub reverb: ReverbParams,
+    /// Dedicated Reverb 2 (Kiwooky/NHE-Taj-Mahal chorused hall, IDs `98..=107`).
+    pub reverb2: Reverb2Params,
     /// Rock & Metal Drum Machine parameters (`77..=86`, default: stopped; slot `76` = `OVERSAMPLING_ID`).
     pub drums: DrumParams,
     /// Neural model oversampling factor (`76`, default: `1x` / `Off`).
@@ -780,6 +783,7 @@ impl ParamSnapshot {
             tuner: TunerParams::new(),
             delay: DelayParams::new(),
             reverb: ReverbParams::new(),
+            reverb2: Reverb2Params::new(),
             drums: DrumParams::new(),
             oversampling: super::oversampling::OversamplingFactor::Off,
             spatial: super::spatial::SpatialIrParams::new(),
@@ -914,6 +918,7 @@ impl ParamSnapshot {
             .or_else(|| self.tuner.get(id))
             .or_else(|| self.delay.get(id))
             .or_else(|| self.reverb.get(id))
+            .or_else(|| self.reverb2.get_by_id(id))
             .or_else(|| self.drums.get(id))
             .or_else(|| self.spatial.get(id))
     }
@@ -936,6 +941,7 @@ impl ParamSnapshot {
             || self.tuner.set(id, value)
             || self.delay.set(id, value)
             || self.reverb.set(id, value)
+            || self.reverb2.set_by_id(id, value)
             || self.drums.set(id, value)
             || self.spatial.set(id, value)
     }
