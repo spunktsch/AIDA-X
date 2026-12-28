@@ -19,8 +19,8 @@ fn repo_root() -> PathBuf {
 fn startup_decodes_all_ui_assets_alongside_default_model_and_ir() {
     let stats = verify_all_embedded_assets().expect("all embedded UI assets must decode cleanly");
 
-    // Verify exact documented byte budgets (TICKET-014 + 4K neon-lime woven-baffle amp-head-chassis.png).
-    assert_eq!(stats.plates_bytes, 7_093_198);
+    // Verify exact documented byte budgets (TICKET-014 + 4K neon-lime chassis + authentic green/purple LED rockers).
+    assert_eq!(stats.plates_bytes, 7_007_659);
     assert_eq!(stats.svgs_bytes, 13_932);
     assert_eq!(stats.fonts_ttf_bytes, 265_068);
     #[cfg(feature = "woff2")]

@@ -419,144 +419,41 @@ impl<'a> AidaBatSwitch<'a> {
             bot_col,
         );
 
-        // --- 3D Sculpted AIDA-X Acid-Lime Vertical Pill Toggle Switch ---
+        // --- Matte-Black CNC Mini Rocker Switch with Active-Pole Neon-Lime LED Bar ---
+        // Rendered directly from the mastered 224x224 RGBA hardware sprites (`bat-switch-up.png` / `bat-switch-down.png`).
         let painter = ui.painter();
-        let outer_rect = pill_rect.expand(2.2 * scale);
-        let outer_r = outer_rect.width() * 0.5;
-        let inner_r = pill_rect.width() * 0.5;
-
-        // 1. Cast drop shadow on the bronze faceplate
-        painter.rect_filled(
-            outer_rect.translate(Vec2::new(0.0, 3.2 * scale)),
-            Rounding::same(outer_r),
-            Color32::from_black_alpha(190),
-        );
-
-        // 2. Machined dark recessed bezel collar
-        painter.rect_filled(
-            outer_rect,
-            Rounding::same(outer_r),
-            Color32::from_rgb(0x11, 0x10, 0x0C),
-        );
-        painter.rect_stroke(
-            outer_rect,
-            Rounding::same(outer_r),
-            Stroke::new(
-                (1.1 * scale).max(0.9),
-                if resp.hovered() {
-                    Color32::from_rgb(0x5E, 0x5B, 0x4E)
-                } else {
-                    Color32::from_rgb(0x36, 0x33, 0x2A)
-                },
-            ),
-        );
-
-        // 3. 3D Acid-Lime pill track (receded dark olive when globally bypassed, EQ bypassed, or BYP)
         let is_eq_switch = matches!(self.spec.param, ParameterIndex::EQPOS | ParameterIndex::MTYPE);
         let bypassed_off = model.params.bypass
             || (is_global_bypass && !is_up)
             || (is_eq_switch && model.params.eq_bypass);
-        let (track_base, track_hi, track_lo, track_rim) = if bypassed_off {
-            (
-                Color32::from_rgb(0x3C, 0x46, 0x29),
-                Color32::from_rgb(0x4E, 0x5A, 0x36),
-                Color32::from_rgb(0x28, 0x30, 0x1B),
-                Color32::from_rgb(0x5B, 0x67, 0x42),
-            )
+        let plate_id = if is_up {
+            PlateAssetId::BatSwitchUp
         } else {
-            (
-                Color32::from_rgb(0x96, 0xEF, 0x06),
-                Color32::from_rgb(0xC2, 0xFF, 0x3A),
-                Color32::from_rgb(0x69, 0xAA, 0x00),
-                Color32::from_rgb(0xD8, 0xFF, 0x6B),
-            )
+            PlateAssetId::BatSwitchDown
         };
-        painter.rect_filled(pill_rect, Rounding::same(inner_r), track_base);
-
-        // Top-to-bottom 3D cylindrical gloss & lower shade inside the pill
-        let hi_rect = Rect::from_min_max(
-            Pos2::new(pill_rect.left() + 2.0 * scale, pill_rect.top() + 1.5 * scale),
-            Pos2::new(pill_rect.right() - 2.0 * scale, pill_rect.center().y),
-        );
-        painter.rect_filled(
-            hi_rect,
-            Rounding::same((hi_rect.width() * 0.5).min(inner_r)),
-            Color32::from_rgba_unmultiplied(track_hi.r(), track_hi.g(), track_hi.b(), 110),
-        );
-        let lo_rect = Rect::from_min_max(
-            Pos2::new(pill_rect.left() + 1.5 * scale, pill_rect.center().y + 2.0 * scale),
-            Pos2::new(pill_rect.right() - 1.5 * scale, pill_rect.bottom() - 1.0 * scale),
-        );
-        painter.rect_filled(
-            lo_rect,
-            Rounding::same((lo_rect.width() * 0.5).min(inner_r)),
-            Color32::from_rgba_unmultiplied(track_lo.r(), track_lo.g(), track_lo.b(), 125),
-        );
-        painter.rect_stroke(
-            pill_rect,
-            Rounding::same(inner_r),
-            Stroke::new(
-                (0.9 * scale).max(0.75),
-                Color32::from_rgba_unmultiplied(track_rim.r(), track_rim.g(), track_rim.b(), 135),
-            ),
-        );
-
-        // 4. Sculpted 3D dark-emerald dome thumb cap at UP or DOWN pole
-        let thumb_r = (pill_w * 0.39).max(5.5);
-        let thumb_travel = (pill_h * 0.5 - thumb_r - 2.5 * scale).max(4.0);
-        let thumb_cy = if is_up {
-            control_cy - thumb_travel
+        // Rocker body occupies 200/224 of the square sprite -> scale sprite by 1.15x pill_h so
+        // the physical rocker fills `pill_h` height cleanly with full cast shadow.
+        let sprite_sz = (pill_h * 1.16).max(36.0);
+        let sprite_rect = Rect::from_center_size(Pos2::new(cx, control_cy), Vec2::splat(sprite_sz));
+        let tint = if bypassed_off {
+            Color32::from_rgb(138, 144, 130)
+        } else if resp.hovered() {
+            Color32::from_rgb(255, 255, 255)
         } else {
-            control_cy + thumb_travel
+            Color32::from_rgb(245, 245, 245)
         };
-        let thumb_c = Pos2::new(cx, thumb_cy);
-
-        // Cast shadow from thumb onto lime track
-        painter.circle_filled(
-            thumb_c + Vec2::new(0.0, 2.2 * scale),
-            thumb_r * 1.02,
-            Color32::from_black_alpha(120),
-        );
-        // Outer dark-olive metallic rim
-        painter.circle_filled(
-            thumb_c,
-            thumb_r,
-            if bypassed_off {
-                Color32::from_rgb(0x1E, 0x22, 0x16)
-            } else {
-                Color32::from_rgb(0x23, 0x42, 0x03)
-            },
-        );
-        // Inner dome body (offset slightly up-left for 3D convexity)
-        painter.circle_filled(
-            thumb_c - Vec2::new(0.5 * scale, 0.7 * scale),
-            thumb_r * 0.78,
-            if bypassed_off {
-                Color32::from_rgb(0x2F, 0x36, 0x22)
-            } else {
-                Color32::from_rgb(0x3D, 0x6D, 0x05)
-            },
-        );
-        // Specular dome highlight dot on top-left
-        painter.circle_filled(
-            thumb_c - Vec2::new(thumb_r * 0.28, thumb_r * 0.30),
-            thumb_r * 0.28,
-            Color32::from_rgba_unmultiplied(215, 255, 130, if bypassed_off { 40 } else { 115 }),
-        );
-        // Subtle crisp rim stroke around thumb cap
-        painter.circle_stroke(
-            thumb_c,
-            thumb_r,
-            Stroke::new(
-                (0.9 * scale).max(0.75),
-                Color32::from_rgba_unmultiplied(15, 24, 5, 185),
-            ),
+        paint_textured_rect_uv(
+            painter,
+            self.plates.id(plate_id),
+            sprite_rect,
+            Rect::from_min_max(Pos2::new(0.0, 0.0), Pos2::new(1.0, 1.0)),
+            tint,
         );
 
         if resp.has_focus() {
             painter.rect_stroke(
-                outer_rect.expand(2.5),
-                Rounding::same(outer_r + 2.5),
+                pill_rect.expand(3.5),
+                Rounding::same(5.0),
                 Stroke::new(1.5_f32, ACID_LIME_BRIGHT.to_color32()),
             );
         }

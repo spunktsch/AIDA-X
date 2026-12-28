@@ -703,12 +703,8 @@ public struct AidaComp3BatSwitch: View {
             && !(isOnOffSwitch && !isUp)
             && !(isEqSwitch && viewModel.isBlockBypassed(.eq))
 
-        let pillH = max(switchSize, 28.0)
-        let pillW = max(pillH * 0.46, 15.0)
-        let innerW = max(pillW - 5.0, 10.0)
-        let innerH = max(pillH - 5.0, 20.0)
-        let thumbD = max(innerW - 2.0, 8.0)
-        let travelY = (innerH - thumbD) * 0.5 - 1.5
+        let rockerH = max(switchSize, 28.0)
+        let spriteSz = rockerH * 1.16
 
         Button {
             AidaHaptics.lightTap()
@@ -722,91 +718,14 @@ public struct AidaComp3BatSwitch: View {
                         .lineLimit(1)
                 }
 
-                // 3D Recessed Bezel + Glossy Acid-Lime Track + Sculpted Dark-Emerald Dome Thumb
-                ZStack {
-                    // Outer recessed dark metallic housing
-                    Capsule()
-                        .fill(
-                            LinearGradient(
-                                colors: [
-                                    Color(red: 0x0A / 255.0, green: 0x0B / 255.0, blue: 0x09 / 255.0),
-                                    Color(red: 0x1D / 255.0, green: 0x1F / 255.0, blue: 0x1A / 255.0)
-                                ],
-                                startPoint: .top,
-                                endPoint: .bottom
-                            )
-                        )
-                        .overlay(
-                            Capsule()
-                                .strokeBorder(
-                                    LinearGradient(
-                                        colors: [Color.black.opacity(0.85), Color.white.opacity(0.18)],
-                                        startPoint: .top,
-                                        endPoint: .bottom
-                                    ),
-                                    lineWidth: 1.2
-                                )
-                        )
-                        .frame(width: pillW, height: pillH)
-                        .shadow(color: .black.opacity(0.75), radius: 3, x: 0, y: 2)
-
-                    // Glossy Acid-Lime vertical track (or dimmed olive when BYP)
-                    Capsule()
-                        .fill(
-                            LinearGradient(
-                                colors: trackLit
-                                    ? [
-                                        Color(red: 0xB8 / 255.0, green: 0xFF / 255.0, blue: 0x14 / 255.0),
-                                        Color(red: 0x7A / 255.0, green: 0xC8 / 255.0, blue: 0x02 / 255.0),
-                                        Color(red: 0x4E / 255.0, green: 0x86 / 255.0, blue: 0x00 / 255.0)
-                                    ]
-                                    : [
-                                        Color(red: 0x3D / 255.0, green: 0x4E / 255.0, blue: 0x1B / 255.0),
-                                        Color(red: 0x26 / 255.0, green: 0x31 / 255.0, blue: 0x10 / 255.0)
-                                    ],
-                                startPoint: .leading,
-                                endPoint: .trailing
-                            )
-                        )
-                        .overlay(
-                            Capsule()
-                                .strokeBorder(
-                                    trackLit ? Color.white.opacity(0.32) : Color.black.opacity(0.45),
-                                    lineWidth: 0.8
-                                )
-                        )
-                        .frame(width: innerW, height: innerH)
-                        .shadow(color: trackLit ? AidaTheme.acidLimeFocus.opacity(0.28) : .clear, radius: 4, x: 0, y: 0)
-
-                    // Sculpted 3D Dark-Emerald Dome Thumb Cap
-                    Circle()
-                        .fill(
-                            RadialGradient(
-                                colors: [
-                                    Color(red: 0x3F / 255.0, green: 0x5E / 255.0, blue: 0x1D / 255.0),
-                                    Color(red: 0x16 / 255.0, green: 0x23 / 255.0, blue: 0x0B / 255.0),
-                                    Color(red: 0x0A / 255.0, green: 0x10 / 255.0, blue: 0x05 / 255.0)
-                                ],
-                                center: .init(x: 0.35, y: 0.28),
-                                startRadius: 0.5,
-                                endRadius: thumbD * 0.65
-                            )
-                        )
-                        .overlay(
-                            Circle()
-                                .strokeBorder(
-                                    LinearGradient(
-                                        colors: [Color.white.opacity(0.42), Color.black.opacity(0.65)],
-                                        startPoint: .topLeading,
-                                        endPoint: .bottomTrailing
-                                    ),
-                                    lineWidth: 1.0
-                                )
-                        )
-                        .frame(width: thumbD, height: thumbD)
-                        .shadow(color: .black.opacity(0.65), radius: 2, x: 0, y: 1.5)
-                        .offset(y: isUp ? -travelY : travelY)
-                }
+                // Matte-Black CNC Mini Rocker Switch with Active-Pole Neon-Lime LED Bar (`bat-switch-up` / `bat-switch-down`)
+                Image(uiImage: AidaTheme.plateUIImage(isUp ? .batSwitchUp : .batSwitchDown))
+                    .resizable()
+                    .interpolation(.high)
+                    .frame(width: spriteSz, height: spriteSz)
+                    .saturation(trackLit ? 1.0 : 0.25)
+                    .brightness(trackLit ? 0.0 : -0.14)
+                    .frame(width: max(rockerH * 0.68, 22.0), height: rockerH)
 
                 if showPoleLabels {
                     Text(bottomPoleLabel)
