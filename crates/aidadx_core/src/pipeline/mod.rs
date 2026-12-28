@@ -31,6 +31,7 @@ pub mod outputs;
 pub mod oversampling;
 pub mod params;
 pub mod reverb;
+pub mod reverb2;
 pub mod spatial;
 #[doc(hidden)]
 pub mod test_models;
@@ -95,6 +96,12 @@ pub use reverb::{
     REVERB_FREEZE_ID, REVERB_HICUT_ID, REVERB_LOCUT_ID, REVERB_MIX_ID, REVERB_MODE_ID,
     REVERB_MOD_DEPTH_ID, REVERB_MOD_RATE_ID, REVERB_PARAMETERS, REVERB_PARAM_COUNT,
     REVERB_PREDELAY_ID, REVERB_SIZE_ID, REVERB_TRAILS_ID,
+};
+pub use reverb2::{
+    Reverb2Engine, Reverb2ParamId, Reverb2Params, TajMahalPreset, REVERB2_BYPASS_ID,
+    REVERB2_CHORUS_DEPTH_ID, REVERB2_CHORUS_FEEDBACK_ID, REVERB2_CHORUS_SPEED_ID,
+    REVERB2_DECAY_ID, REVERB2_DIFFUSION_ID, REVERB2_MIX_ID, REVERB2_PARAMETERS,
+    REVERB2_PARAM_COUNT, REVERB2_PREDELAY_ID, REVERB2_TRAILS_ID, REVERB2_VINTAGE_ID,
 };
 pub use spatial::{
     SpatialIrParamId, SpatialIrParams, IR1_ANGLE_ID, IR1_AXES_ID, IR1_DIST_ID, IR1_POS_ID,

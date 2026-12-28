@@ -8,6 +8,8 @@ members = [
     "crates/aidadx_cli",
     "crates/aidadx_train_client",
     "crates/aidadx_rtneural",
+    "crates/aidadx_aether",
+    "crates/aidadx_tajmahal",
     "crates/aidadx_web_dsp",
     "crates/aidadx_web",
     "xtask",

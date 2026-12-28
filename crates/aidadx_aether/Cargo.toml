@@ -1,0 +1,13 @@
+[package]
+name = "aidadx_aether"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "FFI wrapper around the vendored MIT-licensed Dougal-s/Aether C++ algorithmic reverb DSP"
+build = "build.rs"
+links = "aidadx_aether_shim"
+
+[dependencies]
+
+[build-dependencies]
+cc = { version = "1", features = ["parallel"] }

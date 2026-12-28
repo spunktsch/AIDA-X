@@ -81,6 +81,7 @@ pub struct EngineOutputs {
     delay_tail_level: AtomicF32,
     /// Linear reverb tail energy level for UI pill glow (`TICKET-030`).
     reverb_tail_level: AtomicF32,
+    reverb2_tail_level: AtomicF32,
     /// `kParameterIRMic1Type` (`94`): `0 = None`, `1 = SM57`, `2 = R121`, `3 = AKG414`, `4 = Other`.
     pub ir_mic1_type: AtomicU32,
     /// `kParameterIRMic2Type` (`95`): `0 = None`, `1 = SM57`, `2 = R121`, `3 = AKG414`, `4 = Other`.
@@ -107,6 +108,7 @@ impl EngineOutputs {
             tuner: AtomicTunerTelemetry::new(),
             delay_tail_level: AtomicF32::new(0.0),
             reverb_tail_level: AtomicF32::new(0.0),
+            reverb2_tail_level: AtomicF32::new(0.0),
             ir_mic1_type: AtomicU32::new(0),
             ir_mic2_type: AtomicU32::new(0),
             ir1_axes: AtomicU32::new(0),
@@ -232,6 +234,23 @@ impl EngineOutputs {
             0.0
         };
         self.reverb_tail_level.store(sanitized, Ordering::Relaxed);
+    }
+
+    /// Returns the latest linear Reverb 2 (Taj Mahal) tail energy level (`>= 0.0`).
+    #[inline]
+    pub fn reverb2_tail_level(&self) -> f32 {
+        self.reverb2_tail_level.load(Ordering::Relaxed)
+    }
+
+    /// Publishes the latest linear Reverb 2 (Taj Mahal) tail energy level (RT-safe).
+    #[inline]
+    pub fn set_reverb2_tail_level(&self, level: f32) {
+        let sanitized = if level.is_finite() && level > 0.0 {
+            level
+        } else {
+            0.0
+        };
+        self.reverb2_tail_level.store(sanitized, Ordering::Relaxed);
     }
 
     /// Returns the active Spatial IR Mic 1 type (`IrMicType::None` when not in spatial mode).

@@ -1,0 +1,13 @@
+[package]
+name = "aidadx_tajmahal"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "FFI wrapper around the vendored MIT-licensed Kiwooky/NHE-Taj-Mahal C++ chorused Dattorro hall reverb DSP"
+build = "build.rs"
+links = "aidadx_tajmahal_shim"
+
+[dependencies]
+
+[build-dependencies]
+cc = { version = "1", features = ["parallel"] }

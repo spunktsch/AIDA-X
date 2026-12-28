@@ -57,6 +57,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "aidadx_aether"
+version = "0.1.0"
+dependencies = [
+ "cc",
+]
+
+[[package]]
 name = "aidadx_cli"
 version = "0.1.0"
 dependencies = [
@@ -74,7 +81,9 @@ dependencies = [
 name = "aidadx_core"
 version = "0.1.0"
 dependencies = [
+ "aidadx_aether",
  "aidadx_rtneural",
+ "aidadx_tajmahal",
  "candle-core",
  "candle-nn",
  "claxon",
@@ -138,6 +147,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "aidadx_tajmahal"
+version = "0.1.0"
+dependencies = [
+ "cc",
+]
+
+[[package]]
 name = "aidadx_train_client"
 version = "0.1.0"
 dependencies = [
@@ -164,6 +180,8 @@ dependencies = [
  "egui-wgpu",
  "png",
  "pollster",
+ "serde",
+ "serde_json",
  "tempfile",
  "ttf-parser 0.24.1",
  "usvg",
