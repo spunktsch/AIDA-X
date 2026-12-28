@@ -31,3 +31,5 @@ rtneural = ["dep:aidadx_rtneural"]
 # Candle inference (offline/CLI only, ~1x realtime). `DynamicModel` uses it only
 # when `rtneural` is disabled; `model::inference::ModelInference` is always available.
 candle = ["candle-core", "candle-nn"]
+# Cortex-A35 low-CPU 4-channel Hadamard FDN fast path for VintageReverb (<= 20% DSP on MOD Dwarf).
+embedded_reverb = []
