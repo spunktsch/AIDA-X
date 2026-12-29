@@ -24,3 +24,8 @@ rust-version = "1.75"
 nih_plug = { path = "vendor/nih-plug" }
 nih_plug_derive = { path = "vendor/nih-plug/nih_plug_derive" }
 nih_plug_xtask = { path = "vendor/nih-plug/nih_plug_xtask" }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1

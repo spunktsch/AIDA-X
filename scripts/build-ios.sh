@@ -38,7 +38,7 @@ for req_target in aarch64-apple-ios aarch64-apple-ios-sim; do
     fi
 done
 
-cargo build --release --locked -p aidadx_ios --target aarch64-apple-ios
+RUSTFLAGS="-C target-cpu=apple-a12" cargo build --release --locked -p aidadx_ios --target aarch64-apple-ios
 cargo build --release --locked -p aidadx_ios --target aarch64-apple-ios-sim
 
 SIM_LIB="target/aarch64-apple-ios-sim/release/libaidadx_ios.a"

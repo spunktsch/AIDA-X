@@ -67,6 +67,10 @@ fn main() {
             .flag_if_supported("-fno-math-errno")
             .flag_if_supported("-fno-trapping-math")
             .flag_if_supported("-ffp-contract=fast");
+        if target == "aarch64-apple-ios" {
+            // iOS 17.0 minimum hardware is Apple A12 Bionic (ARMv8.3-A + NEON FP16/FMA).
+            build.flag_if_supported("-mcpu=apple-a12");
+        }
     }
 
     if target.contains("msvc") {
