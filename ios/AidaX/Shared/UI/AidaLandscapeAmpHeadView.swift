@@ -157,14 +157,17 @@ public struct AidaLandscapeAmpHeadView: View {
                 .lineLimit(1)
                 .minimumScaleFactor(0.75)
 
-            // CPU Label + Segmented Meter Bar
+            // CPU Label + Segmented Meter Bar + Live %
             HStack(spacing: geom.ultraCompact ? 3 : 5) {
                 Text("CPU")
                     .font(AidaTheme.compactSilkscreenFont(layout.uiFontPx(0.0072), weight: .semibold))
                     .foregroundStyle(AidaTheme.silkscreenMuted)
                     .fixedSize()
-                AidaLiveCpuMeterBar(telemetry: viewModel.telemetry)
-                    .frame(width: geom.cpuBarRect.width, height: geom.cpuBarRect.height)
+                AidaLiveCpuMeterBar(
+                    telemetry: viewModel.telemetry,
+                    barWidth: geom.cpuBarRect.width,
+                    showPercent: !geom.ultraCompact
+                )
             }
             .layoutPriority(1)
 

@@ -1032,13 +1032,42 @@ public struct AidaComp3SegmentedMeter: View {
 /// Isolated 60 Hz CPU load meter bar — observes ONLY `AidaTelemetryState`.
 public struct AidaLiveCpuMeterBar: View {
     @ObservedObject public var telemetry: AidaTelemetryState
+    public var barWidth: CGFloat
+    public var showPercent: Bool
 
-    public init(telemetry: AidaTelemetryState) {
+    public init(
+        telemetry: AidaTelemetryState,
+        barWidth: CGFloat = 36,
+        showPercent: Bool = true
+    ) {
         self.telemetry = telemetry
+        self.barWidth = barWidth
+        self.showPercent = showPercent
     }
 
     public var body: some View {
-        AidaComp3CpuMeterBar(cpuLoadNorm: telemetry.cpuLoadNorm)
+        let pct = telemetry.cpuLoadNorm * 100.0
+        let pctText: String = {
+            if telemetry.cpuLoadNorm <= 0.0005 { return "0%" }
+            if pct < 1.0 { return "<1%" }
+            return "\(Int(pct.rounded()))%"
+        }()
+        let textColor: Color = telemetry.cpuLoadNorm > 0.85
+            ? AidaTheme.meterRed
+            : (telemetry.cpuLoadNorm > 0.65 ? AidaTheme.meterYellow : AidaTheme.silkscreenIvory)
+
+        HStack(spacing: 4) {
+            AidaComp3CpuMeterBar(cpuLoadNorm: telemetry.cpuLoadNorm)
+                .frame(width: barWidth, height: 9)
+            if showPercent {
+                Text(pctText)
+                    .font(AidaTheme.compactMonoFont(9.5))
+                    .monospacedDigit()
+                    .foregroundStyle(telemetry.cpuLoadNorm > 0.0005 ? textColor : AidaTheme.silkscreenMuted)
+                    .lineLimit(1)
+                    .fixedSize()
+            }
+        }
     }
 }
 
@@ -1098,27 +1127,33 @@ public struct AidaComp3CpuMeterBar: View {
     }
 
     public var body: some View {
-        let clamped = CGFloat(min(max(cpuLoadNorm, 0.0), 1.0))
-        let fillColor: Color = cpuLoadNorm > 0.85
-            ? AidaTheme.meterRed
-            : (cpuLoadNorm > 0.65 ? AidaTheme.meterYellow : AidaTheme.meterGreen)
+        let clamped = min(max(cpuLoadNorm, 0.0), 1.0)
+        // Mild sqrt curve on the 8-segment LED bar so low DSP loads (1%–15% on Apple Silicon)
+        // are clearly legible while high loads (>65% yellow, >85% red) still warn accurately.
+        let segments = 8
+        let litSegments: Int = {
+            if clamped <= 0.0005 { return 0 }
+            let visual = sqrt(Double(clamped))
+            return min(segments, max(1, Int((visual * Double(segments)).rounded(.up))))
+        }()
 
-        GeometryReader { geo in
-            let innerW = max(geo.size.width - 2.0, 0)
-            ZStack(alignment: .leading) {
-                RoundedRectangle(cornerRadius: 2)
-                    .fill(AidaTheme.stageObsidian)
-                    .overlay(RoundedRectangle(cornerRadius: 2).strokeBorder(AidaTheme.barBorder, lineWidth: 1))
-
-                if clamped > 0.01 {
-                    RoundedRectangle(cornerRadius: 1)
-                        .fill(fillColor)
-                        .frame(width: max(innerW * clamped, 1.5), height: max(geo.size.height - 2.0, 1.5))
-                        .padding(1)
-                }
+        HStack(spacing: 1.5) {
+            ForEach(0..<segments, id: \.self) { idx in
+                let isLit = idx < litSegments
+                let segColor: Color = {
+                    if !isLit { return AidaTheme.meterUnlit }
+                    if idx >= 7 { return AidaTheme.meterRed }
+                    if idx >= 5 { return AidaTheme.meterYellow }
+                    return AidaTheme.meterGreen
+                }()
+                RoundedRectangle(cornerRadius: 1)
+                    .fill(segColor)
             }
         }
-        .accessibilityLabel("CPU load \(Int((cpuLoadNorm * 100).rounded())) percent")
+        .padding(1.5)
+        .background(AidaTheme.stageObsidian, in: RoundedRectangle(cornerRadius: 2))
+        .overlay(RoundedRectangle(cornerRadius: 2).strokeBorder(AidaTheme.barBorder, lineWidth: 1))
+        .accessibilityLabel("CPU load \(Int((clamped * 100).rounded())) percent")
     }
 }
 

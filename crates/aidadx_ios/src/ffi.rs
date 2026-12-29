@@ -663,6 +663,9 @@ pub struct AidaIosGraph {
     ui_meters: Mutex<(MeterBallistics, MeterBallistics)>,
     tuner_poller: Mutex<IosTunerPoller>,
     cpu_load_bits: AtomicU32,
+    cpu_peak_bits: AtomicU32,
+    render_blocks: AtomicU64,
+    last_polled_render_blocks: AtomicU64,
     last_block_size: AtomicU32,
 }
 
@@ -1098,6 +1101,9 @@ pub extern "C" fn aidadx_ios_graph_create(
             sample_rate: safe_sr,
         }),
         cpu_load_bits: AtomicU32::new(0.0_f32.to_bits()),
+        cpu_peak_bits: AtomicU32::new(0.0_f32.to_bits()),
+        render_blocks: AtomicU64::new(0),
+        last_polled_render_blocks: AtomicU64::new(0),
         last_block_size: AtomicU32::new(safe_block as u32),
     };
 
@@ -1243,15 +1249,29 @@ pub unsafe extern "C" fn aidadx_ios_graph_process_stereo(
     }
 
     this.last_block_size.store(frames, Ordering::Relaxed);
+    this.render_blocks.fetch_add(1, Ordering::Relaxed);
     let sr = f64::from_bits(this.params.sample_rate_bits.load(Ordering::Relaxed)).max(8_000.0);
     let budget_secs = (frames as f64) / sr;
     if budget_secs > 0.0 {
         let inst = (t0.elapsed().as_secs_f64() / budget_secs).clamp(0.0, 1.0) as f32;
-        let prev = f32::from_bits(this.cpu_load_bits.load(Ordering::Relaxed));
-        let prev_safe = if prev.is_finite() { prev } else { 0.0 };
-        let smoothed = ((prev_safe * 7.0 + inst) / 8.0).clamp(0.0, 1.0);
-        this.cpu_load_bits
-            .store(smoothed.to_bits(), Ordering::Relaxed);
+        // Wait-free atomic peak latch so 60 Hz UI telemetry captures true DSP peaks
+        // across all audio callbacks since the previous poll (zero allocations).
+        let mut cur_bits = this.cpu_peak_bits.load(Ordering::Relaxed);
+        loop {
+            let cur = f32::from_bits(cur_bits);
+            if cur.is_finite() && cur >= inst {
+                break;
+            }
+            match this.cpu_peak_bits.compare_exchange_weak(
+                cur_bits,
+                inst.to_bits(),
+                Ordering::Relaxed,
+                Ordering::Relaxed,
+            ) {
+                Ok(_) => break,
+                Err(actual) => cur_bits = actual,
+            }
+        }
     }
 }
 
@@ -1469,7 +1489,36 @@ pub unsafe extern "C" fn aidadx_ios_graph_poll_telemetry(
 
     let transport = this.transport.current_context();
     let drums = this.outputs.drums().take_snapshot();
-    let cpu_load_norm = f32::from_bits(this.cpu_load_bits.load(Ordering::Relaxed)).clamp(0.0, 1.0);
+    let cur_blocks = this.render_blocks.load(Ordering::Relaxed);
+    let prev_blocks = this
+        .last_polled_render_blocks
+        .swap(cur_blocks, Ordering::Relaxed);
+    let peak = f32::from_bits(
+        this.cpu_peak_bits
+            .swap(0.0_f32.to_bits(), Ordering::Relaxed),
+    );
+    let prev_cpu = f32::from_bits(this.cpu_load_bits.load(Ordering::Relaxed));
+    let prev_safe = if prev_cpu.is_finite() {
+        prev_cpu.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let cpu_load_norm = if cur_blocks != prev_blocks {
+        let sample = if peak.is_finite() {
+            peak.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        // Fast attack (0.35) to catch DSP spikes, smooth release (0.10) for legible 60 Hz display.
+        let alpha = if sample >= prev_safe { 0.35 } else { 0.10 };
+        (prev_safe + alpha * (sample - prev_safe)).clamp(0.0, 1.0)
+    } else {
+        // Audio engine stopped/paused: decay cleanly to zero.
+        let decayed = prev_safe * 0.85;
+        if decayed < 0.001 { 0.0 } else { decayed }
+    };
+    this.cpu_load_bits
+        .store(cpu_load_norm.to_bits(), Ordering::Relaxed);
     let block_size = this.last_block_size.load(Ordering::Relaxed);
 
     let snap = AidaIosTelemetrySnapshot {

@@ -667,8 +667,8 @@ public struct AidaStageLayout: Equatable {
         let gearH = min(slotH * 0.88, btnH)
         let resetRect = CGRect(x: rightEdge - gearW, y: cy - gearH * 0.5, width: gearW, height: gearH)
 
-        let cpuBarW: CGFloat = ultraCompact ? 16.0 : (compactHeader ? 22.0 : max(w * 0.024, 26.0))
-        let cpuBarH: CGFloat = max(h * 0.16, 6.0)
+        let cpuBarW: CGFloat = ultraCompact ? 26.0 : (compactHeader ? 34.0 : max(w * 0.032, 38.0))
+        let cpuBarH: CGFloat = max(h * 0.22, 8.0)
         let cpuGap: CGFloat = ultraCompact ? 4.0 : (compactHeader ? 5.0 : w * 0.008)
         let cpuBarRect = CGRect(
             x: resetRect.minX - cpuGap - cpuBarW,
