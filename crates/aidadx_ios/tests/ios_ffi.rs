@@ -388,7 +388,7 @@ fn ffi_stereo_render_custom_file_loading_meters_and_fullstate_json_round_trip() 
 fn extended_param_descriptors_enums_and_scaling_cover_ids_24_to_107() {
     let ext_count = aidadx_ios_extended_param_count();
     assert_eq!(ext_count as usize, EXTENDED_PARAM_COUNT);
-    assert_eq!(ext_count, 80);
+    assert_eq!(ext_count, 81);
     assert_eq!(EXTENDED_PARAM_IDS[0], EXTENDED_PARAM_FIRST_ID);
     assert_eq!(*EXTENDED_PARAM_IDS.last().unwrap(), EXTENDED_PARAM_LAST_ID);
 

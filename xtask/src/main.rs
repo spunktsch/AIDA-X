@@ -524,6 +524,14 @@ fn bundle_macos_au_component(
     let bin_dst = macos_dir.join(PLUGIN_NAME);
     install_binary(cdylib_paths, &bin_dst, runner)?;
 
+    // Bundle AVL acoustic drum kits (`files/drums/`) into `AIDA-X.component/Contents/Resources/drums/`
+    // when present in the repository root so AU hosts load `AVL Tiny Black Pearl` as default.
+    let drums_src = Path::new("files").join("drums");
+    if drums_src.is_dir() {
+        let drums_dst = contents_dir.join("Resources").join("drums");
+        copy_dir_recursive(&drums_src, &drums_dst)?;
+    }
+
     if cfg!(target_os = "macos") {
         let sign_args = [
             OsStr::new("--force"),
@@ -539,6 +547,30 @@ fn bundle_macos_au_component(
         }
     }
 
+    Ok(())
+}
+
+fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<()> {
+    fs::create_dir_all(dst)
+        .with_context(|| format!("Could not create '{}'", dst.display()))?;
+    for entry in fs::read_dir(src)
+        .with_context(|| format!("Could not read '{}'", src.display()))?
+    {
+        let entry = entry?;
+        let src_path = entry.path();
+        let dst_path = dst.join(entry.file_name());
+        if src_path.is_dir() {
+            copy_dir_recursive(&src_path, &dst_path)?;
+        } else if src_path.is_file() {
+            fs::copy(&src_path, &dst_path).with_context(|| {
+                format!(
+                    "Could not copy '{}' to '{}'",
+                    src_path.display(),
+                    dst_path.display()
+                )
+            })?;
+        }
+    }
     Ok(())
 }
 

@@ -64,8 +64,8 @@ use serde::{Deserialize, Serialize};
 
 /// First canonical extended parameter ID (`GATE_BYPASS_ID`).
 pub const EXTENDED_PARAM_FIRST_ID: u32 = 24;
-/// Last canonical extended parameter ID (`REVERB2_TRAILS_ID`).
-pub const EXTENDED_PARAM_LAST_ID: u32 = REVERB2_TRAILS_ID;
+/// Last canonical extended parameter ID (`DRUM_GLUE_ID`).
+pub const EXTENDED_PARAM_LAST_ID: u32 = aidadx_core::pipeline::DRUM_GLUE_ID;
 /// Total number of extended DSP/FX parameters (`11 + 5 + 16 + 20 + 1 + 10 + 7 + 10 = 80`).
 pub const EXTENDED_PARAM_COUNT: usize = GATE_PARAM_COUNT
     + TUNER_PARAM_COUNT

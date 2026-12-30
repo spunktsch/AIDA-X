@@ -187,6 +187,16 @@ pub fn find_bundled_drums_dir() -> Option<PathBuf> {
             candidates.push(PathBuf::from(env_dir));
         }
     }
+    // On macOS/Linux plugin hosts (AU .component, VST3, CLAP), resolve this shared library's
+    // own bundle `Contents/Resources/drums` rather than the host DAW executable's directory.
+    #[cfg(unix)]
+    if let Some(lib_dir) = current_module_dir() {
+        candidates.push(lib_dir.join("drums"));
+        if let Some(contents_dir) = lib_dir.parent() {
+            candidates.push(contents_dir.join("Resources").join("drums"));
+            candidates.push(contents_dir.join("Resources").join("files").join("drums"));
+        }
+    }
     if let Ok(exe) = std::env::current_exe() {
         if let Some(exe_dir) = exe.parent() {
             candidates.push(exe_dir.join("drums"));
@@ -206,6 +216,33 @@ pub fn find_bundled_drums_dir() -> Option<PathBuf> {
         }
     }
     None
+}
+
+#[cfg(unix)]
+fn current_module_dir() -> Option<PathBuf> {
+    #[repr(C)]
+    struct DlInfo {
+        dli_fname: *const std::ffi::c_char,
+        dli_fbase: *mut std::ffi::c_void,
+        dli_sname: *const std::ffi::c_char,
+        dli_saddr: *mut std::ffi::c_void,
+    }
+    extern "C" {
+        fn dladdr(addr: *const std::ffi::c_void, info: *mut DlInfo) -> std::ffi::c_int;
+    }
+    let mut info = DlInfo {
+        dli_fname: std::ptr::null(),
+        dli_fbase: std::ptr::null_mut(),
+        dli_sname: std::ptr::null(),
+        dli_saddr: std::ptr::null_mut(),
+    };
+    let ok = unsafe { dladdr(current_module_dir as *const std::ffi::c_void, &mut info) };
+    if ok == 0 || info.dli_fname.is_null() {
+        return None;
+    }
+    let cstr = unsafe { std::ffi::CStr::from_ptr(info.dli_fname) };
+    let path = PathBuf::from(cstr.to_str().ok()?);
+    path.parent().map(Path::to_path_buf)
 }
 
 fn dir_contains_aidax_kit(dir: &Path) -> bool {

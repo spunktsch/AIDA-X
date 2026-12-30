@@ -1360,7 +1360,7 @@ fn au_plugin_factory_passes_auval_lifecycle_formats_parameters_render_and_state(
         //    `40..=55` Delay writable, `56..=75` Reverb writable, `77..=86` Drums writable,
         //    `87..=93` Spatial IR writable; slot `76` reserved for `OVERSAMPLING_ID`).
         let mut param_ids = [0u32; AU_TOTAL_PARAMETERS];
-        assert_eq!(AU_TOTAL_PARAMETERS, 93);
+        assert_eq!(AU_TOTAL_PARAMETERS, 104);
         let mut list_sz = mem::size_of_val(&param_ids) as u32;
         assert_eq!(
             get_prop(
@@ -1404,7 +1404,7 @@ fn au_plugin_factory_passes_auval_lifecycle_formats_parameters_render_and_state(
             }
         }
         let mut bad_val = 0.0f32;
-        for gap_id in [76u32, 94, 99] {
+        for gap_id in [76u32, 94, 109] {
             assert_eq!(
                 get_param(
                     self_ptr,
@@ -1904,7 +1904,7 @@ fn auv2_extended_params_round_trip_and_stereo_reverb_render() {
                 } else {
                     1.0
                 }
-            } else if desc.is_enum {
+            } else if desc.is_enum || id == aidadx_core::pipeline::REVERB2_DIFFUSION_ID {
                 desc.max
             } else {
                 (desc.min + desc.max) * 0.5
