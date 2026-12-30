@@ -234,6 +234,11 @@ impl StandaloneController {
 
         let mut ui_model = UiModel::new(Arc::clone(&outputs));
         ui_model.params = initial_params;
+        ui_model.drums.available_kits = crate::files::discover_bundled_drum_kits();
+        let initial_drum_meta = drum_bridge.ui_metadata_snapshot();
+        ui_model.drums.kit_name = initial_drum_meta.kit_name;
+        ui_model.drums.kit_ram_bytes = initial_drum_meta.kit_ram_bytes;
+        ui_model.drums.kit_ram_warning = initial_drum_meta.kit_ram_warning;
         ui_model.sample_rate_hz = 48_000;
         ui_model.block_size = restored_buffer_size;
         ui_model.cpu_load_norm = 0.0;
@@ -755,12 +760,16 @@ impl StandaloneController {
                     frame_snapshot = self.capture_audio_selection_snapshot();
                 }
                 DeferredStandaloneAction::OpenFileDialog(slot) => {
+                    let bundled_drums_dir = if matches!(slot, FileSlotKind::DrumKit) {
+                        crate::files::find_bundled_drums_dir()
+                    } else {
+                        None
+                    };
                     let initial_dir = match slot {
                         FileSlotKind::NeuralModel => self.last_model_dir.as_deref(),
                         FileSlotKind::CabinetIr => self.last_cabinet_dir.as_deref(),
-                        FileSlotKind::DrumMidi
-                        | FileSlotKind::DrumSample(_)
-                        | FileSlotKind::DrumKit => None,
+                        FileSlotKind::DrumKit => bundled_drums_dir.as_deref(),
+                        FileSlotKind::DrumMidi | FileSlotKind::DrumSample(_) => None,
                     };
                     if let Some(picked) = self.file_dialog_backend.pick_file(slot, initial_dir) {
                         self.apply_picked_file(slot, &picked);

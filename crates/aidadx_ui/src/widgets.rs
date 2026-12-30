@@ -11771,28 +11771,86 @@ fn draw_drum_bus_footer(
     let inner = rect.shrink2(Vec2::new(8.0, 5.0));
     let kit_cluster_w = (inner.width() * 0.24).clamp(174.0, 236.0);
 
-    // Left: Clipped Kit name + Load Kit / Starter buttons
+    // Left: Clickable Kit selector (bundled kits popup) + Load Kit / Starter buttons
     let kit_name_rect = Rect::from_min_size(
         inner.min,
         Vec2::new(kit_cluster_w, (inner.height() * 0.44).max(16.0)),
     );
-    let kit_label = format!("KIT: {}", model.drums.kit_name);
+    let has_kit_menu = model.drums.available_kits.len() > 1;
+    let kit_label = if has_kit_menu {
+        format!("KIT: {} ▾", model.drums.kit_name)
+    } else {
+        format!("KIT: {}", model.drums.kit_name)
+    };
+    let kit_resp = ui
+        .interact(
+            kit_name_rect,
+            Id::new("drum_kit_selector_btn"),
+            if has_kit_menu {
+                Sense::click()
+            } else {
+                Sense::hover()
+            },
+        )
+        .on_hover_text(format!(
+            "{} ({:.1} MB RAM){}",
+            model.drums.kit_name,
+            model.drums.kit_ram_mb(),
+            if has_kit_menu {
+                "\nClick to switch bundled drum kits"
+            } else {
+                ""
+            }
+        ));
+    if has_kit_menu && kit_resp.hovered() {
+        ui.painter().rect_filled(
+            kit_name_rect,
+            Rounding::same(3.0),
+            Color32::from_rgba_unmultiplied(154, 217, 79, 24),
+        );
+    }
     paint_clipped_text(
         ui,
         kit_name_rect,
-        Pos2::new(kit_name_rect.left(), kit_name_rect.center().y),
+        Pos2::new(kit_name_rect.left() + 2.0, kit_name_rect.center().y),
         Align2::LEFT_CENTER,
         &kit_label,
         font_mono(11.0),
-        SILKSCREEN_IVORY.to_color32(),
+        if has_kit_menu && kit_resp.hovered() {
+            ACID_LIME.to_color32()
+        } else {
+            SILKSCREEN_IVORY.to_color32()
+        },
     );
-    let _ = ui
-        .interact(kit_name_rect, Id::new("drum_kit_name_tip"), Sense::hover())
-        .on_hover_text(format!(
-            "{} ({:.1} MB RAM)",
-            model.drums.kit_name,
-            model.drums.kit_ram_mb()
-        ));
+    if has_kit_menu {
+        let kit_popup_id = Id::new("drum_kit_selector_popup");
+        if drum_btn_activated(ui, &kit_resp) {
+            ui.memory_mut(|m| m.toggle_popup(kit_popup_id));
+        }
+        let kits_snapshot = model.drums.available_kits.clone();
+        egui::popup_below_widget(
+            ui,
+            kit_popup_id,
+            &kit_resp,
+            egui::PopupCloseBehavior::CloseOnClick,
+            |menu_ui| {
+                menu_ui.set_min_width(kit_cluster_w.max(210.0));
+                for entry in &kits_snapshot {
+                    let is_sel = model.drums.kit_name == entry.display_name;
+                    if menu_ui
+                        .selectable_label(is_sel, &entry.display_name)
+                        .clicked()
+                    {
+                        if entry.state_value.eq_ignore_ascii_case("default") {
+                            model.restore_drum_starter_kit(sink);
+                        } else {
+                            sink.load_drum_kit(&entry.state_value);
+                        }
+                    }
+                }
+            },
+        );
+    }
 
     let btn_y = kit_name_rect.bottom() + 3.0;
     let btn_h = (inner.bottom() - btn_y).max(20.0);
@@ -11813,7 +11871,8 @@ fn draw_drum_bus_footer(
         sink.open_file_dialog(FileSlotKind::DrumKit);
     }
 
-    let is_starter_active = model.drums.kit_name == "AIDA-X Metal Starter"
+    let is_starter_active = (model.drums.kit_name == "AVL Tiny Black Pearl"
+        || model.drums.kit_name == "AIDA-X Metal Starter")
         && model
             .drums
             .config

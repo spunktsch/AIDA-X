@@ -629,6 +629,7 @@ impl EditorSession {
             poller.poll(&params, &outputs, &telemetry);
         }
         let mut ui_model = UiModel::new(Arc::clone(&outputs));
+        ui_model.drums.available_kits = crate::files::discover_bundled_drum_kits();
         load_folder_prefs_into_ui_model(&mut ui_model);
         let mut last_model_state = String::new();
         let mut last_cabinet_state = String::new();
@@ -674,6 +675,7 @@ impl EditorSession {
     ) -> Self {
         let (dialog_tx, dialog_rx) = mpsc::channel();
         let mut ui_model = UiModel::new(outputs);
+        ui_model.drums.available_kits = crate::files::discover_bundled_drum_kits();
         load_folder_prefs_into_ui_model(&mut ui_model);
         let mut last_model_state = String::new();
         let mut last_cabinet_state = String::new();
@@ -838,9 +840,8 @@ impl EditorSession {
                     .default_cabinet_dir
                     .as_deref()
                     .map(PathBuf::from),
-                FileSlotKind::DrumMidi | FileSlotKind::DrumSample(_) | FileSlotKind::DrumKit => {
-                    None
-                }
+                FileSlotKind::DrumKit => crate::files::find_bundled_drums_dir(),
+                FileSlotKind::DrumMidi | FileSlotKind::DrumSample(_) => None,
             }
         } else {
             Path::new(&current_state).parent().map(Path::to_path_buf)

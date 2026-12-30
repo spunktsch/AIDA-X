@@ -953,6 +953,8 @@ pub struct DrumUiState {
     pub paint_velocity: u8,
     /// Active kit display name (`"AIDA-X Metal Starter"` or loaded `.aidax-kit.json` name).
     pub kit_name: String,
+    /// Discovered selectable kits (starter kit + bundled `.aidax-kit.json` kits).
+    pub available_kits: Vec<FilePresetEntry>,
     /// Approximate loaded kit RAM footprint in bytes.
     pub kit_ram_bytes: usize,
     /// `true` when `kit_ram_bytes > DESKTOP_RAM_WARN_BYTES` (`256 MB`).
@@ -991,6 +993,10 @@ impl DrumUiState {
             drag_paint: None,
             paint_velocity: 115,
             kit_name: "AIDA-X Metal Starter".to_owned(),
+            available_kits: vec![FilePresetEntry {
+                display_name: "AIDA-X Metal Starter".to_owned(),
+                state_value: "default".to_owned(),
+            }],
             kit_ram_bytes: 16 * 1024 * 1024,
             kit_ram_warning: false,
             midi_filename: None,
