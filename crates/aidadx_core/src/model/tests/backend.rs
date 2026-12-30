@@ -366,7 +366,7 @@ fn throughput() {
 #[test]
 fn model_arch_all_v1_2_has_99_variants_matching_indices() {
     assert_eq!(ModelArch::ALL.len(), 54);
-    assert_eq!(ModelArch::ALL_V1_2.len(), 99);
+    assert_eq!(ModelArch::ALL_V1_2.len(), 102);
     for (idx, &arch) in ModelArch::ALL_V1_2.iter().enumerate() {
         let one_based = idx + 1;
         assert_eq!(arch.variant_index(), one_based);
@@ -378,13 +378,40 @@ fn model_arch_all_v1_2_has_99_variants_matching_indices() {
         } else if idx < 90 {
             assert!(arch.num_layers() == 2 || arch.num_layers() == 3);
             assert!(!arch.is_wavenet());
-        } else {
+        } else if idx < 99 {
             assert!(arch.is_wavenet());
             assert_eq!(arch.num_layers(), 0);
+        } else {
+            assert!(!arch.is_wavenet());
+            assert_eq!(arch.layer_type(), LayerType::Lstm);
+            assert_eq!(arch.hidden_size(), 48);
+            assert_eq!(arch.num_layers(), 1);
         }
     }
     assert_eq!(ModelArch::from_variant_index(0), None);
-    assert_eq!(ModelArch::from_variant_index(100), None);
+    assert_eq!(ModelArch::from_variant_index(100), Some(ModelArch::Lstm48_1));
+    assert_eq!(ModelArch::from_variant_index(101), Some(ModelArch::Lstm48_2));
+    assert_eq!(ModelArch::from_variant_index(102), Some(ModelArch::Lstm48_3));
+    assert_eq!(ModelArch::from_variant_index(103), None);
+}
+
+#[cfg(feature = "rtneural")]
+#[test]
+fn lstm_48_models_load_and_run_via_dynamic_model() {
+    let signal = test_signal(64);
+    for (input_size, expected_arch) in [
+        (1usize, ModelArch::Lstm48_1),
+        (2usize, ModelArch::Lstm48_2),
+        (3usize, ModelArch::Lstm48_3),
+    ] {
+        let json = model_json(LayerType::Lstm, 48, input_size, json!({"samplerate": 48_000.0}), 0x4800 + input_size as u64).to_string();
+        let mut model = DynamicModel::from_json(&json).expect("LSTM-48 should load");
+        assert_eq!(model.arch, expected_arch);
+        model.prepare_sample_rate(48_000.0);
+        let mut out = signal.clone();
+        model.process(&mut out, 0.5, 0.25).expect("LSTM-48 should process");
+        assert!(out.iter().all(|v| v.is_finite()));
+    }
 }
 
 #[cfg(feature = "rtneural")]

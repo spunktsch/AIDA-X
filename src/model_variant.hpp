@@ -148,6 +148,9 @@ using ModelType_LSTM_32_3 = RTNeural::ModelT<float, 3, 1, RTNeural::LSTMLayerT<f
 using ModelType_LSTM_40_1 = RTNeural::ModelT<float, 1, 1, RTNeural::LSTMLayerT<float, 1, 40, RTNeural::SampleRateCorrectionMode::CubicInterp, FastMathsProvider>, RTNeural::DenseT<float, 40, 1>>;
 using ModelType_LSTM_40_2 = RTNeural::ModelT<float, 2, 1, RTNeural::LSTMLayerT<float, 2, 40, RTNeural::SampleRateCorrectionMode::CubicInterp, FastMathsProvider>, RTNeural::DenseT<float, 40, 1>>;
 using ModelType_LSTM_40_3 = RTNeural::ModelT<float, 3, 1, RTNeural::LSTMLayerT<float, 3, 40, RTNeural::SampleRateCorrectionMode::CubicInterp, FastMathsProvider>, RTNeural::DenseT<float, 40, 1>>;
+using ModelType_LSTM_48_1 = RTNeural::ModelT<float, 1, 1, RTNeural::LSTMLayerT<float, 1, 48, RTNeural::SampleRateCorrectionMode::CubicInterp, FastMathsProvider>, RTNeural::DenseT<float, 48, 1>>;
+using ModelType_LSTM_48_2 = RTNeural::ModelT<float, 2, 1, RTNeural::LSTMLayerT<float, 2, 48, RTNeural::SampleRateCorrectionMode::CubicInterp, FastMathsProvider>, RTNeural::DenseT<float, 48, 1>>;
+using ModelType_LSTM_48_3 = RTNeural::ModelT<float, 3, 1, RTNeural::LSTMLayerT<float, 3, 48, RTNeural::SampleRateCorrectionMode::CubicInterp, FastMathsProvider>, RTNeural::DenseT<float, 48, 1>>;
 using ModelType_LSTM_64_1 = RTNeural::ModelT<float, 1, 1, RTNeural::LSTMLayerT<float, 1, 64, RTNeural::SampleRateCorrectionMode::CubicInterp, FastMathsProvider>, RTNeural::DenseT<float, 64, 1>>;
 using ModelType_LSTM_64_2 = RTNeural::ModelT<float, 2, 1, RTNeural::LSTMLayerT<float, 2, 64, RTNeural::SampleRateCorrectionMode::CubicInterp, FastMathsProvider>, RTNeural::DenseT<float, 64, 1>>;
 using ModelType_LSTM_64_3 = RTNeural::ModelT<float, 3, 1, RTNeural::LSTMLayerT<float, 3, 64, RTNeural::SampleRateCorrectionMode::CubicInterp, FastMathsProvider>, RTNeural::DenseT<float, 64, 1>>;
@@ -199,7 +202,7 @@ using ModelType_WaveNet_A2Nano_2 = WaveNetA2Nano<2>;
 using ModelType_WaveNet_A1_3 = WaveNetA1<3>;
 using ModelType_WaveNet_A2_3 = WaveNetA2<3>;
 using ModelType_WaveNet_A2Nano_3 = WaveNetA2Nano<3>;
-using ModelVariantType = std::variant<NullModel,ModelType_GRU_8_1,ModelType_GRU_8_2,ModelType_GRU_8_3,ModelType_GRU_12_1,ModelType_GRU_12_2,ModelType_GRU_12_3,ModelType_GRU_16_1,ModelType_GRU_16_2,ModelType_GRU_16_3,ModelType_GRU_20_1,ModelType_GRU_20_2,ModelType_GRU_20_3,ModelType_GRU_24_1,ModelType_GRU_24_2,ModelType_GRU_24_3,ModelType_GRU_32_1,ModelType_GRU_32_2,ModelType_GRU_32_3,ModelType_GRU_40_1,ModelType_GRU_40_2,ModelType_GRU_40_3,ModelType_GRU_64_1,ModelType_GRU_64_2,ModelType_GRU_64_3,ModelType_GRU_80_1,ModelType_GRU_80_2,ModelType_GRU_80_3,ModelType_LSTM_8_1,ModelType_LSTM_8_2,ModelType_LSTM_8_3,ModelType_LSTM_12_1,ModelType_LSTM_12_2,ModelType_LSTM_12_3,ModelType_LSTM_16_1,ModelType_LSTM_16_2,ModelType_LSTM_16_3,ModelType_LSTM_20_1,ModelType_LSTM_20_2,ModelType_LSTM_20_3,ModelType_LSTM_24_1,ModelType_LSTM_24_2,ModelType_LSTM_24_3,ModelType_LSTM_32_1,ModelType_LSTM_32_2,ModelType_LSTM_32_3,ModelType_LSTM_40_1,ModelType_LSTM_40_2,ModelType_LSTM_40_3,ModelType_LSTM_64_1,ModelType_LSTM_64_2,ModelType_LSTM_64_3,ModelType_LSTM_80_1,ModelType_LSTM_80_2,ModelType_LSTM_80_3,ModelType_GRU_8x2_1,ModelType_GRU_8x2_2,ModelType_GRU_8x2_3,ModelType_GRU_12x2_1,ModelType_GRU_12x2_2,ModelType_GRU_12x2_3,ModelType_GRU_16x2_1,ModelType_GRU_16x2_2,ModelType_GRU_16x2_3,ModelType_LSTM_8x2_1,ModelType_LSTM_8x2_2,ModelType_LSTM_8x2_3,ModelType_LSTM_12x2_1,ModelType_LSTM_12x2_2,ModelType_LSTM_12x2_3,ModelType_LSTM_16x2_1,ModelType_LSTM_16x2_2,ModelType_LSTM_16x2_3,ModelType_GRU_8x3_1,ModelType_GRU_8x3_2,ModelType_GRU_8x3_3,ModelType_GRU_12x3_1,ModelType_GRU_12x3_2,ModelType_GRU_12x3_3,ModelType_GRU_16x3_1,ModelType_GRU_16x3_2,ModelType_GRU_16x3_3,ModelType_LSTM_8x3_1,ModelType_LSTM_8x3_2,ModelType_LSTM_8x3_3,ModelType_LSTM_12x3_1,ModelType_LSTM_12x3_2,ModelType_LSTM_12x3_3,ModelType_LSTM_16x3_1,ModelType_LSTM_16x3_2,ModelType_LSTM_16x3_3,ModelType_WaveNet_A1_1,ModelType_WaveNet_A2_1,ModelType_WaveNet_A2Nano_1,ModelType_WaveNet_A1_2,ModelType_WaveNet_A2_2,ModelType_WaveNet_A2Nano_2,ModelType_WaveNet_A1_3,ModelType_WaveNet_A2_3,ModelType_WaveNet_A2Nano_3>;
+using ModelVariantType = std::variant<NullModel,ModelType_GRU_8_1,ModelType_GRU_8_2,ModelType_GRU_8_3,ModelType_GRU_12_1,ModelType_GRU_12_2,ModelType_GRU_12_3,ModelType_GRU_16_1,ModelType_GRU_16_2,ModelType_GRU_16_3,ModelType_GRU_20_1,ModelType_GRU_20_2,ModelType_GRU_20_3,ModelType_GRU_24_1,ModelType_GRU_24_2,ModelType_GRU_24_3,ModelType_GRU_32_1,ModelType_GRU_32_2,ModelType_GRU_32_3,ModelType_GRU_40_1,ModelType_GRU_40_2,ModelType_GRU_40_3,ModelType_GRU_64_1,ModelType_GRU_64_2,ModelType_GRU_64_3,ModelType_GRU_80_1,ModelType_GRU_80_2,ModelType_GRU_80_3,ModelType_LSTM_8_1,ModelType_LSTM_8_2,ModelType_LSTM_8_3,ModelType_LSTM_12_1,ModelType_LSTM_12_2,ModelType_LSTM_12_3,ModelType_LSTM_16_1,ModelType_LSTM_16_2,ModelType_LSTM_16_3,ModelType_LSTM_20_1,ModelType_LSTM_20_2,ModelType_LSTM_20_3,ModelType_LSTM_24_1,ModelType_LSTM_24_2,ModelType_LSTM_24_3,ModelType_LSTM_32_1,ModelType_LSTM_32_2,ModelType_LSTM_32_3,ModelType_LSTM_40_1,ModelType_LSTM_40_2,ModelType_LSTM_40_3,ModelType_LSTM_64_1,ModelType_LSTM_64_2,ModelType_LSTM_64_3,ModelType_LSTM_80_1,ModelType_LSTM_80_2,ModelType_LSTM_80_3,ModelType_GRU_8x2_1,ModelType_GRU_8x2_2,ModelType_GRU_8x2_3,ModelType_GRU_12x2_1,ModelType_GRU_12x2_2,ModelType_GRU_12x2_3,ModelType_GRU_16x2_1,ModelType_GRU_16x2_2,ModelType_GRU_16x2_3,ModelType_LSTM_8x2_1,ModelType_LSTM_8x2_2,ModelType_LSTM_8x2_3,ModelType_LSTM_12x2_1,ModelType_LSTM_12x2_2,ModelType_LSTM_12x2_3,ModelType_LSTM_16x2_1,ModelType_LSTM_16x2_2,ModelType_LSTM_16x2_3,ModelType_GRU_8x3_1,ModelType_GRU_8x3_2,ModelType_GRU_8x3_3,ModelType_GRU_12x3_1,ModelType_GRU_12x3_2,ModelType_GRU_12x3_3,ModelType_GRU_16x3_1,ModelType_GRU_16x3_2,ModelType_GRU_16x3_3,ModelType_LSTM_8x3_1,ModelType_LSTM_8x3_2,ModelType_LSTM_8x3_3,ModelType_LSTM_12x3_1,ModelType_LSTM_12x3_2,ModelType_LSTM_12x3_3,ModelType_LSTM_16x3_1,ModelType_LSTM_16x3_2,ModelType_LSTM_16x3_3,ModelType_WaveNet_A1_1,ModelType_WaveNet_A2_1,ModelType_WaveNet_A2Nano_1,ModelType_WaveNet_A1_2,ModelType_WaveNet_A2_2,ModelType_WaveNet_A2Nano_2,ModelType_WaveNet_A1_3,ModelType_WaveNet_A2_3,ModelType_WaveNet_A2Nano_3,ModelType_LSTM_48_1,ModelType_LSTM_48_2,ModelType_LSTM_48_3>;
 
 inline bool is_model_type_ModelType_GRU_8_1 (const nlohmann::json& model_json) {
     const auto& json_layers = model_json.at ("layers");
@@ -439,6 +442,21 @@ inline bool is_model_type_ModelType_LSTM_40_2 (const nlohmann::json& model_json)
 inline bool is_model_type_ModelType_LSTM_40_3 (const nlohmann::json& model_json) {
     const auto& json_layers = model_json.at ("layers");
     return json_layers.size() == 2 && json_layers.at (0).at ("type").get<std::string>() == "lstm" && json_layers.at (0).at ("shape").back().get<int>() == 40 && model_json.at ("in_shape").back().get<int>() == 3;
+}
+
+inline bool is_model_type_ModelType_LSTM_48_1 (const nlohmann::json& model_json) {
+    const auto& json_layers = model_json.at ("layers");
+    return json_layers.size() == 2 && json_layers.at (0).at ("type").get<std::string>() == "lstm" && json_layers.at (0).at ("shape").back().get<int>() == 48 && model_json.at ("in_shape").back().get<int>() == 1;
+}
+
+inline bool is_model_type_ModelType_LSTM_48_2 (const nlohmann::json& model_json) {
+    const auto& json_layers = model_json.at ("layers");
+    return json_layers.size() == 2 && json_layers.at (0).at ("type").get<std::string>() == "lstm" && json_layers.at (0).at ("shape").back().get<int>() == 48 && model_json.at ("in_shape").back().get<int>() == 2;
+}
+
+inline bool is_model_type_ModelType_LSTM_48_3 (const nlohmann::json& model_json) {
+    const auto& json_layers = model_json.at ("layers");
+    return json_layers.size() == 2 && json_layers.at (0).at ("type").get<std::string>() == "lstm" && json_layers.at (0).at ("shape").back().get<int>() == 48 && model_json.at ("in_shape").back().get<int>() == 3;
 }
 
 inline bool is_model_type_ModelType_LSTM_64_1 (const nlohmann::json& model_json) {
@@ -961,6 +979,18 @@ inline bool custom_model_creator (const nlohmann::json& model_json, ModelVariant
     }
     else if (is_model_type_ModelType_LSTM_40_3 (model_json)) {
         model.emplace<ModelType_LSTM_40_3>();
+        return true;
+    }
+    else if (is_model_type_ModelType_LSTM_48_1 (model_json)) {
+        model.emplace<ModelType_LSTM_48_1>();
+        return true;
+    }
+    else if (is_model_type_ModelType_LSTM_48_2 (model_json)) {
+        model.emplace<ModelType_LSTM_48_2>();
+        return true;
+    }
+    else if (is_model_type_ModelType_LSTM_48_3 (model_json)) {
+        model.emplace<ModelType_LSTM_48_3>();
         return true;
     }
     else if (is_model_type_ModelType_LSTM_64_1 (model_json)) {

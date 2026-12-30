@@ -234,7 +234,7 @@ macro_rules! model_archs {
 
         impl ModelArch {
             pub const ALL: [ModelArch; 54] = [ $( ModelArch::$lvar, )* ];
-            pub const ALL_V1_2: [ModelArch; 99] = [ $( ModelArch::$lvar, )* $( ModelArch::$evar, )* ];
+            pub const ALL_V1_2: [ModelArch; 102] = [ $( ModelArch::$lvar, )* $( ModelArch::$evar, )* ];
 
             fn parts(self) -> (LayerType, usize, usize, &'static str, usize) {
                 match self {
@@ -290,6 +290,10 @@ model_archs! {
         WaveNetA1_3 => (Dense, 0, 3, "WaveNet_A1_3", 0),
         WaveNetA2_3 => (Dense, 0, 3, "WaveNet_A2_3", 0),
         WaveNetA2Nano_3 => (Dense, 0, 3, "WaveNet_A2Nano_3", 0),
+        // Extended hidden size (indices 100..=102)
+        Lstm48_1 => (Lstm, 48, 1, "LSTM_48_1", 1),
+        Lstm48_2 => (Lstm, 48, 2, "LSTM_48_2", 1),
+        Lstm48_3 => (Lstm, 48, 3, "LSTM_48_3", 1),
     }
 }
 
