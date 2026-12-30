@@ -442,10 +442,17 @@ fn soft_limit(x: f32, threshold: f32, ceiling: f32) -> f32 {
 }
 
 #[inline]
+/// Guitar-friendly perceptual mix law with strict `< 0.5%` dry mute:
+/// - `< 0.5%`: `dry = 1.0`, `wet = 0.0` (matches `"0%"` UI display -> guaranteed 100% dry)
+/// - `0.5..=50%`: `dry = 1.0`, `wet = ((mix - 0.5) / 49.5)^2` (smooth quadratic taper for subtle room/hall control)
+/// - `50..=100%`: `dry = (100.0 - mix) / 50.0`, `wet = 1.0`
 fn guitar_mix_gains(mix_pct: f32) -> (f32, f32) {
     let m = mix_pct.clamp(0.0, 100.0);
-    if m <= 50.0 {
-        (1.0, m * 0.02)
+    if m < 0.5 {
+        (1.0, 0.0)
+    } else if m <= 50.0 {
+        let t = (m - 0.5) / 49.5;
+        (1.0, t * t)
     } else {
         ((100.0 - m) * 0.02, 1.0)
     }

@@ -2738,14 +2738,18 @@ fn era_one_hot(color: ReverbColor) -> [f32; ReverbColor::COUNT] {
     }
 }
 
-/// Guitar-friendly equal-gain mix law:
-/// - `0..=50%`: `dry = 1.0`, `wet = mix / 50.0`
+/// Guitar-friendly perceptual mix law with strict `< 0.5%` dry mute:
+/// - `< 0.5%`: `dry = 1.0`, `wet = 0.0` (matches `"0%"` UI display -> guaranteed 100% dry)
+/// - `0.5..=50%`: `dry = 1.0`, `wet = ((mix - 0.5) / 49.5)^2` (smooth quadratic taper for subtle room/hall control)
 /// - `50..=100%`: `dry = (100.0 - mix) / 50.0`, `wet = 1.0`
 #[inline]
 fn guitar_mix_gains(mix_pct: f32) -> (f32, f32) {
     let m = mix_pct.clamp(0.0, 100.0);
-    if m <= 50.0 {
-        (1.0, m * 0.02)
+    if m < 0.5 {
+        (1.0, 0.0)
+    } else if m <= 50.0 {
+        let t = (m - 0.5) / 49.5;
+        (1.0, t * t)
     } else {
         ((100.0 - m) * 0.02, 1.0)
     }
@@ -3286,9 +3290,10 @@ mod tests {
     fn post_eq_and_guitar_mix_law() {
         let sr = 48_000.0;
         let mix_cases = [
-            (0.0_f32, 1.0_f32, 0.0_f32),
-            (25.0, 1.0, 0.5),
-            (50.0, 1.0, 1.0),
+            (50.0_f32, 1.0_f32, 1.0_f32),
+            (0.0, 1.0, 0.0),
+            (0.4, 1.0, 0.0),
+            (25.0, 1.0, ((25.0 - 0.5) / 49.5_f32).powi(2)),
             (75.0, 0.5, 1.0),
             (100.0, 0.0, 1.0),
         ];
@@ -3318,8 +3323,8 @@ mod tests {
             if (mix_pct - 50.0).abs() < 0.1 {
                 ref_wet_rms = wet_rms;
             }
-            if mix_pct == 0.0 {
-                assert!(wet_rms < 1.0e-6);
+            if mix_pct < 0.5 {
+                assert!(wet_rms < 1.0e-6, "mix={mix_pct}% must be 100% dry (wet_rms={wet_rms})");
             } else if ref_wet_rms > 0.0 {
                 let ratio = wet_rms / ref_wet_rms;
                 assert!(
