@@ -15,6 +15,24 @@ public final class AidaAudioUnit: AUAudioUnit {
 
     public static let appGroupIdentifier = "group.cc.aidadsp.rt-neural-loader"
 
+    /// Resolves the bundled `drums/` folder inside either the host app or AUv3 extension bundle.
+    public static func bundledDrumsDirectoryURL() -> URL? {
+        let bundles = [Bundle(for: AidaAudioUnit.self), Bundle.main]
+        for bundle in bundles {
+            if let res = bundle.resourceURL {
+                let direct = res.appendingPathComponent("drums", isDirectory: true)
+                if FileManager.default.fileExists(atPath: direct.path) {
+                    return direct
+                }
+                let nested = res.appendingPathComponent("files/drums", isDirectory: true)
+                if FileManager.default.fileExists(atPath: nested.path) {
+                    return nested
+                }
+            }
+        }
+        return nil
+    }
+
     private let graphPtr: OpaquePointer
     private let renderScratch: UnsafeMutablePointer<AidaRenderScratch>
 
@@ -39,6 +57,11 @@ public final class AidaAudioUnit: AUAudioUnit {
                 domain: NSOSStatusErrorDomain,
                 code: Int(kAudioUnitErr_FormatNotSupported)
             )
+        }
+        if let drumsDir = Self.bundledDrumsDirectoryURL() {
+            drumsDir.path.withCString { cStr in
+                aidadx_ios_set_bundled_drums_dir(cStr)
+            }
         }
         guard let created = aidadx_ios_graph_create(48_000.0, 4096) else {
             throw NSError(

@@ -1409,8 +1409,22 @@ fn drum_c_abi_kit_sample_midi_resampling_ram_cap_and_v3_state_round_trip() {
     let v2_status =
         read_c_string_from(|b, c| unsafe { aidadx_ios_graph_drum_get_status_json(graph2, b, c) })
             .unwrap();
-    assert!(v2_status.contains("AIDA Metal Starter Kit"));
+    assert!(
+        v2_status.contains("AVL Tiny Black Pearl"),
+        "expected default AVL Tiny Black Pearl kit after v2 restore, got {v2_status}"
+    );
     assert!(unsafe { aidadx_ios_graph_drum_get_groove_json(graph2, ptr::null_mut(), 0) } == 0);
+
+    // Explicit "synth" kit selection loads the synthesized AIDA Metal Starter Kit.
+    let synth_c = CString::new("synth").unwrap();
+    assert!(unsafe { aidadx_ios_graph_drum_load_kit(graph2, synth_c.as_ptr()) });
+    let synth_status =
+        read_c_string_from(|b, c| unsafe { aidadx_ios_graph_drum_get_status_json(graph2, b, c) })
+            .unwrap();
+    assert!(
+        synth_status.contains("AIDA Metal Starter Kit"),
+        "expected synth starter kit, got {synth_status}"
+    );
 
     unsafe {
         aidadx_ios_graph_destroy(graph2);

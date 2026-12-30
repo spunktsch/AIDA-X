@@ -20,11 +20,11 @@
 use std::cell::UnsafeCell;
 use std::collections::BTreeMap;
 use std::ffi::{c_char, CStr};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::ptr;
 use std::slice;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::Instant;
 
 use aidadx_core::convolver::TwoStageConvolver;
@@ -535,16 +535,115 @@ struct IosDrumBridge {
     state: Mutex<IosDrumState>,
 }
 
+const DEFAULT_BUNDLED_KIT_FILENAME: &str = "Tiny_Black_Pearl.aidax-kit.json";
+
+static BUNDLED_DRUMS_DIR: OnceLock<RwLock<Option<PathBuf>>> = OnceLock::new();
+
+fn bundled_drums_dir_cell() -> &'static RwLock<Option<PathBuf>> {
+    BUNDLED_DRUMS_DIR.get_or_init(|| RwLock::new(None))
+}
+
+fn find_default_bundled_drum_kit_ios() -> Option<PathBuf> {
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    if let Ok(guard) = bundled_drums_dir_cell().read() {
+        if let Some(dir) = guard.as_ref() {
+            candidates.push(dir.clone());
+        }
+    }
+    if let Some(env_dir) = std::env::var_os("AIDA_X_DRUMS_DIR") {
+        if !env_dir.is_empty() {
+            candidates.push(PathBuf::from(env_dir));
+        }
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(exe_dir) = exe.parent() {
+            candidates.push(exe_dir.join("drums"));
+            candidates.push(exe_dir.join("files").join("drums"));
+            if let Some(contents_dir) = exe_dir.parent() {
+                candidates.push(contents_dir.join("Resources").join("drums"));
+                candidates.push(contents_dir.join("Resources").join("files").join("drums"));
+            }
+        }
+    }
+    candidates.push(PathBuf::from("files").join("drums"));
+    candidates.push(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../files/drums"));
+
+    candidates
+        .into_iter()
+        .map(|d| d.join(DEFAULT_BUNDLED_KIT_FILENAME))
+        .find(|p| p.is_file())
+}
+
+/// Loads the bundled acoustic default drum kit (`AVL Tiny Black Pearl`) when present on disk
+/// and within `MOBILE_RAM_CAP_BYTES`, falling back cleanly to [`DrumKit::default_rock_metal_kit`].
+///
+/// Decoded PCM is cached in-process by `(sample_rate_hz, trim_silence, manifest_path)` so
+/// spawning multiple AUv3 instances or resetting pads is instant.
+fn load_default_drum_kit(sample_rate: f64, trim_silence: bool) -> DrumKit {
+    static DEFAULT_KIT_CACHE: OnceLock<Mutex<Option<(u32, bool, Option<PathBuf>, DrumKit)>>> =
+        OnceLock::new();
+    let sr_key = sample_rate.round().clamp(1.0, 768_000.0) as u32;
+    let manifest_opt = find_default_bundled_drum_kit_ios();
+    let cache = DEFAULT_KIT_CACHE.get_or_init(|| Mutex::new(None));
+    if let Ok(guard) = cache.lock() {
+        if let Some((cached_sr, cached_trim, ref cached_path, ref kit)) = *guard {
+            if cached_sr == sr_key && cached_trim == trim_silence && *cached_path == manifest_opt {
+                return kit.clone();
+            }
+        }
+    }
+
+    let kit = if let Some(ref manifest_path) = manifest_opt {
+        match load_drum_kit_manifest(manifest_path, sample_rate, trim_silence) {
+            Ok(loaded) if !loaded.exceeds_mobile_ram_budget() => loaded,
+            _ => DrumKit::default_rock_metal_kit(sample_rate),
+        }
+    } else {
+        DrumKit::default_rock_metal_kit(sample_rate)
+    };
+
+    if let Ok(mut guard) = cache.lock() {
+        *guard = Some((sr_key, trim_silence, manifest_opt, kit.clone()));
+    }
+    kit
+}
+
+/// Registers the iOS bundle's `drums/` resource directory (containing `.aidax-kit.json`
+/// manifests and FLAC folders) so newly created [`AidaIosGraph`] instances load
+/// `AVL Tiny Black Pearl` as the default drum kit.
+///
+/// # Safety
+/// If `utf8_dir` is non-null it must point to a valid NUL-terminated UTF-8 C string.
+#[no_mangle]
+pub unsafe extern "C" fn aidadx_ios_set_bundled_drums_dir(utf8_dir: *const c_char) {
+    let dir = if utf8_dir.is_null() {
+        None
+    } else {
+        unsafe { CStr::from_ptr(utf8_dir) }
+            .to_str()
+            .ok()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from)
+    };
+    if let Ok(mut guard) = bundled_drums_dir_cell().write() {
+        *guard = dir;
+    }
+}
+
 impl IosDrumBridge {
     fn from_graph(graph: &AudioGraph, sample_rate: f64) -> Self {
+        let kit_slot = graph.drum_kit_slot();
+        let default_kit = load_default_drum_kit(sample_rate, true);
+        kit_slot.publish(Box::new(default_kit.clone()));
         Self {
-            kit_slot: graph.drum_kit_slot(),
+            kit_slot,
             pattern_slot: graph.drum_pattern_slot(),
             groove_slot: graph.drum_groove_slot(),
             config_slot: graph.drum_config_slot(),
             audition_queue: graph.drum_audition_queue(),
             state: Mutex::new(IosDrumState {
-                active_kit: DrumKit::default_rock_metal_kit(sample_rate),
+                active_kit: default_kit,
                 kit_path: STATE_DEFAULT_FILE.to_owned(),
                 sample_rate,
                 active_pattern: factory_preset(4),
@@ -580,6 +679,8 @@ impl IosDrumBridge {
         let trim_silence = guard.active_config.trim_silence;
         let kit_path = guard.kit_path.clone();
         let mut kit = if kit_path.trim().is_empty() || kit_path.eq_ignore_ascii_case("default") {
+            load_default_drum_kit(sr, trim_silence)
+        } else if kit_path.trim().eq_ignore_ascii_case("synth") {
             DrumKit::default_rock_metal_kit(sr)
         } else {
             match load_drum_kit_manifest(Path::new(kit_path.trim()), sr, trim_silence) {
@@ -589,11 +690,11 @@ impl IosDrumBridge {
                         "Drum kit exceeds {} MB mobile RAM cap",
                         MOBILE_RAM_CAP_BYTES / (1024 * 1024)
                     ));
-                    DrumKit::default_rock_metal_kit(sr)
+                    load_default_drum_kit(sr, trim_silence)
                 }
                 Err(err) => {
                     guard.last_error = Some(format!("Drum kit reload failed: {err}"));
-                    DrumKit::default_rock_metal_kit(sr)
+                    load_default_drum_kit(sr, trim_silence)
                 }
             }
         };
@@ -2352,7 +2453,7 @@ pub unsafe extern "C" fn aidadx_ios_graph_drum_load_sample(
     let trimmed = path_str.trim();
 
     if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("default") {
-        let default_kit = DrumKit::default_rock_metal_kit(sr);
+        let default_kit = load_default_drum_kit(sr, true);
         let (next_kit, next_cfg) = {
             let Ok(mut guard) = this.drums.state.lock() else {
                 return false;
@@ -2452,6 +2553,8 @@ pub unsafe extern "C" fn aidadx_ios_graph_drum_load_kit(
         .unwrap_or(true);
 
     let kit_res = if is_default {
+        Ok(load_default_drum_kit(sr, trim_silence))
+    } else if trimmed.eq_ignore_ascii_case("synth") {
         Ok(DrumKit::default_rock_metal_kit(sr))
     } else {
         load_drum_kit_manifest(Path::new(trimmed), sr, trim_silence).map_err(|e| e.to_string())
@@ -2744,6 +2847,8 @@ pub unsafe extern "C" fn aidadx_ios_graph_load_state_json(
 
     let mut restore_errors: Vec<String> = Vec::new();
     let mut kit = if drum_kit_norm == STATE_DEFAULT_FILE {
+        load_default_drum_kit(sr, drum_config.trim_silence)
+    } else if drum_kit_norm.eq_ignore_ascii_case("synth") {
         DrumKit::default_rock_metal_kit(sr)
     } else {
         match load_drum_kit_manifest(Path::new(drum_kit_norm), sr, drum_config.trim_silence) {
@@ -2753,11 +2858,11 @@ pub unsafe extern "C" fn aidadx_ios_graph_load_state_json(
                     "Drum kit exceeds {} MB mobile RAM cap",
                     MOBILE_RAM_CAP_BYTES / (1024 * 1024)
                 ));
-                DrumKit::default_rock_metal_kit(sr)
+                load_default_drum_kit(sr, drum_config.trim_silence)
             }
             Err(err) => {
                 restore_errors.push(format!("Drum kit restore failed: {err}"));
-                DrumKit::default_rock_metal_kit(sr)
+                load_default_drum_kit(sr, drum_config.trim_silence)
             }
         }
     };

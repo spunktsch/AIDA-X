@@ -42,6 +42,9 @@ targets:
       - path: Shared/UI
       - path: Shared/GeneratedAssets/Assets.xcassets
       - path: AidaXApp/Assets.xcassets
+      - path: ../../files/drums
+        type: folder
+        buildPhase: resources
     entitlements:
       path: AidaXApp/AidaXApp.entitlements
     settings:
@@ -78,6 +81,9 @@ targets:
       - path: Shared/Audio
       - path: Shared/UI
       - path: Shared/GeneratedAssets/Assets.xcassets
+      - path: ../../files/drums
+        type: folder
+        buildPhase: resources
     entitlements:
       path: AidaXAUv3/AidaXAUv3.entitlements
     settings:

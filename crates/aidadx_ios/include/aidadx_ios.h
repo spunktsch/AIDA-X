@@ -230,6 +230,7 @@ size_t aidadx_ios_graph_drum_get_groove_json(const AidaIosGraph *handle,
 bool aidadx_ios_graph_drum_load_sample(const AidaIosGraph *handle,
                                        uint8_t pad,
                                        const char *utf8_path);
+void aidadx_ios_set_bundled_drums_dir(const char *utf8_dir);
 bool aidadx_ios_graph_drum_load_kit(const AidaIosGraph *handle, const char *utf8_path);
 size_t aidadx_ios_graph_drum_get_status_json(const AidaIosGraph *handle,
                                              char *out_buf,

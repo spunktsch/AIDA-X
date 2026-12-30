@@ -966,6 +966,64 @@ public struct DrumGroovePreview: Codable, Equatable {
     public let events: [DrumGrooveEvent]
 }
 
+public struct BundledDrumKitEntry: Identifiable, Equatable {
+    public var id: String { stateValue }
+    public let displayName: String
+    public let stateValue: String
+
+    private struct ManifestHeader: Decodable {
+        let name: String?
+    }
+
+    public static func discoverBundled() -> [BundledDrumKitEntry] {
+        let fallback = [BundledDrumKitEntry(displayName: "AIDA-X Metal Starter", stateValue: "default")]
+        guard let drumsDir = AidaAudioUnit.bundledDrumsDirectoryURL(),
+              let urls = try? FileManager.default.contentsOfDirectory(
+                  at: drumsDir,
+                  includingPropertiesForKeys: [.isRegularFileKey],
+                  options: [.skipsHiddenFiles]
+              )
+        else {
+            return fallback
+        }
+
+        let defaultFilename = "tiny_black_pearl.aidax-kit.json"
+        var defaultEntry: BundledDrumKitEntry?
+        var others: [BundledDrumKitEntry] = []
+
+        for url in urls {
+            let fname = url.lastPathComponent
+            guard fname.lowercased().hasSuffix(".aidax-kit.json") else { continue }
+            var displayName = fname
+                .replacingOccurrences(of: ".aidax-kit.json", with: "", options: .caseInsensitive)
+                .replacingOccurrences(of: "_", with: " ")
+            if let data = try? Data(contentsOf: url),
+               let header = try? JSONDecoder().decode(ManifestHeader.self, from: data),
+               let trimmed = header.name?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !trimmed.isEmpty {
+                displayName = trimmed
+            }
+            if fname.lowercased() == defaultFilename {
+                defaultEntry = BundledDrumKitEntry(displayName: displayName, stateValue: "default")
+            } else {
+                others.append(BundledDrumKitEntry(displayName: displayName, stateValue: url.path))
+            }
+        }
+
+        others.sort { $0.displayName.localizedCaseInsensitiveCompare($1.displayName) == .orderedAscending }
+        var entries: [BundledDrumKitEntry] = []
+        if let def = defaultEntry {
+            entries.append(def)
+        }
+        entries.append(contentsOf: others)
+        if entries.isEmpty {
+            return fallback
+        }
+        entries.append(BundledDrumKitEntry(displayName: "AIDA-X Metal Starter", stateValue: "synth"))
+        return entries
+    }
+}
+
 public struct DrumStatusInfo: Codable, Equatable {
     public var kit_name: String
     public var kit_ram_bytes: Int
@@ -997,6 +1055,7 @@ public struct DrumUiState: Equatable {
     public var config: DrumRuntimeConfig = .default
     public var groovePreview: DrumGroovePreview?
     public var status: DrumStatusInfo = .starter
+    public var availableKits: [BundledDrumKitEntry] = BundledDrumKitEntry.discoverBundled()
     public var lastBeatPulseCounter: UInt32 = 0
     public var beatLedFlash: Float = 0.0
     public var padFlash: [Float] = Array(repeating: 0.0, count: 12)
@@ -1978,9 +2037,26 @@ public final class AidaViewModel: ObservableObject {
                 drumUi.config.pads[i].custom_sample_path = nil
             }
             syncDrumStatusFromAudioUnit()
-            drumUi.statusNotice = "Restored AIDA-X Metal Starter kit"
+            drumUi.statusNotice = "Restored \(drumUi.status.kit_name)"
             drumUi.statusIsError = false
             drumUi.statusIsWarning = false
+            scheduleStandaloneSessionSave(immediate: true)
+        }
+        AidaHaptics.lightTap()
+    }
+
+    public func selectBundledDrumKit(_ entry: BundledDrumKitEntry) {
+        guard let au = audioUnit else { return }
+        let ok = au.drumLoadKit(pathOrDefault: entry.stateValue)
+        syncDrumStatusFromAudioUnit()
+        if ok {
+            for i in 0..<drumUi.config.pads.count {
+                drumUi.config.pads[i].custom_sample_path = nil
+            }
+            syncDrumConfigToEngine()
+            drumUi.statusNotice = "Loaded kit: \(drumUi.status.kit_name)"
+            drumUi.statusIsError = false
+            drumUi.statusIsWarning = drumUi.status.ram_warning
             scheduleStandaloneSessionSave(immediate: true)
         }
         AidaHaptics.lightTap()

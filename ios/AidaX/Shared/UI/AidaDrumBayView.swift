@@ -1024,16 +1024,38 @@ public struct AidaDrumBayOverlay: View {
     // MARK: - Pinned Footer: Kit + 5 Drum Bus Knobs
 
     private func pinnedFooter(compact: Bool) -> some View {
-        let isStarter = viewModel.drumUi.status.kit_name == "AIDA-X Metal Starter"
+        let isStarter = (viewModel.drumUi.status.kit_name == "AVL Tiny Black Pearl"
+            || viewModel.drumUi.status.kit_name == "AIDA-X Metal Starter")
             && viewModel.drumUi.config.pads.allSatisfy { $0.custom_sample_path == nil }
         let busKnobSize: CGFloat = compact ? 22 : min(32 * layout.scale, 34)
 
         return HStack(spacing: compact ? 6 : 10) {
             VStack(alignment: .leading, spacing: 3) {
-                Text("KIT: \(viewModel.drumUi.status.kit_name)")
-                    .font(AidaTheme.compactMonoFont(compact ? 9.5 : 10.5))
-                    .foregroundStyle(AidaTheme.silkscreenIvory)
-                    .lineLimit(1)
+                if viewModel.drumUi.availableKits.count > 1 {
+                    Menu {
+                        ForEach(viewModel.drumUi.availableKits) { entry in
+                            Button {
+                                viewModel.selectBundledDrumKit(entry)
+                            } label: {
+                                if viewModel.drumUi.status.kit_name == entry.displayName {
+                                    Label(entry.displayName, systemImage: "checkmark")
+                                } else {
+                                    Text(entry.displayName)
+                                }
+                            }
+                        }
+                    } label: {
+                        Text("KIT: \(viewModel.drumUi.status.kit_name) ▾")
+                            .font(AidaTheme.compactMonoFont(compact ? 9.5 : 10.5))
+                            .foregroundStyle(AidaTheme.silkscreenIvory)
+                            .lineLimit(1)
+                    }
+                } else {
+                    Text("KIT: \(viewModel.drumUi.status.kit_name)")
+                        .font(AidaTheme.compactMonoFont(compact ? 9.5 : 10.5))
+                        .foregroundStyle(AidaTheme.silkscreenIvory)
+                        .lineLimit(1)
+                }
                 HStack(spacing: 4) {
                     drumPillButton(title: "Load Kit", active: false, height: compact ? 20 : 24) {
                         viewModel.activeDocumentPicker = .drumKit
@@ -1701,9 +1723,29 @@ public struct AidaDrumStageView: View {
                 .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(AidaTheme.faceplateBorder, lineWidth: 1))
 
                 VStack(alignment: .leading, spacing: 8) {
-                    Text("KIT: \(viewModel.drumUi.status.kit_name)")
-                        .font(AidaTheme.monoReadoutFont(12, weight: .bold))
-                        .foregroundStyle(AidaTheme.silkscreenIvory)
+                    if viewModel.drumUi.availableKits.count > 1 {
+                        Menu {
+                            ForEach(viewModel.drumUi.availableKits) { entry in
+                                Button {
+                                    viewModel.selectBundledDrumKit(entry)
+                                } label: {
+                                    if viewModel.drumUi.status.kit_name == entry.displayName {
+                                        Label(entry.displayName, systemImage: "checkmark")
+                                    } else {
+                                        Text(entry.displayName)
+                                    }
+                                }
+                            }
+                        } label: {
+                            Text("KIT: \(viewModel.drumUi.status.kit_name) ▾")
+                                .font(AidaTheme.monoReadoutFont(12, weight: .bold))
+                                .foregroundStyle(AidaTheme.silkscreenIvory)
+                        }
+                    } else {
+                        Text("KIT: \(viewModel.drumUi.status.kit_name)")
+                            .font(AidaTheme.monoReadoutFont(12, weight: .bold))
+                            .foregroundStyle(AidaTheme.silkscreenIvory)
+                    }
                     Text(String(format: "Kit RAM: %.1f MB", viewModel.drumUi.status.kitRamMb))
                         .font(AidaTheme.monoReadoutFont(11))
                         .foregroundStyle(AidaTheme.silkscreenMuted)
