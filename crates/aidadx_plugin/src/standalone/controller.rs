@@ -148,6 +148,10 @@ impl StandaloneController {
 
         let mut ui_model = UiModel::new(Arc::clone(&outputs));
         ui_model.drums.available_kits = crate::files::discover_bundled_drum_kits();
+        let initial_drum_meta = drum_bridge.ui_metadata_snapshot();
+        ui_model.drums.kit_name = initial_drum_meta.kit_name;
+        ui_model.drums.kit_ram_bytes = initial_drum_meta.kit_ram_bytes;
+        ui_model.drums.kit_ram_warning = initial_drum_meta.kit_ram_warning;
         ui_model.sample_rate_hz = 48_000;
         ui_model.block_size = buffer_size;
         ui_model.cpu_load_norm = 0.0;

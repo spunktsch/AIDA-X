@@ -217,46 +217,77 @@ fn read_manifest_display_name(path: &Path) -> String {
         .replace('_', " ")
 }
 
-/// Discovers the bundled starter kit plus all `.aidax-kit.json` manifests inside
-/// [`find_bundled_drums_dir`], sorted alphabetically by display name.
-pub fn discover_bundled_drum_kits() -> Vec<FilePresetEntry> {
-    let mut entries = vec![FilePresetEntry {
-        display_name: "AIDA-X Metal Starter".to_owned(),
-        state_value: STATE_DEFAULT_FILE.to_owned(),
-    }];
+/// Canonical filename of the default bundled acoustic drum kit inside `files/drums/`.
+pub const DEFAULT_BUNDLED_KIT_FILENAME: &str = "Tiny_Black_Pearl.aidax-kit.json";
 
+/// Locates the default bundled acoustic drum kit manifest (`Tiny_Black_Pearl.aidax-kit.json`)
+/// inside [`find_bundled_drums_dir`], if present on disk.
+pub fn find_default_bundled_drum_kit() -> Option<PathBuf> {
+    let path = find_bundled_drums_dir()?.join(DEFAULT_BUNDLED_KIT_FILENAME);
+    if path.is_file() {
+        Some(path)
+    } else {
+        None
+    }
+}
+
+/// Discovers all bundled `.aidax-kit.json` acoustic drum kits inside [`find_bundled_drums_dir`]
+/// (with `AVL Tiny Black Pearl` placed first as the `"default"` kit when available), followed by
+/// the synthesized `"AIDA-X Metal Starter (Synth)"` fallback (`"synth"`).
+pub fn discover_bundled_drum_kits() -> Vec<FilePresetEntry> {
     let Some(dir) = find_bundled_drums_dir() else {
-        return entries;
+        return vec![FilePresetEntry {
+            display_name: "AIDA-X Metal Starter".to_owned(),
+            state_value: STATE_DEFAULT_FILE.to_owned(),
+        }];
     };
 
     let Ok(read_dir) = fs::read_dir(&dir) else {
-        return entries;
+        return vec![FilePresetEntry {
+            display_name: "AIDA-X Metal Starter".to_owned(),
+            state_value: STATE_DEFAULT_FILE.to_owned(),
+        }];
     };
 
-    let mut discovered: Vec<FilePresetEntry> = Vec::new();
+    let mut default_entry: Option<FilePresetEntry> = None;
+    let mut others: Vec<FilePresetEntry> = Vec::new();
     for entry in read_dir.flatten() {
         let p = entry.path();
-        let is_kit = p.is_file()
-            && p.file_name()
-                .and_then(|s| s.to_str())
-                .map(|n| n.to_ascii_lowercase().ends_with(".aidax-kit.json"))
-                .unwrap_or(false);
-        if is_kit {
-            let display_name = read_manifest_display_name(&p);
-            let state_value = p.to_string_lossy().into_owned();
-            discovered.push(FilePresetEntry {
+        let Some(fname) = p.file_name().and_then(|s| s.to_str()) else {
+            continue;
+        };
+        if !p.is_file() || !fname.to_ascii_lowercase().ends_with(".aidax-kit.json") {
+            continue;
+        }
+        let display_name = read_manifest_display_name(&p);
+        if fname.eq_ignore_ascii_case(DEFAULT_BUNDLED_KIT_FILENAME) {
+            default_entry = Some(FilePresetEntry {
                 display_name,
-                state_value,
+                state_value: STATE_DEFAULT_FILE.to_owned(),
+            });
+        } else {
+            others.push(FilePresetEntry {
+                display_name,
+                state_value: p.to_string_lossy().into_owned(),
             });
         }
     }
 
-    discovered.sort_by(|a, b| {
+    others.sort_by(|a, b| {
         a.display_name
             .to_ascii_lowercase()
             .cmp(&b.display_name.to_ascii_lowercase())
     });
-    entries.extend(discovered);
+
+    let mut entries = Vec::with_capacity(others.len() + 2);
+    if let Some(def) = default_entry {
+        entries.push(def);
+    }
+    entries.extend(others);
+    entries.push(FilePresetEntry {
+        display_name: "AIDA-X Metal Starter".to_owned(),
+        state_value: "synth".to_owned(),
+    });
     entries
 }
 
@@ -266,12 +297,16 @@ mod tests {
 
     #[test]
     fn discover_bundled_drum_kits_finds_avl_kits() {
+        assert!(
+            find_default_bundled_drum_kit().is_some(),
+            "expected Tiny_Black_Pearl.aidax-kit.json in files/drums/"
+        );
         let kits = discover_bundled_drum_kits();
-        assert_eq!(kits[0].display_name, "AIDA-X Metal Starter");
+        assert_eq!(kits[0].display_name, "AVL Tiny Black Pearl");
         assert_eq!(kits[0].state_value, STATE_DEFAULT_FILE);
         assert!(
             kits.len() >= 5,
-            "expected starter + 4 AVL kits, found: {kits:?}"
+            "expected 4 AVL kits + synth starter, found: {kits:?}"
         );
         let names: Vec<&str> = kits.iter().map(|k| k.display_name.as_str()).collect();
         for expected in [
@@ -279,6 +314,7 @@ mod tests {
             "AVL Tiny Blonde Bop",
             "AVL Tiny Buskman",
             "AVL Tiny Red Zeppelin",
+            "AIDA-X Metal Starter",
         ] {
             assert!(
                 names.contains(&expected),

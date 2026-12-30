@@ -9296,7 +9296,8 @@ fn draw_drum_bus_footer(
         sink.open_file_dialog(FileSlotKind::DrumKit);
     }
 
-    let is_starter_active = model.drums.kit_name == "AIDA-X Metal Starter"
+    let is_starter_active = (model.drums.kit_name == "AVL Tiny Black Pearl"
+        || model.drums.kit_name == "AIDA-X Metal Starter")
         && model
             .drums
             .config

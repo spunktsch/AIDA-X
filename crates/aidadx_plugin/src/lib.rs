@@ -262,6 +262,66 @@ pub struct PluginDrumBridge {
     state: Mutex<DrumBridgeState>,
 }
 
+/// Loads the bundled acoustic default drum kit (`AVL Tiny Black Pearl`) when present on disk,
+/// falling back cleanly to the synthesized [`DrumKit::default_rock_metal_kit`] otherwise.
+///
+/// Decoded PCM is cached in-process by `(sample_rate_hz, trim_silence)` so spawning multiple
+/// DAW plugin instances, resetting individual pads, or restoring the default kit is instant.
+fn load_default_drum_kit(sample_rate: f64, trim_silence: bool) -> DrumKit {
+    static DEFAULT_KIT_CACHE: std::sync::OnceLock<Mutex<Option<(u32, bool, DrumKit)>>> =
+        std::sync::OnceLock::new();
+    let sr_key = sample_rate.round().clamp(1.0, 768_000.0) as u32;
+    let cache = DEFAULT_KIT_CACHE.get_or_init(|| Mutex::new(None));
+    if let Ok(guard) = cache.lock() {
+        if let Some((cached_sr, cached_trim, ref kit)) = *guard {
+            if cached_sr == sr_key && cached_trim == trim_silence {
+                return kit.clone();
+            }
+        }
+    }
+
+    #[cfg(feature = "ui")]
+    let manifest_opt = crate::files::find_default_bundled_drum_kit();
+    #[cfg(not(feature = "ui"))]
+    let manifest_opt = {
+        let mut candidates: Vec<std::path::PathBuf> = Vec::new();
+        if let Some(env_dir) = std::env::var_os("AIDA_X_DRUMS_DIR") {
+            if !env_dir.is_empty() {
+                candidates.push(std::path::PathBuf::from(env_dir));
+            }
+        }
+        if let Ok(exe) = std::env::current_exe() {
+            if let Some(exe_dir) = exe.parent() {
+                candidates.push(exe_dir.join("drums"));
+                candidates.push(exe_dir.join("files").join("drums"));
+                if let Some(contents_dir) = exe_dir.parent() {
+                    candidates.push(contents_dir.join("Resources").join("drums"));
+                    candidates.push(contents_dir.join("Resources").join("files").join("drums"));
+                }
+            }
+        }
+        candidates.push(std::path::PathBuf::from("files").join("drums"));
+        candidates
+            .push(std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../files/drums"));
+        candidates
+            .into_iter()
+            .map(|d| d.join("Tiny_Black_Pearl.aidax-kit.json"))
+            .find(|p| p.is_file())
+    };
+
+    let kit = if let Some(manifest_path) = manifest_opt {
+        load_drum_kit_manifest(&manifest_path, sample_rate, trim_silence)
+            .unwrap_or_else(|_| DrumKit::default_rock_metal_kit(sample_rate))
+    } else {
+        DrumKit::default_rock_metal_kit(sample_rate)
+    };
+
+    if let Ok(mut guard) = cache.lock() {
+        *guard = Some((sr_key, trim_silence, kit.clone()));
+    }
+    kit
+}
+
 impl PluginDrumBridge {
     /// Creates a [`PluginDrumBridge`] bound to `engine`'s lock-free drum handoff slots.
     pub fn from_engine(engine: &AidaEngine) -> Self {
@@ -292,6 +352,8 @@ impl PluginDrumBridge {
         config_slot: Arc<DrumConfigSlot>,
         audition_queue: Arc<AuditionQueue>,
     ) -> Self {
+        let default_kit = load_default_drum_kit(48_000.0, true);
+        kit_slot.publish(Box::new(default_kit.clone()));
         Self {
             kit_slot,
             pattern_slot,
@@ -299,7 +361,7 @@ impl PluginDrumBridge {
             config_slot,
             audition_queue,
             state: Mutex::new(DrumBridgeState {
-                active_kit: DrumKit::default_rock_metal_kit(48_000.0),
+                active_kit: default_kit,
                 active_config: DrumRuntimeConfig::default(),
                 active_midi: None,
                 feedback: Vec::new(),
@@ -437,7 +499,7 @@ impl PluginDrumBridge {
         };
         let trimmed = path.trim();
         if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("default") {
-            let default_kit = DrumKit::default_rock_metal_kit(sr);
+            let default_kit = load_default_drum_kit(sr, true);
             let (updated_kit, updated_cfg) = {
                 let mut guard = self
                     .state
@@ -550,6 +612,8 @@ impl PluginDrumBridge {
             .unwrap_or(true);
 
         let kit_res = if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("default") {
+            Ok(load_default_drum_kit(sr, trim_silence))
+        } else if trimmed.eq_ignore_ascii_case("synth") {
             Ok(DrumKit::default_rock_metal_kit(sr))
         } else {
             load_drum_kit_manifest(Path::new(trimmed), sr, trim_silence).map_err(|e| e.to_string())
@@ -659,15 +723,17 @@ impl PluginDrumBridge {
 
         let mut restore_errors: Vec<String> = Vec::new();
 
-        // Load kit manifest or fall back to starter kit cleanly if path is missing/invalid.
+        // Load kit manifest or fall back to default acoustic/starter kit cleanly if path is missing/invalid.
         let mut kit = if kit_path.trim().is_empty() || kit_path.eq_ignore_ascii_case("default") {
+            load_default_drum_kit(sr, config.trim_silence)
+        } else if kit_path.trim().eq_ignore_ascii_case("synth") {
             DrumKit::default_rock_metal_kit(sr)
         } else {
             match load_drum_kit_manifest(Path::new(kit_path.trim()), sr, config.trim_silence) {
                 Ok(loaded) => loaded,
                 Err(err) => {
                     restore_errors.push(format!("Drum kit restore failed: {err}"));
-                    DrumKit::default_rock_metal_kit(sr)
+                    load_default_drum_kit(sr, config.trim_silence)
                 }
             }
         };
@@ -1543,7 +1609,8 @@ mod tests {
         engine.prepare(48_000.0, 256, &snap);
         let bridge = PluginDrumBridge::from_engine(&engine);
 
-        let default_kit = DrumKit::default_rock_metal_kit(48_000.0);
+        let default_kit = load_default_drum_kit(48_000.0, true);
+        assert_eq!(default_kit.name(), "AVL Tiny Black Pearl");
         let starter_ram = default_kit.memory_bytes();
         let starter_kick_ram = default_kit.pad(DrumPad::Kick.index()).unwrap().memory_bytes();
         let starter_snare_ram = default_kit.pad(DrumPad::Snare.index()).unwrap().memory_bytes();
