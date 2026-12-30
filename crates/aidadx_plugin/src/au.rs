@@ -71,20 +71,20 @@ pub const AU_EXTENDED_PARAMETER_IDS: [u32; AU_EXTENDED_PARAMETER_COUNT] = [
     24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47,
     48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71,
     72, 73, 74, 75, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 98, 99,
-    100, 101, 102, 103, 104, 105, 106, 107,
+    100, 101, 102, 103, 104, 105, 106, 107, 108,
 ];
-/// Canonical IDs of all 103 AU parameters (`0..=23`, `24..=34`, `35..=39`, `40..=55`, `56..=75`,
-/// `77..=86`, `87..=93`, `98..=107`) returned by `kAudioUnitProperty_ParameterList`.
+/// Canonical IDs of all 104 AU parameters (`0..=23`, `24..=34`, `35..=39`, `40..=55`, `56..=75`,
+/// `77..=86`, `87..=93`, `98..=108`) returned by `kAudioUnitProperty_ParameterList`.
 pub const AU_PARAMETER_IDS: [u32; AU_TOTAL_PARAMETERS] = [
     0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25,
     26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49,
     50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73,
     74, 75, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 98, 99, 100, 101,
-    102, 103, 104, 105, 106, 107,
+    102, 103, 104, 105, 106, 107, 108,
 ];
 
 /// Returns `true` when `id` is a valid canonical AU parameter ID (`0..=23`, `24..=34`, `35..=39`,
-/// `40..=55`, `56..=75`, `77..=86`, `87..=93`, `98..=107`). Slot `76` is intentionally unassigned.
+/// `40..=55`, `56..=75`, `77..=86`, `87..=93`, `98..=108`). Slot `76` is intentionally unassigned.
 #[inline]
 pub const fn is_valid_au_param_id(id: u32) -> bool {
     id < AU_LEGACY_PARAMETER_COUNT as u32
@@ -93,12 +93,13 @@ pub const fn is_valid_au_param_id(id: u32) -> bool {
         || (id >= DELAY_BYPASS_ID && id <= DELAY_TRAILS_ID)
         || (id >= REVERB_BYPASS_ID && id <= REVERB_TRAILS_ID)
         || (id >= DRUM_PLAY_ID && id <= DRUM_PATTERN_IDX_ID)
+        || id == aidadx_core::pipeline::DRUM_GLUE_ID
         || (id >= IR1_DIST_ID && id <= IR_BLEND_ID)
         || (id >= REVERB2_BYPASS_ID && id <= REVERB2_TRAILS_ID)
 }
 
 /// Returns the static [`ExtendedParamDescriptor`] for an extended AU parameter ID (`24..=34`,
-/// `35..=39`, `40..=55`, `56..=75`, `77..=86`, `87..=93`, or `98..=107`), or `None` for legacy/gap IDs.
+/// `35..=39`, `40..=55`, `56..=75`, `77..=86`, `87..=93`, or `98..=108`), or `None` for legacy/gap IDs.
 #[inline]
 pub fn extended_descriptor(id: u32) -> Option<&'static ExtendedParamDescriptor> {
     if (GATE_BYPASS_ID..=GATE_LOOKAHEAD_ID).contains(&id) {
@@ -111,6 +112,8 @@ pub fn extended_descriptor(id: u32) -> Option<&'static ExtendedParamDescriptor> 
         Some(&REVERB_PARAMETERS[(id - REVERB_BYPASS_ID) as usize])
     } else if (DRUM_PLAY_ID..=DRUM_PATTERN_IDX_ID).contains(&id) {
         Some(&DRUM_PARAMETERS[(id - DRUM_PLAY_ID) as usize])
+    } else if id == aidadx_core::pipeline::DRUM_GLUE_ID {
+        Some(aidadx_core::pipeline::DrumParamId::Glue.descriptor())
     } else if (IR1_DIST_ID..=IR_BLEND_ID).contains(&id) {
         Some(&SPATIAL_IR_INPUT_PARAMETERS[(id - IR1_DIST_ID) as usize])
     } else if (REVERB2_BYPASS_ID..=REVERB2_TRAILS_ID).contains(&id) {

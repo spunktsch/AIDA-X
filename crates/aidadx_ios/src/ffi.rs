@@ -75,12 +75,12 @@ pub const EXTENDED_PARAM_COUNT: usize = GATE_PARAM_COUNT
     + DRUM_PARAM_COUNT
     + SPATIAL_IR_INPUT_PARAM_COUNT
     + REVERB2_PARAM_COUNT;
-/// Canonical extended parameter IDs exposed to iOS AUv3 & Standalone (`24..=93` + `98..=107`).
+/// Canonical extended parameter IDs exposed to iOS AUv3 & Standalone (`24..=93` + `98..=108`).
 pub const EXTENDED_PARAM_IDS: [u32; EXTENDED_PARAM_COUNT] = [
     24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47,
     48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71,
     72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 98, 99,
-    100, 101, 102, 103, 104, 105, 106, 107,
+    100, 101, 102, 103, 104, 105, 106, 107, 108,
 ];
 
 const DEFAULT_MANUAL_BPM: f64 = 120.0;
@@ -822,6 +822,8 @@ const fn extended_slot_from_id(id: u32) -> Option<usize> {
         Some((id - EXTENDED_PARAM_FIRST_ID) as usize)
     } else if id >= REVERB2_BYPASS_ID && id <= REVERB2_TRAILS_ID {
         Some(70 + (id - REVERB2_BYPASS_ID) as usize)
+    } else if id == aidadx_core::pipeline::DRUM_GLUE_ID {
+        Some(EXTENDED_PARAM_COUNT - 1)
     } else {
         None
     }
@@ -859,15 +861,22 @@ fn extended_descriptor_by_slot(slot: u32) -> Option<&'static ExtendedParamDescri
         return Some(&OVERSAMPLING_DESCRIPTOR);
     }
     let idx = idx - 1;
-    if idx < DRUM_PARAM_COUNT {
+    let legacy_drum_count = DRUM_PARAM_COUNT - 1;
+    if idx < legacy_drum_count {
         return DRUM_PARAMETERS.get(idx);
     }
-    let idx = idx - DRUM_PARAM_COUNT;
+    let idx = idx - legacy_drum_count;
     if idx < SPATIAL_IR_INPUT_PARAM_COUNT {
         return SPATIAL_IR_INPUT_PARAMETERS.get(idx);
     }
     let idx = idx - SPATIAL_IR_INPUT_PARAM_COUNT;
-    REVERB2_PARAMETERS.get(idx)
+    if idx < REVERB2_PARAM_COUNT {
+        return REVERB2_PARAMETERS.get(idx);
+    }
+    if idx == REVERB2_PARAM_COUNT {
+        return Some(aidadx_core::pipeline::DrumParamId::Glue.descriptor());
+    }
+    None
 }
 
 fn extended_enum_count(id: u32) -> u32 {

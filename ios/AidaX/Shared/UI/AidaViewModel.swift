@@ -222,6 +222,7 @@ public enum AidaExtParamAddr {
     public static let drumBpm: UInt32 = 79
     public static let drumLevel: UInt32 = 80
     public static let drumSmash: UInt32 = 81
+    public static let drumGlue: UInt32 = 108
     public static let drumRoom: UInt32 = 82
     public static let drumSwing: UInt32 = 83
     public static let drumHumanize: UInt32 = 84

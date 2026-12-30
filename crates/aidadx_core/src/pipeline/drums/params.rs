@@ -8,10 +8,10 @@ use serde::{Deserialize, Serialize};
 use super::super::tuner::ExtendedParamDescriptor;
 use super::kit::NUM_DRUM_PADS;
 
-/// Number of Drum Machine extended parameters (`77..=86`).
-pub const DRUM_PARAM_COUNT: usize = 10;
+/// Number of Drum Machine extended parameters (`77..=86` + `108` Drum Glue).
+pub const DRUM_PARAM_COUNT: usize = 11;
 
-/// Canonical extended parameter IDs (`77..=86`, leaving slot `76` reserved for `OVERSAMPLING_ID`).
+/// Canonical extended parameter IDs (`77..=86`, plus `108` Drum Bus Glue).
 pub const DRUM_PLAY_ID: u32 = 77;
 pub const DRUM_HOST_SYNC_ID: u32 = 78;
 pub const DRUM_BPM_ID: u32 = 79;
@@ -22,6 +22,7 @@ pub const DRUM_SWING_ID: u32 = 83;
 pub const DRUM_HUMANIZE_ID: u32 = 84;
 pub const DRUM_RATE_MULT_ID: u32 = 85;
 pub const DRUM_PATTERN_IDX_ID: u32 = 86;
+pub const DRUM_GLUE_ID: u32 = 108;
 
 /// Pattern index selecting the user-editable `Custom` pattern slot (`10`).
 pub const DRUM_CUSTOM_PATTERN_IDX: u8 = 10;
@@ -51,10 +52,11 @@ pub enum DrumParamId {
     Humanize = DRUM_HUMANIZE_ID,
     RateMult = DRUM_RATE_MULT_ID,
     PatternIdx = DRUM_PATTERN_IDX_ID,
+    Glue = DRUM_GLUE_ID,
 }
 
 impl DrumParamId {
-    /// All 10 Drum parameter IDs in canonical order.
+    /// All 11 Drum parameter IDs in canonical order.
     pub const ALL: [Self; DRUM_PARAM_COUNT] = [
         Self::Play,
         Self::HostSync,
@@ -66,9 +68,10 @@ impl DrumParamId {
         Self::Humanize,
         Self::RateMult,
         Self::PatternIdx,
+        Self::Glue,
     ];
 
-    /// Converts a raw extended parameter ID (`77..=86`) to [`DrumParamId`].
+    /// Converts a raw extended parameter ID (`77..=86` or `108`) to [`DrumParamId`].
     #[inline]
     pub const fn from_id(id: u32) -> Option<Self> {
         match id {
@@ -82,6 +85,7 @@ impl DrumParamId {
             DRUM_HUMANIZE_ID => Some(Self::Humanize),
             DRUM_RATE_MULT_ID => Some(Self::RateMult),
             DRUM_PATTERN_IDX_ID => Some(Self::PatternIdx),
+            DRUM_GLUE_ID => Some(Self::Glue),
             _ => None,
         }
     }
@@ -95,7 +99,20 @@ impl DrumParamId {
     /// Returns the canonical descriptor for this parameter.
     #[inline]
     pub const fn descriptor(self) -> &'static ExtendedParamDescriptor {
-        &DRUM_PARAMETERS[(self as u32 - DRUM_PLAY_ID) as usize]
+        let idx = match self {
+            Self::Play => 0,
+            Self::HostSync => 1,
+            Self::Bpm => 2,
+            Self::Level => 3,
+            Self::Smash => 4,
+            Self::Room => 5,
+            Self::Swing => 6,
+            Self::Humanize => 7,
+            Self::RateMult => 8,
+            Self::PatternIdx => 9,
+            Self::Glue => 10,
+        };
+        &DRUM_PARAMETERS[idx]
     }
 }
 
@@ -272,9 +289,21 @@ pub const DRUM_PARAMETERS: [ExtendedParamDescriptor; DRUM_PARAM_COUNT] = [
         is_enum: true,
         is_log: false,
     },
+    ExtendedParamDescriptor {
+        id: DRUM_GLUE_ID,
+        symbol: "DRUM_GLUE",
+        name: "Drum Bus Glue",
+        min: 0.0,
+        max: 100.0,
+        default: 35.0,
+        unit: "%",
+        is_bool: false,
+        is_enum: false,
+        is_log: false,
+    },
 ];
 
-/// Complete Drum Machine extended parameter snapshot (`77..=86`).
+/// Complete Drum Machine extended parameter snapshot (`77..=86` + `108` Drum Glue).
 ///
 /// Default state keeps `play = false` so legacy presets remain bit-identical with 0% idle CPU.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -284,6 +313,7 @@ pub struct DrumParams {
     pub bpm: f32,
     pub level_db: f32,
     pub smash_pct: f32,
+    pub glue_pct: f32,
     pub room_pct: f32,
     pub swing_pct: f32,
     pub humanize_pct: f32,
@@ -301,6 +331,7 @@ impl DrumParams {
             bpm: DRUM_BPM_DEFAULT,
             level_db: -6.0,
             smash_pct: 35.0,
+            glue_pct: 35.0,
             room_pct: 20.0,
             swing_pct: 0.0,
             humanize_pct: 25.0,
@@ -331,6 +362,7 @@ impl DrumParams {
             DrumParamId::Bpm => self.bpm,
             DrumParamId::Level => self.level_db,
             DrumParamId::Smash => self.smash_pct,
+            DrumParamId::Glue => self.glue_pct,
             DrumParamId::Room => self.room_pct,
             DrumParamId::Swing => self.swing_pct,
             DrumParamId::Humanize => self.humanize_pct,
@@ -358,6 +390,7 @@ impl DrumParams {
             DrumParamId::Bpm => self.bpm = v,
             DrumParamId::Level => self.level_db = v,
             DrumParamId::Smash => self.smash_pct = v,
+            DrumParamId::Glue => self.glue_pct = v,
             DrumParamId::Room => self.room_pct = v,
             DrumParamId::Swing => self.swing_pct = v,
             DrumParamId::Humanize => self.humanize_pct = v,

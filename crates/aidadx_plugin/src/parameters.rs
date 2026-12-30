@@ -930,6 +930,8 @@ pub struct AidaParams {
     pub drum_rate_mult: EnumParam<DrumRateMultParam>,
     /// `DRUM_PATTERN_IDX` (86): active pattern slot (`0..=9` factory presets + `10` Custom, default `4`).
     pub drum_pattern_idx: EnumParam<DrumPatternParam>,
+    /// `DRUM_GLUE` (108): one-knob mastering drum bus glue (contour EQ + SSL G-Bus comp + tape sat, `0..=100 %`, default `35.0`).
+    pub drum_glue: FloatParam,
 
     // --- Spatial IR Grid input parameters (87..=93) ---
     /// `IR1Dist` (87): Mic 1 normalized distance (`0.0..=1.0`, default `0.5`).
@@ -1261,6 +1263,7 @@ impl AidaParams {
             drum_humanize: linear("Drum Humanize", 25.0, 0.0, 100.0, " %"),
             drum_rate_mult: EnumParam::new("Drum Rate", DrumRateMultParam::Normal),
             drum_pattern_idx: EnumParam::new("Drum Pattern", DrumPatternParam::DoubleKickMetal),
+            drum_glue: linear("Drum Bus Glue", 35.0, 0.0, 100.0, " %"),
 
             // Spatial IR Grid inputs (87..=93)
             ir1_dist: linear("IR Mic 1 Distance", 0.5, 0.0, 1.0, ""),
@@ -1395,6 +1398,7 @@ impl AidaParams {
             self.drum_humanize.as_ptr(),
             self.drum_rate_mult.as_ptr(),
             self.drum_pattern_idx.as_ptr(),
+            self.drum_glue.as_ptr(),
             self.ir1_dist.as_ptr(),
             self.ir1_pos.as_ptr(),
             self.ir1_angle.as_ptr(),
@@ -1691,6 +1695,7 @@ impl AidaParams {
                 bpm: self.drum_bpm.value(),
                 level_db: self.drum_level.value(),
                 smash_pct: self.drum_smash.value(),
+                glue_pct: self.drum_glue.value(),
                 room_pct: self.drum_room.value(),
                 swing_pct: self.drum_swing.value(),
                 humanize_pct: self.drum_humanize.value(),
@@ -2173,8 +2178,8 @@ mod tests {
     fn drum_params_group_gap_legacy_defaults_and_persisted_fields_round_trip() {
         let params = AidaParams::default();
         let map = params.param_map();
-        assert_eq!(EXTENDED_PARAMETER_COUNT, 79);
-        assert_eq!(TOTAL_NIH_PLUG_PARAMETERS, 100);
+        assert_eq!(EXTENDED_PARAMETER_COUNT, 80);
+        assert_eq!(TOTAL_NIH_PLUG_PARAMETERS, 101);
         assert_eq!(map.len(), TOTAL_NIH_PLUG_PARAMETERS);
 
         let drum_start = PARAMETER_SYMBOLS.len()

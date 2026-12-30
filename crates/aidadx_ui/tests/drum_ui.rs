@@ -77,14 +77,14 @@ impl ParamEditSink for RecordingDrumSink {
 
 #[test]
 fn drum_parameters_77_to_86_slot_76_unassigned_formatters_and_reset_all() {
-    assert_eq!(DRUM_PARAMETERS.len(), 10);
-    assert_eq!(DRUM_BUS_KNOBS.len(), 5);
+    assert_eq!(DRUM_PARAMETERS.len(), 11);
+    assert_eq!(DRUM_BUS_KNOBS.len(), 6);
 
     // Slot 76 is intentionally unassigned (reserved for OVERSAMPLING_ID / TICKET-043)
     assert!(extended_param_descriptor(76).is_none());
 
     for desc in &DRUM_PARAMETERS {
-        assert!((77..=86).contains(&desc.id));
+        assert!((77..=86).contains(&desc.id) || desc.id == 108);
         assert_eq!(extended_param_descriptor(desc.id), Some(desc));
     }
 
@@ -104,6 +104,7 @@ fn drum_parameters_77_to_86_slot_76_unassigned_formatters_and_reset_all() {
         "+2.5 dB"
     );
     assert_eq!(format_drum_param_value(DrumParamId::Smash, 35.0), "35%");
+    assert_eq!(format_drum_param_value(DrumParamId::Glue, 35.0), "35%");
     assert_eq!(format_drum_param_value(DrumParamId::Room, 20.0), "20%");
     assert_eq!(format_drum_param_value(DrumParamId::Swing, 0.0), "0%");
     assert_eq!(format_drum_param_value(DrumParamId::Humanize, 25.0), "25%");

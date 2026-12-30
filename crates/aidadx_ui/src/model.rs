@@ -803,8 +803,8 @@ pub struct DrumKnobSpec {
     pub label: &'static str,
 }
 
-/// Five pinned Comp 3 Drum Bus rotary controls (`LEVEL`, `SMASH`, `ROOM`, `SWING`, `HUMANIZE`).
-pub const DRUM_BUS_KNOBS: [DrumKnobSpec; 5] = [
+/// Six pinned Comp 3 Drum Bus rotary controls (`LEVEL`, `SMASH`, `GLUE`, `ROOM`, `SWING`, `HUMANIZE`).
+pub const DRUM_BUS_KNOBS: [DrumKnobSpec; 6] = [
     DrumKnobSpec {
         param: DrumParamId::Level,
         label: "LEVEL",
@@ -812,6 +812,10 @@ pub const DRUM_BUS_KNOBS: [DrumKnobSpec; 5] = [
     DrumKnobSpec {
         param: DrumParamId::Smash,
         label: "SMASH",
+    },
+    DrumKnobSpec {
+        param: DrumParamId::Glue,
+        label: "GLUE",
     },
     DrumKnobSpec {
         param: DrumParamId::Room,
@@ -3739,7 +3743,11 @@ pub fn format_drum_param_value(param: DrumParamId, val: f32) -> String {
                 format!("{v:.1} dB")
             }
         }
-        DrumParamId::Smash | DrumParamId::Room | DrumParamId::Swing | DrumParamId::Humanize => {
+        DrumParamId::Smash
+        | DrumParamId::Glue
+        | DrumParamId::Room
+        | DrumParamId::Swing
+        | DrumParamId::Humanize => {
             format!("{v:.0}%")
         }
         DrumParamId::RateMult => DrumRateMult::from_value(v).label().to_owned(),

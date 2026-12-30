@@ -39,10 +39,10 @@ pub use midi::{
 pub use params::{
     DrumPadConfig, DrumParamId, DrumParams, DrumPlaybackSource, DrumRateMult, DrumRuntimeConfig,
     MidiMapPreset, DRUM_BPM_DEFAULT, DRUM_BPM_ID, DRUM_BPM_MAX, DRUM_BPM_MIN,
-    DRUM_CUSTOM_PATTERN_IDX, DRUM_HOST_SYNC_ID, DRUM_HUMANIZE_ID, DRUM_LEVEL_ID, DRUM_PARAMETERS,
-    DRUM_PARAM_COUNT, DRUM_PATTERN_IDX_ID, DRUM_PLAY_ID, DRUM_RATE_MULT_ID, DRUM_ROOM_ID,
-    DRUM_SMASH_ID, DRUM_SWING_ID, STATE_KEY_DRUM_CONFIG, STATE_KEY_DRUM_KIT, STATE_KEY_DRUM_MIDI,
-    STATE_KEY_DRUM_PATTERN,
+    DRUM_CUSTOM_PATTERN_IDX, DRUM_GLUE_ID, DRUM_HOST_SYNC_ID, DRUM_HUMANIZE_ID, DRUM_LEVEL_ID,
+    DRUM_PARAMETERS, DRUM_PARAM_COUNT, DRUM_PATTERN_IDX_ID, DRUM_PLAY_ID, DRUM_RATE_MULT_ID,
+    DRUM_ROOM_ID, DRUM_SMASH_ID, DRUM_SWING_ID, STATE_KEY_DRUM_CONFIG, STATE_KEY_DRUM_KIT,
+    STATE_KEY_DRUM_MIDI, STATE_KEY_DRUM_PATTERN,
 };
 pub use presets::{
     factory_preset, factory_preset_bpm, factory_preset_name, FactoryPresetInfo,
@@ -302,7 +302,13 @@ impl DrumEngine {
         let default_kit = Box::new(DrumKit::default_rock_metal_kit(sr));
         let params = DrumParams::new();
         let mut bus = DrumBus::new(sr);
-        bus.set_targets(params.level_db, params.smash_pct, params.room_pct, true);
+        bus.set_targets(
+            params.level_db,
+            params.smash_pct,
+            params.glue_pct,
+            params.room_pct,
+            true,
+        );
 
         Self {
             sample_rate: sr,
@@ -355,6 +361,7 @@ impl DrumEngine {
         self.bus.set_targets(
             self.params.level_db,
             self.params.smash_pct,
+            self.params.glue_pct,
             self.params.room_pct,
             true,
         );
@@ -388,8 +395,13 @@ impl DrumEngine {
     pub fn set_params(&mut self, params: DrumParams) {
         let stopped_now = self.params.play && !params.play;
         self.params = params;
-        self.bus
-            .set_targets(params.level_db, params.smash_pct, params.room_pct, false);
+        self.bus.set_targets(
+            params.level_db,
+            params.smash_pct,
+            params.glue_pct,
+            params.room_pct,
+            false,
+        );
         if stopped_now {
             self.sampler.stop_all_smooth();
             self.was_rolling = false;

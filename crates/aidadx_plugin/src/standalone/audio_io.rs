@@ -457,7 +457,7 @@ pub const EXTENDED_PARAM_IDS: [u32; EXTENDED_PARAM_COUNT] = [
     24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47,
     48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71,
     72, 73, 74, 75, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 98, 99,
-    100, 101, 102, 103, 104, 105, 106, 107,
+    100, 101, 102, 103, 104, 105, 106, 107, 108,
 ];
 
 /// Maps a canonical extended parameter ID (`24..=34`, `35..=39`, `40..=55`, `56..=75`,
@@ -491,7 +491,7 @@ pub const fn extended_id_to_slot(id: u32) -> Option<usize> {
                 + TUNER_PARAM_COUNT
                 + DELAY_PARAM_COUNT
                 + REVERB_PARAM_COUNT
-                + DRUM_PARAM_COUNT
+                + (DRUM_PARAM_COUNT - 1)
                 + (id - IR1_DIST_ID) as usize,
         )
     } else if id >= REVERB2_BYPASS_ID && id <= REVERB2_TRAILS_ID {
@@ -500,10 +500,12 @@ pub const fn extended_id_to_slot(id: u32) -> Option<usize> {
                 + TUNER_PARAM_COUNT
                 + DELAY_PARAM_COUNT
                 + REVERB_PARAM_COUNT
-                + DRUM_PARAM_COUNT
+                + (DRUM_PARAM_COUNT - 1)
                 + SPATIAL_IR_INPUT_PARAM_COUNT
                 + (id - REVERB2_BYPASS_ID) as usize,
         )
+    } else if id == aidadx_core::pipeline::DRUM_GLUE_ID {
+        Some(EXTENDED_PARAM_COUNT - 1)
     } else {
         None
     }

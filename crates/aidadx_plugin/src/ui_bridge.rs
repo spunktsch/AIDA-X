@@ -5,9 +5,9 @@
 use std::sync::atomic::Ordering;
 
 use aidadx_core::pipeline::drums::{
-    DrumRateMult, DrumRuntimeConfig, StepPattern, DRUM_BPM_ID, DRUM_HOST_SYNC_ID, DRUM_HUMANIZE_ID,
-    DRUM_LEVEL_ID, DRUM_PARAMETERS, DRUM_PATTERN_IDX_ID, DRUM_PLAY_ID, DRUM_RATE_MULT_ID,
-    DRUM_ROOM_ID, DRUM_SMASH_ID, DRUM_SWING_ID,
+    DrumRateMult, DrumRuntimeConfig, StepPattern, DRUM_BPM_ID, DRUM_GLUE_ID, DRUM_HOST_SYNC_ID,
+    DRUM_HUMANIZE_ID, DRUM_LEVEL_ID, DRUM_PARAMETERS, DRUM_PATTERN_IDX_ID, DRUM_PLAY_ID,
+    DRUM_RATE_MULT_ID, DRUM_ROOM_ID, DRUM_SMASH_ID, DRUM_SWING_ID,
 };
 use aidadx_core::pipeline::{
     DelayMode, DelaySubdiv, EqPosition, GateMode, GatePosition, MidType, ParameterIndex,
@@ -334,6 +334,7 @@ impl ParamEditSink for NihPlugEditSink<'_, '_> {
             DRUM_BPM_ID => self.setter.begin_set_parameter(&self.params.drum_bpm),
             DRUM_LEVEL_ID => self.setter.begin_set_parameter(&self.params.drum_level),
             DRUM_SMASH_ID => self.setter.begin_set_parameter(&self.params.drum_smash),
+            DRUM_GLUE_ID => self.setter.begin_set_parameter(&self.params.drum_glue),
             DRUM_ROOM_ID => self.setter.begin_set_parameter(&self.params.drum_room),
             DRUM_SWING_ID => self.setter.begin_set_parameter(&self.params.drum_swing),
             DRUM_HUMANIZE_ID => self.setter.begin_set_parameter(&self.params.drum_humanize),
@@ -490,6 +491,7 @@ impl ParamEditSink for NihPlugEditSink<'_, '_> {
             DRUM_BPM_ID => self.setter.set_parameter(&self.params.drum_bpm, v),
             DRUM_LEVEL_ID => self.setter.set_parameter(&self.params.drum_level, v),
             DRUM_SMASH_ID => self.setter.set_parameter(&self.params.drum_smash, v),
+            DRUM_GLUE_ID => self.setter.set_parameter(&self.params.drum_glue, v),
             DRUM_ROOM_ID => self.setter.set_parameter(&self.params.drum_room, v),
             DRUM_SWING_ID => self.setter.set_parameter(&self.params.drum_swing, v),
             DRUM_HUMANIZE_ID => self.setter.set_parameter(&self.params.drum_humanize, v),
@@ -619,6 +621,7 @@ impl ParamEditSink for NihPlugEditSink<'_, '_> {
             DRUM_BPM_ID => self.setter.end_set_parameter(&self.params.drum_bpm),
             DRUM_LEVEL_ID => self.setter.end_set_parameter(&self.params.drum_level),
             DRUM_SMASH_ID => self.setter.end_set_parameter(&self.params.drum_smash),
+            DRUM_GLUE_ID => self.setter.end_set_parameter(&self.params.drum_glue),
             DRUM_ROOM_ID => self.setter.end_set_parameter(&self.params.drum_room),
             DRUM_SWING_ID => self.setter.end_set_parameter(&self.params.drum_swing),
             DRUM_HUMANIZE_ID => self.setter.end_set_parameter(&self.params.drum_humanize),

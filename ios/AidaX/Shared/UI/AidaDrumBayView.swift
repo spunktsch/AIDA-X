@@ -1074,6 +1074,8 @@ public struct AidaDrumBayOverlay: View {
                     .frame(maxWidth: .infinity)
                 AidaTouchRotaryKnob(viewModel: viewModel, address: AidaExtParamAddr.drumSmash, label: "SMASH", dialSize: busKnobSize, compactMode: true)
                     .frame(maxWidth: .infinity)
+                AidaTouchRotaryKnob(viewModel: viewModel, address: AidaExtParamAddr.drumGlue, label: "GLUE", dialSize: busKnobSize, compactMode: true)
+                    .frame(maxWidth: .infinity)
                 AidaTouchRotaryKnob(viewModel: viewModel, address: AidaExtParamAddr.drumRoom, label: "ROOM", dialSize: busKnobSize, compactMode: true)
                     .frame(maxWidth: .infinity)
                 AidaTouchRotaryKnob(viewModel: viewModel, address: AidaExtParamAddr.drumSwing, label: "SWING", dialSize: busKnobSize, compactMode: true)
@@ -1714,6 +1716,7 @@ public struct AidaDrumStageView: View {
                 LazyVGrid(columns: cols, spacing: 12) {
                     AidaTouchRotaryKnob(viewModel: viewModel, address: AidaExtParamAddr.drumLevel, label: "LEVEL", dialSize: 58)
                     AidaTouchRotaryKnob(viewModel: viewModel, address: AidaExtParamAddr.drumSmash, label: "SMASH", dialSize: 58)
+                    AidaTouchRotaryKnob(viewModel: viewModel, address: AidaExtParamAddr.drumGlue, label: "GLUE", dialSize: 58)
                     AidaTouchRotaryKnob(viewModel: viewModel, address: AidaExtParamAddr.drumRoom, label: "ROOM", dialSize: 58)
                     AidaTouchRotaryKnob(viewModel: viewModel, address: AidaExtParamAddr.drumSwing, label: "SWING", dialSize: 58)
                     AidaTouchRotaryKnob(viewModel: viewModel, address: AidaExtParamAddr.drumHumanize, label: "HUMANIZE", dialSize: 58)

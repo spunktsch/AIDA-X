@@ -147,6 +147,7 @@ fn host_sync_sample_accurate_and_bypasses_count_in() {
     params.host_sync = true;
     params.level_db = 0.0;
     params.smash_pct = 0.0;
+    params.glue_pct = 0.0;
     params.room_pct = 0.0;
     params.humanize_pct = 0.0;
     params.pattern_idx = 10;
@@ -195,6 +196,7 @@ fn choke_group_attenuates_hihat_open_by_over_60db_within_30ms_without_clicks() {
     params.play = false; // audition-only
     params.level_db = 0.0;
     params.smash_pct = 0.0;
+    params.glue_pct = 0.0;
     params.room_pct = 0.0;
     params.humanize_pct = 0.0;
     drums.set_params(params);
@@ -471,6 +473,7 @@ fn aida_engine_parallel_post_amp_isolation_and_bit_exact_bypass_parity() {
     amp_params.drums.play = false;
     amp_params.drums.level_db = 0.0;
     amp_params.drums.smash_pct = 0.0;
+    amp_params.drums.glue_pct = 0.0;
     amp_params.drums.room_pct = 0.0;
     amp_params.drums.humanize_pct = 0.0;
 
@@ -817,6 +820,7 @@ fn host_sync_preroll_nan_and_oversized_block_chunking() {
     params.bpm = 120.0;
     params.level_db = 0.0;
     params.smash_pct = 0.0;
+    params.glue_pct = 0.0;
     params.room_pct = 0.0;
     params.humanize_pct = 0.0;
     params.pattern_idx = 10;
@@ -1261,4 +1265,60 @@ fn drum_room_routes_snare_toms_and_subtle_crashes_to_reverb1_and_reverb2_without
     let (crash_r1, crash_r2) = measure_reverb_tails(DrumPad::CrashL, 100.0, true, true);
     assert!(crash_r1 > 1e-4, "Crash must excite Reverb 1 (got {crash_r1})");
     assert!(crash_r2 > 1e-4, "Crash must excite Reverb 2 (got {crash_r2})");
+}
+
+#[test]
+fn drum_bus_glue_shapes_mix_contour_and_glues_transients_without_clipping() {
+    let run_drum_bus = |glue_pct: f32| -> (Vec<f32>, Vec<f32>) {
+        let mut drums = DrumEngine::new(SR);
+        drums.prepare(SR, 512);
+        let mut params = DrumParams::new();
+        params.play = false;
+        params.level_db = 0.0;
+        params.smash_pct = 0.0;
+        params.glue_pct = glue_pct;
+        params.room_pct = 0.0;
+        drums.set_params(params);
+
+        let telemetry = AtomicDrumTelemetry::new();
+        // Trigger Kick + Snare + Crash together to stress bus glue & contour EQ.
+        drums.audition_pad(DrumPad::Kick.index(), 120);
+        drums.audition_pad(DrumPad::Snare.index(), 120);
+        drums.audition_pad(DrumPad::CrashL.index(), 105);
+
+        let mut out_l = Vec::new();
+        let mut out_r = Vec::new();
+        let mut l = vec![0.0f32; 512];
+        let mut r = vec![0.0f32; 512];
+        for _ in 0..16 {
+            l.fill(0.0);
+            r.fill(0.0);
+            drums.process_add_stereo(&mut l, &mut r, &telemetry);
+            out_l.extend_from_slice(&l);
+            out_r.extend_from_slice(&r);
+        }
+        (out_l, out_r)
+    };
+
+    let (dry_l, _dry_r) = run_drum_bus(0.0);
+    let (glued_l, glued_r) = run_drum_bus(100.0);
+
+    assert!(glued_l.iter().chain(glued_r.iter()).all(|v| v.is_finite()));
+    let peak_glued = glued_l
+        .iter()
+        .chain(glued_r.iter())
+        .fold(0.0f32, |acc, &v| acc.max(v.abs()));
+    assert!(
+        peak_glued > 0.05 && peak_glued <= 1.15,
+        "glued drum bus peak should stay musical and controlled (got {peak_glued})"
+    );
+
+    let max_diff = dry_l
+        .iter()
+        .zip(glued_l.iter())
+        .fold(0.0f32, |acc, (&a, &b)| acc.max((a - b).abs()));
+    assert!(
+        max_diff > 1e-2,
+        "DRUM_GLUE = 100% must audibly shape & glue the drum bus vs 0% (max_diff={max_diff})"
+    );
 }
