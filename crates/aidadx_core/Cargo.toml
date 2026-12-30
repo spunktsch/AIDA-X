@@ -18,6 +18,8 @@ rubato = { version = "=5.0.1", default-features = false, features = ["fft_resamp
 candle-core = { version = "0.8", optional = true }
 candle-nn = { version = "0.8", optional = true }
 aidadx_rtneural = { path = "../aidadx_rtneural", optional = true }
+aidadx_aether = { path = "../aidadx_aether" }
+aidadx_tajmahal = { path = "../aidadx_tajmahal" }
 
 [dev-dependencies]
 tempfile = "3"
@@ -31,3 +33,7 @@ rtneural = ["dep:aidadx_rtneural"]
 # Candle inference (offline/CLI only, ~1x realtime). `DynamicModel` uses it only
 # when `rtneural` is disabled; `model::inference::ModelInference` is always available.
 candle = ["candle-core", "candle-nn"]
+# Cortex-A35 low-CPU 4-channel Hadamard FDN fast path for VintageReverb (<= 20% DSP on MOD Dwarf).
+embedded_reverb = []
+# Dougal-s/Aether algorithmic stereo reverb DSP backend (MIT, https://github.com/Dougal-s/Aether).
+aether_reverb = []

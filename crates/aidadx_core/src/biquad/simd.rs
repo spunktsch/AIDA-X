@@ -15,6 +15,7 @@ use std::sync::atomic::{AtomicU8, Ordering};
 
 use super::filter::Coefficients;
 
+#[cfg(any(target_arch = "x86_64", test))]
 const AVX2: u8 = 2;
 const SCALAR: u8 = 0;
 

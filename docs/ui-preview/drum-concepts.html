@@ -1,0 +1,1208 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AIDA-X — 3 Easier Drum Sequencer UI Concepts</title>
+  <style>
+    :root {
+      --stage-obsidian: #121210;
+      --header-charcoal: #222220;
+      --footer-charcoal: #171716;
+      --panel-bg: #181816;
+      --surface: #1f201d;
+      --surface-elev: #262723;
+      --border: #33322e;
+      --border-strong: #46453f;
+      --acid-lime: #9ef902;
+      --acid-lime-bright: #cdff05;
+      --acid-lime-olive: #2a3911;
+      --amber: #f5a623;
+      --amber-bg: #352710;
+      --crimson: #e83b45;
+      --ivory: #dbd8ce;
+      --brass: #cfc7b2;
+      --muted: #98968d;
+      --dim: #66655e;
+      --font-ui: "Public Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      background: radial-gradient(circle at 50% 0%, #1f1f1c 0%, var(--stage-obsidian) 70%);
+      color: var(--ivory);
+      font-family: var(--font-ui);
+      min-height: 100vh;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      padding: 20px 24px 40px;
+      user-select: none;
+    }
+
+    /* Concept Switcher Bar */
+    .switcher-bar {
+      width: 100%;
+      max-width: 1200px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      margin-bottom: 18px;
+      padding: 10px 14px;
+      background: var(--header-charcoal);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      flex-wrap: wrap;
+    }
+    .switcher-brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+    .brand-dot {
+      width: 10px; height: 10px; border-radius: 50%;
+      background: var(--acid-lime);
+      box-shadow: 0 0 10px rgba(158, 249, 2, 0.55);
+    }
+    .switcher-title {
+      font-weight: 700; font-size: 13px; letter-spacing: 0.08em; text-transform: uppercase;
+    }
+    .switcher-sub {
+      font-size: 12px; color: var(--muted);
+    }
+    .concept-tabs {
+      display: flex;
+      gap: 6px;
+      background: var(--stage-obsidian);
+      padding: 4px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+    }
+    .concept-tab {
+      background: transparent;
+      color: var(--muted);
+      border: 1px solid transparent;
+      border-radius: 6px;
+      padding: 7px 14px;
+      font-family: var(--font-ui);
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: background 120ms ease, color 120ms ease, border-color 120ms ease;
+    }
+    .concept-tab:hover { color: var(--ivory); background: rgba(255,255,255,0.04); }
+    .concept-tab.active {
+      background: var(--acid-lime-olive);
+      color: var(--acid-lime-bright);
+      border-color: var(--acid-lime);
+    }
+
+    /* Concept Pitch Banner */
+    .concept-banner {
+      width: 100%;
+      max-width: 1200px;
+      margin-bottom: 14px;
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 16px;
+      padding: 0 4px;
+    }
+    .concept-banner h1 {
+      font-size: 17px; font-weight: 700; color: var(--ivory); letter-spacing: 0.01em;
+    }
+    .concept-banner p {
+      font-size: 13px; color: var(--brass);
+    }
+
+    /* Shared AIDA-X Bay Shell (matches 1200x560 Comp 3 overlay proportion) */
+    .bay-shell {
+      width: 100%;
+      max-width: 1200px;
+      background: var(--panel-bg);
+      border: 1px solid var(--border-strong);
+      border-radius: 12px;
+      box-shadow: 0 24px 60px rgba(0, 0, 0, 0.65);
+      overflow: hidden;
+      display: none;
+      flex-direction: column;
+    }
+    .bay-shell.visible { display: flex; }
+
+    /* Shared Buttons & Pills */
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      height: 32px;
+      padding: 0 12px;
+      border-radius: 6px;
+      background: var(--surface);
+      border: 1px solid var(--border-strong);
+      color: var(--ivory);
+      font-family: var(--font-ui);
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: background 100ms ease, border-color 100ms ease, color 100ms ease;
+    }
+    .btn:hover { background: var(--surface-elev); border-color: #626058; }
+    .btn.play-btn {
+      min-width: 92px;
+      font-weight: 700;
+      letter-spacing: 0.05em;
+    }
+    .btn.play-btn.playing {
+      background: var(--acid-lime);
+      border-color: var(--acid-lime-bright);
+      color: #121c04;
+    }
+    .btn.active-lime {
+      background: var(--acid-lime-olive);
+      border-color: var(--acid-lime);
+      color: var(--acid-lime-bright);
+    }
+    .btn.active-amber {
+      background: var(--amber-bg);
+      border-color: var(--amber);
+      color: var(--amber);
+    }
+    .mono { font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
+    svg.icon { width: 14px; height: 14px; flex-shrink: 0; }
+
+    .bpm-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      height: 32px;
+      padding: 0 10px;
+      background: var(--stage-obsidian);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      font-family: var(--font-mono);
+      font-size: 13px;
+      font-weight: 600;
+      color: var(--ivory);
+    }
+    .bpm-step {
+      background: none; border: none; color: var(--muted); cursor: pointer;
+      font-size: 14px; width: 20px; height: 24px; border-radius: 4px;
+    }
+    .bpm-step:hover { background: var(--surface); color: var(--ivory); }
+
+    .seg-group {
+      display: inline-flex;
+      background: var(--stage-obsidian);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 2px;
+      gap: 2px;
+    }
+    .seg-btn {
+      height: 26px;
+      padding: 0 10px;
+      border-radius: 4px;
+      border: 1px solid transparent;
+      background: transparent;
+      color: var(--muted);
+      font-size: 11px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .seg-btn:hover { color: var(--ivory); }
+    .seg-btn.active {
+      background: var(--acid-lime-olive);
+      border-color: var(--acid-lime);
+      color: var(--acid-lime-bright);
+    }
+    .seg-btn.active-amber {
+      background: var(--amber-bg);
+      border-color: var(--amber);
+      color: var(--amber);
+    }
+
+    /* ==================== CONCEPT 1: JAM-FIRST GROOVE DECK ==================== */
+    .c1-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 12px 16px;
+      background: var(--header-charcoal);
+      border-bottom: 1px solid var(--border);
+      flex-wrap: wrap;
+    }
+    .c1-left, .c1-right { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+    .c1-grooves {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 10px 16px;
+      background: #151513;
+      border-bottom: 1px solid var(--border);
+      overflow-x: auto;
+    }
+    .groove-label {
+      font-size: 11px; font-weight: 700; letter-spacing: 0.08em;
+      text-transform: uppercase; color: var(--muted); margin-right: 4px;
+    }
+    .groove-chip {
+      height: 28px; padding: 0 12px; border-radius: 999px;
+      background: var(--surface); border: 1px solid var(--border);
+      color: var(--brass); font-size: 12px; font-weight: 600; cursor: pointer;
+      white-space: nowrap;
+    }
+    .groove-chip:hover { border-color: #626058; color: var(--ivory); }
+    .groove-chip.active {
+      background: var(--acid-lime-olive); border-color: var(--acid-lime); color: var(--acid-lime-bright);
+    }
+    .c1-toolbar {
+      display: flex; align-items: center; justify-content: space-between;
+      padding: 10px 16px 4px; gap: 12px;
+    }
+    .brush-hint { font-size: 12px; color: var(--muted); }
+    .c1-grid-wrap {
+      padding: 8px 16px 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .c1-beat-headers {
+      display: grid;
+      grid-template-columns: 185px repeat(4, 1fr);
+      gap: 10px;
+      align-items: center;
+      padding: 0 2px;
+    }
+    .beat-group-hdr {
+      display: flex; align-items: center; justify-content: space-between;
+      font-family: var(--font-mono); font-size: 11px; font-weight: 700;
+      color: var(--brass); letter-spacing: 0.06em; padding: 0 4px;
+    }
+    .beat-group-hdr span.sub { color: var(--dim); font-weight: 500; }
+    .c1-lane {
+      display: grid;
+      grid-template-columns: 185px repeat(4, 1fr);
+      gap: 10px;
+      align-items: center;
+    }
+    .c1-pad-ctrl {
+      display: flex; align-items: center; gap: 6px;
+      background: var(--surface); border: 1px solid var(--border);
+      border-radius: 8px; padding: 6px 8px; height: 42px;
+    }
+    .pad-name-btn {
+      flex: 1; text-align: left; background: none; border: none;
+      color: var(--ivory); font-size: 12px; font-weight: 700; letter-spacing: 0.04em;
+      cursor: pointer; display: flex; align-items: center; gap: 6px;
+    }
+    .pad-name-btn:hover { color: var(--acid-lime-bright); }
+    .pad-led {
+      width: 6px; height: 6px; border-radius: 50%; background: var(--dim);
+      transition: background 80ms ease, box-shadow 80ms ease;
+    }
+    .pad-led.hit { background: var(--acid-lime); box-shadow: 0 0 8px var(--acid-lime); }
+    .mini-ms {
+      width: 22px; height: 22px; border-radius: 4px; border: 1px solid var(--border);
+      background: var(--stage-obsidian); color: var(--muted);
+      font-size: 10px; font-weight: 700; cursor: pointer;
+    }
+    .mini-ms.muted { background: #3b1618; border-color: var(--crimson); color: var(--crimson); }
+    .mini-ms.soloed { background: var(--amber-bg); border-color: var(--amber); color: var(--amber); }
+    .mini-vol { width: 44px; accent-color: var(--acid-lime); cursor: pointer; }
+    .beat-quad {
+      display: grid; grid-template-columns: repeat(4, 1fr); gap: 5px;
+      background: #141412; padding: 4px; border-radius: 8px; border: 1px solid #262622;
+    }
+    .beat-quad.alt { background: #191916; }
+    .step-cell {
+      height: 34px; border-radius: 5px; border: 1px solid #2d2d28;
+      background: #22231f; cursor: pointer; position: relative;
+      transition: transform 60ms ease, background 80ms ease, border-color 80ms ease;
+    }
+    .step-cell:hover { border-color: #5c5b52; }
+    .step-cell.vel-normal { background: var(--amber); border-color: #ffbe4f; }
+    .step-cell.vel-accent { background: var(--acid-lime); border-color: var(--acid-lime-bright); }
+    .step-cell.vel-ghost {
+      background: #2f3b18; border-color: #6c8f22;
+      box-shadow: inset 0 -10px 0 rgba(158, 249, 2, 0.35);
+    }
+    .step-cell.playhead {
+      outline: 2px solid var(--acid-lime-bright);
+      outline-offset: 1px;
+    }
+    .c1-footer {
+      display: flex; align-items: center; justify-content: space-between;
+      padding: 10px 16px; background: var(--footer-charcoal);
+      border-top: 1px solid var(--border); gap: 16px; flex-wrap: wrap;
+    }
+    .slider-inline {
+      display: flex; align-items: center; gap: 8px; font-size: 11px; color: var(--brass);
+      font-weight: 600; letter-spacing: 0.05em; text-transform: uppercase;
+    }
+    .slider-inline input[type="range"] { width: 88px; accent-color: var(--acid-lime); }
+
+    /* ==================== CONCEPT 2: HARDWARE TR-STYLE DRUM MACHINE ==================== */
+    .c2-body {
+      padding: 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+    }
+    .c2-pads-grid {
+      display: grid;
+      grid-template-columns: repeat(8, 1fr);
+      gap: 10px;
+    }
+    .hw-pad {
+      background: linear-gradient(180deg, #272723 0%, #1d1d1a 100%);
+      border: 1px solid var(--border-strong);
+      border-radius: 10px;
+      padding: 10px 10px 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      cursor: pointer;
+      transition: border-color 100ms ease, transform 60ms ease, background 100ms ease;
+    }
+    .hw-pad:hover { border-color: #6b695e; }
+    .hw-pad.selected {
+      border-color: var(--acid-lime);
+      background: linear-gradient(180deg, #2a3714 0%, #1d2410 100%);
+      box-shadow: 0 0 0 1px rgba(158, 249, 2, 0.25);
+    }
+    .hw-pad-top { display: flex; justify-content: space-between; align-items: center; }
+    .hw-pad-led {
+      width: 8px; height: 8px; border-radius: 50%; background: #363630;
+    }
+    .hw-pad.selected .hw-pad-led { background: var(--acid-lime); }
+    .hw-pad.hit .hw-pad-led { background: var(--acid-lime-bright); box-shadow: 0 0 10px var(--acid-lime); }
+    .hw-pad-name { font-size: 13px; font-weight: 700; letter-spacing: 0.05em; color: var(--ivory); }
+    .hw-pad-dots {
+      display: grid; grid-template-columns: repeat(16, 1fr); gap: 2px; height: 6px;
+    }
+    .hw-mini-dot { border-radius: 1px; background: #2d2d28; }
+    .hw-mini-dot.on { background: var(--amber); }
+    .hw-mini-dot.acc { background: var(--acid-lime); }
+    .hw-pad-footer { display: flex; justify-content: space-between; align-items: center; font-size: 10px; color: var(--muted); }
+
+    .c2-sequencer-deck {
+      background: #141412;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 14px 16px 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+    .c2-deck-hdr {
+      display: flex; align-items: center; justify-content: space-between;
+    }
+    .c2-deck-title {
+      font-size: 13px; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase;
+      color: var(--acid-lime-bright);
+    }
+    .c2-vel-bars {
+      display: grid;
+      grid-template-columns: repeat(16, 1fr);
+      gap: 8px;
+      height: 76px;
+      align-items: end;
+      padding: 6px 2px 0;
+    }
+    .vel-col {
+      height: 100%;
+      background: #1c1c19;
+      border: 1px solid #2b2b26;
+      border-radius: 5px;
+      position: relative;
+      cursor: ns-resize;
+      overflow: hidden;
+    }
+    .vel-fill {
+      position: absolute; bottom: 0; left: 0; right: 0;
+      background: var(--amber);
+      transition: height 60ms ease;
+    }
+    .vel-fill.acc { background: var(--acid-lime); }
+    .vel-fill.ghost { background: #6b8e23; }
+    .c2-steps-row {
+      display: grid;
+      grid-template-columns: repeat(16, 1fr);
+      gap: 8px;
+    }
+    .tr-step {
+      height: 54px;
+      border-radius: 7px;
+      border: 1px solid var(--border-strong);
+      background: #232420;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: space-between;
+      padding: 7px 4px;
+      cursor: pointer;
+    }
+    .tr-step.bank-a { background: #262520; }
+    .tr-step.bank-b { background: #1e1f1c; }
+    .tr-step .tr-led {
+      width: 24px; height: 5px; border-radius: 3px; background: #383832;
+    }
+    .tr-step.vel-normal .tr-led { background: var(--amber); box-shadow: 0 0 8px rgba(245,166,35,0.55); }
+    .tr-step.vel-accent .tr-led { background: var(--acid-lime); box-shadow: 0 0 10px rgba(158,249,2,0.65); }
+    .tr-step.vel-ghost .tr-led { background: #7aa828; }
+    .tr-step.playhead {
+      border-color: var(--acid-lime-bright);
+      background: #2b3518;
+    }
+    .tr-step-num { font-family: var(--font-mono); font-size: 11px; color: var(--muted); }
+
+    /* ==================== CONCEPT 3: STUDIO SPLIT-CONSOLE ==================== */
+    .c3-main {
+      display: grid;
+      grid-template-columns: 1fr 310px;
+      min-height: 410px;
+    }
+    .c3-left {
+      padding: 12px 14px;
+      border-right: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .c3-right {
+      padding: 12px 14px;
+      background: #141412;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      gap: 12px;
+    }
+    .c3-mixer-list { display: flex; flex-direction: column; gap: 6px; }
+    .c3-ch-row {
+      height: 36px;
+      display: grid;
+      grid-template-columns: 54px 1fr 38px 46px;
+      align-items: center;
+      gap: 6px;
+      padding: 0 6px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+    }
+    .c3-ch-name { font-size: 11px; font-weight: 700; color: var(--ivory); }
+    .c3-ch-db { font-family: var(--font-mono); font-size: 10px; color: var(--brass); text-align: right; }
+    .c3-bus-box {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 10px 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .c3-bus-title {
+      font-size: 11px; font-weight: 700; letter-spacing: 0.08em; color: var(--acid-lime);
+      text-transform: uppercase;
+    }
+    .c3-bus-grid {
+      display: grid; grid-template-columns: 1fr 1fr; gap: 8px 12px;
+    }
+    .c3-knob-row {
+      display: flex; flex-direction: column; gap: 3px; font-size: 10px; color: var(--brass);
+    }
+    .c3-knob-row-top { display: flex; justify-content: space-between; font-weight: 600; }
+    .c3-row {
+      display: grid;
+      grid-template-columns: 76px repeat(4, 1fr);
+      gap: 6px;
+      align-items: center;
+      height: 36px;
+    }
+    .c3-row-pad {
+      height: 34px; padding: 0 8px; border-radius: 6px;
+      background: var(--surface); border: 1px solid var(--border);
+      color: var(--ivory); font-size: 11px; font-weight: 700;
+      text-align: left; cursor: pointer; display: flex; align-items: center; gap: 6px;
+    }
+    .c3-row-pad:hover { border-color: var(--acid-lime); }
+    .c3-quad { display: grid; grid-template-columns: repeat(4, 1fr); gap: 3px; }
+    .c3-step { height: 32px; border-radius: 4px; border: 1px solid #2b2b26; background: #20211d; cursor: pointer; }
+    .c3-step.vel-normal { background: var(--amber); border-color: #ffbe4f; }
+    .c3-step.vel-accent { background: var(--acid-lime); border-color: var(--acid-lime-bright); }
+    .c3-step.vel-ghost { background: #2f3b18; border-color: #6c8f22; }
+    .c3-step.playhead { outline: 2px solid var(--acid-lime-bright); }
+
+    @media (max-width: 960px) {
+      .c2-pads-grid { grid-template-columns: repeat(4, 1fr); }
+      .c3-main { grid-template-columns: 1fr; }
+    }
+  </style>
+</head>
+<body>
+  <!-- Top Concept Switcher -->
+  <div class="switcher-bar">
+    <div class="switcher-brand">
+      <span class="brand-dot"></span>
+      <div>
+        <div class="switcher-title">AIDA-X Drum Sequencer — 3 Usability Concepts</div>
+        <div class="switcher-sub">Live WebAudio preview · Click PLAY &amp; test all 3 workflows</div>
+      </div>
+    </div>
+    <div class="concept-tabs" role="tablist">
+      <button class="concept-tab active" data-concept="1" role="tab">1. Jam-First Groove Deck</button>
+      <button class="concept-tab" data-concept="2" role="tab">2. Hardware TR-Style</button>
+      <button class="concept-tab" data-concept="3" role="tab">3. Studio Split-Console</button>
+    </div>
+  </div>
+
+  <div class="concept-banner">
+    <h1 id="banner-title">Concept 1 — Jam-First Groove Deck (Guitarist 1-Click Mode)</h1>
+    <p id="banner-desc">Zero hidden shortcuts: 1-click style chips, explicit Accent/Normal/Ghost brush, big beat-grouped cells &amp; inline pad volume.</p>
+  </div>
+
+  <!-- ==================== CONCEPT 1 ==================== -->
+  <section id="concept-1" class="bay-shell visible" aria-label="Jam-First Groove Deck">
+    <div class="c1-header">
+      <div class="c1-left">
+        <button class="btn play-btn" data-action="play">
+          <svg class="icon" viewBox="0 0 16 16" fill="currentColor"><polygon points="4,2 14,8 4,14"/></svg>
+          <span>PLAY</span>
+        </button>
+        <div class="bpm-pill">
+          <button class="bpm-step" data-bpm="-5">−</button>
+          <span class="bpm-val">135</span><span style="color:var(--muted);font-size:11px">BPM</span>
+          <button class="bpm-step" data-bpm="5">+</button>
+        </div>
+        <button class="btn" data-action="tap">TAP</button>
+        <div class="seg-group" data-group="rate">
+          <button class="seg-btn" data-rate="0.5">0.5x</button>
+          <button class="seg-btn active" data-rate="1">1x</button>
+          <button class="seg-btn" data-rate="2">2x</button>
+        </div>
+      </div>
+      <div class="c1-right">
+        <div class="seg-group" data-group="lanes">
+          <button class="seg-btn active" data-lanes="4">Focus 4</button>
+          <button class="seg-btn" data-lanes="8">Full 8</button>
+        </div>
+        <button class="btn" data-action="clear">Clear</button>
+      </div>
+    </div>
+
+    <div class="c1-grooves" id="c1-groove-chips">
+      <span class="groove-label">Groove</span>
+    </div>
+
+    <div class="c1-toolbar">
+      <div style="display:flex;align-items:center;gap:10px;">
+        <span class="groove-label">Paint Brush</span>
+        <div class="seg-group" data-group="brush">
+          <button class="seg-btn active" data-brush="accent">Accent</button>
+          <button class="seg-btn" data-brush="normal">Normal</button>
+          <button class="seg-btn" data-brush="ghost">Ghost</button>
+        </div>
+      </div>
+      <span class="brush-hint">Click any step to toggle · Click pad name to audition</span>
+    </div>
+
+    <div class="c1-grid-wrap" id="c1-grid"></div>
+
+    <div class="c1-footer">
+      <div style="display:flex;align-items:center;gap:18px;flex-wrap:wrap;">
+        <label class="slider-inline">Level <input type="range" min="0" max="100" value="80" data-bus="level"> <span class="mono" data-bus-val="level">-4 dB</span></label>
+        <label class="slider-inline">Smash <input type="range" min="0" max="100" value="35" data-bus="smash"> <span class="mono" data-bus-val="smash">35%</span></label>
+        <label class="slider-inline">Room <input type="range" min="0" max="100" value="20" data-bus="room"> <span class="mono" data-bus-val="room">20%</span></label>
+        <label class="slider-inline">Swing <input type="range" min="0" max="100" value="0" data-bus="swing"> <span class="mono" data-bus-val="swing">0%</span></label>
+      </div>
+      <span class="mono" style="font-size:11px;color:var(--muted)">KIT: AIDA-X Metal Starter</span>
+    </div>
+  </section>
+
+  <!-- ==================== CONCEPT 2 ==================== -->
+  <section id="concept-2" class="bay-shell" aria-label="Hardware TR-Style Drum Machine">
+    <div class="c1-header">
+      <div class="c1-left">
+        <button class="btn play-btn" data-action="play">
+          <svg class="icon" viewBox="0 0 16 16" fill="currentColor"><polygon points="4,2 14,8 4,14"/></svg>
+          <span>PLAY</span>
+        </button>
+        <div class="bpm-pill">
+          <button class="bpm-step" data-bpm="-5">−</button>
+          <span class="bpm-val">135</span><span style="color:var(--muted);font-size:11px">BPM</span>
+          <button class="bpm-step" data-bpm="5">+</button>
+        </div>
+        <button class="btn" data-action="tap">TAP</button>
+      </div>
+      <div class="c1-right">
+        <div class="c1-grooves" id="c2-groove-chips" style="padding:0;background:none;border:none;"></div>
+      </div>
+    </div>
+
+    <div class="c2-body">
+      <div class="c2-pads-grid" id="c2-pads"></div>
+
+      <div class="c2-sequencer-deck">
+        <div class="c2-deck-hdr">
+          <div class="c2-deck-title" id="c2-selected-title">EDITING: KICK — Click steps below or drag velocity bars above</div>
+          <div style="display:flex;gap:8px;">
+            <button class="btn" id="c2-clear-lane">Clear Lane</button>
+            <button class="btn" data-action="clear">Clear All</button>
+          </div>
+        </div>
+        <div class="c2-vel-bars" id="c2-vel-bars"></div>
+        <div class="c2-steps-row" id="c2-steps-row"></div>
+      </div>
+    </div>
+
+    <div class="c1-footer">
+      <div style="display:flex;align-items:center;gap:18px;flex-wrap:wrap;">
+        <label class="slider-inline">Level <input type="range" min="0" max="100" value="80" data-bus="level"> <span class="mono" data-bus-val="level">-4 dB</span></label>
+        <label class="slider-inline">Smash <input type="range" min="0" max="100" value="35" data-bus="smash"> <span class="mono" data-bus-val="smash">35%</span></label>
+        <label class="slider-inline">Room <input type="range" min="0" max="100" value="20" data-bus="room"> <span class="mono" data-bus-val="room">20%</span></label>
+        <label class="slider-inline">Swing <input type="range" min="0" max="100" value="0" data-bus="swing"> <span class="mono" data-bus-val="swing">0%</span></label>
+      </div>
+      <span class="mono" style="font-size:11px;color:var(--muted)">Select any pad to edit its 16 steps + velocity</span>
+    </div>
+  </section>
+
+  <!-- ==================== CONCEPT 3 ==================== -->
+  <section id="concept-3" class="bay-shell" aria-label="Studio Split-Console">
+    <div class="c1-header">
+      <div class="c1-left">
+        <button class="btn play-btn" data-action="play">
+          <svg class="icon" viewBox="0 0 16 16" fill="currentColor"><polygon points="4,2 14,8 4,14"/></svg>
+          <span>PLAY</span>
+        </button>
+        <div class="bpm-pill">
+          <button class="bpm-step" data-bpm="-5">−</button>
+          <span class="bpm-val">135</span><span style="color:var(--muted);font-size:11px">BPM</span>
+          <button class="bpm-step" data-bpm="5">+</button>
+        </div>
+        <button class="btn" data-action="tap">TAP</button>
+        <div class="seg-group" data-group="brush">
+          <button class="seg-btn active" data-brush="accent">Accent</button>
+          <button class="seg-btn" data-brush="normal">Normal</button>
+          <button class="seg-btn" data-brush="ghost">Ghost</button>
+        </div>
+      </div>
+      <div class="c1-right">
+        <div class="c1-grooves" id="c3-groove-chips" style="padding:0;background:none;border:none;"></div>
+        <button class="btn" data-action="clear">Clear</button>
+      </div>
+    </div>
+
+    <div class="c3-main">
+      <div class="c3-left" id="c3-grid"></div>
+      <aside class="c3-right">
+        <div>
+          <div class="groove-label" style="margin-bottom:8px;">Aligned Channel Mixer (Zero Tab Switching)</div>
+          <div class="c3-mixer-list" id="c3-mixer"></div>
+        </div>
+        <div class="c3-bus-box">
+          <div class="c3-bus-title">Master Drum Bus</div>
+          <div class="c3-bus-grid">
+            <label class="c3-knob-row"><span class="c3-knob-row-top"><span>LEVEL</span><span class="mono" data-bus-val="level">-4 dB</span></span><input type="range" min="0" max="100" value="80" data-bus="level" style="accent-color:var(--acid-lime)"></label>
+            <label class="c3-knob-row"><span class="c3-knob-row-top"><span>SMASH</span><span class="mono" data-bus-val="smash">35%</span></span><input type="range" min="0" max="100" value="35" data-bus="smash" style="accent-color:var(--acid-lime)"></label>
+            <label class="c3-knob-row"><span class="c3-knob-row-top"><span>ROOM</span><span class="mono" data-bus-val="room">20%</span></span><input type="range" min="0" max="100" value="20" data-bus="room" style="accent-color:var(--acid-lime)"></label>
+            <label class="c3-knob-row"><span class="c3-knob-row-top"><span>SWING</span><span class="mono" data-bus-val="swing">0%</span></span><input type="range" min="0" max="100" value="0" data-bus="swing" style="accent-color:var(--acid-lime)"></label>
+          </div>
+        </div>
+      </aside>
+    </div>
+  </section>
+
+  <script>
+    const PADS = [
+      { id: "kick",  name: "KICK",   focus: true,  vol: 0.92, muted: false, solo: false },
+      { id: "snare", name: "SNARE",  focus: true,  vol: 0.88, muted: false, solo: false },
+      { id: "hhcl",  name: "HH CL",  focus: true,  vol: 0.72, muted: false, solo: false },
+      { id: "ride",  name: "RIDE",   focus: true,  vol: 0.76, muted: false, solo: false },
+      { id: "hhop",  name: "HH OP",  focus: false, vol: 0.70, muted: false, solo: false },
+      { id: "crsh",  name: "CRASH",  focus: false, vol: 0.80, muted: false, solo: false },
+      { id: "tom1",  name: "TOM 1",  focus: false, vol: 0.78, muted: false, solo: false },
+      { id: "fltom", name: "FL TOM", focus: false, vol: 0.82, muted: false, solo: false }
+    ];
+
+    // 0 = off, 1 = ghost (0.4), 2 = normal (0.75), 3 = accent (1.0)
+    const GROOVES = {
+      "Double-Kick Metal": {
+        bpm: 135,
+        kick:  [3,2,2,2, 3,2,2,2, 3,2,2,2, 3,2,2,2],
+        snare: [0,0,0,0, 3,0,0,0, 0,0,0,0, 3,0,0,0],
+        hhcl:  [0,0,0,0, 0,0,0,0, 0,0,0,0, 0,0,0,0],
+        ride:  [2,0,0,0, 2,0,0,0, 2,0,0,0, 2,0,0,0],
+        hhop:  [0,0,0,0, 0,0,0,0, 0,0,0,0, 0,0,0,0],
+        crsh:  [3,0,0,0, 0,0,0,0, 0,0,0,0, 0,0,0,0],
+        tom1:  [0,0,0,0, 0,0,0,0, 0,0,0,0, 0,0,0,0],
+        fltom: [0,0,0,0, 0,0,0,0, 0,0,0,0, 0,0,0,0]
+      },
+      "Hard Rock": {
+        bpm: 118,
+        kick:  [3,0,0,0, 0,0,2,0, 3,0,2,0, 0,0,0,0],
+        snare: [0,0,0,0, 3,0,0,1, 0,0,0,0, 3,0,0,0],
+        hhcl:  [3,0,2,0, 3,0,2,0, 3,0,2,0, 3,0,0,0],
+        ride:  [0,0,0,0, 0,0,0,0, 0,0,0,0, 0,0,0,0],
+        hhop:  [0,0,0,0, 0,0,0,0, 0,0,0,0, 0,0,2,0],
+        crsh:  [3,0,0,0, 0,0,0,0, 0,0,0,0, 0,0,0,0],
+        tom1:  [0,0,0,0, 0,0,0,0, 0,0,0,0, 0,0,0,0],
+        fltom: [0,0,0,0, 0,0,0,0, 0,0,0,0, 0,0,0,0]
+      },
+      "Punk Drive": {
+        bpm: 168,
+        kick:  [3,0,0,0, 0,0,2,0, 3,0,2,0, 0,0,2,0],
+        snare: [0,0,3,0, 0,0,3,0, 0,0,3,0, 0,0,3,0],
+        hhcl:  [0,0,0,0, 0,0,0,0, 0,0,0,0, 0,0,0,0],
+        ride:  [0,0,0,0, 0,0,0,0, 0,0,0,0, 0,0,0,0],
+        hhop:  [3,0,2,0, 3,0,2,0, 3,0,2,0, 3,0,2,0],
+        crsh:  [3,0,0,0, 0,0,0,0, 0,0,0,0, 0,0,0,0],
+        tom1:  [0,0,0,0, 0,0,0,0, 0,0,0,0, 0,0,0,0],
+        fltom: [0,0,0,0, 0,0,0,0, 0,0,0,0, 0,0,0,0]
+      },
+      "Blues Shuffle": {
+        bpm: 96,
+        kick:  [3,0,0,2, 0,0,0,0, 3,0,0,2, 0,0,0,0],
+        snare: [0,0,0,0, 3,0,0,1, 0,0,0,0, 3,0,0,1],
+        hhcl:  [3,0,0,2, 3,0,0,2, 3,0,0,2, 3,0,0,2],
+        ride:  [2,0,0,1, 2,0,0,1, 2,0,0,1, 2,0,0,1],
+        hhop:  [0,0,0,0, 0,0,0,0, 0,0,0,0, 0,0,0,0],
+        crsh:  [0,0,0,0, 0,0,0,0, 0,0,0,0, 0,0,0,0],
+        tom1:  [0,0,0,0, 0,0,0,0, 0,0,0,0, 0,0,0,0],
+        fltom: [0,0,0,0, 0,0,0,0, 0,0,0,0, 0,0,0,0]
+      },
+      "Tom Fill": {
+        bpm: 130,
+        kick:  [3,0,0,0, 0,0,0,0, 3,0,0,0, 3,0,3,0],
+        snare: [0,0,0,0, 3,0,0,0, 0,0,3,2, 0,0,0,0],
+        hhcl:  [2,0,2,0, 2,0,2,0, 0,0,0,0, 0,0,0,0],
+        ride:  [0,0,0,0, 0,0,0,0, 0,0,0,0, 0,0,0,0],
+        hhop:  [0,0,0,0, 0,0,0,0, 0,0,0,0, 0,0,0,0],
+        crsh:  [3,0,0,0, 0,0,0,0, 0,0,0,0, 0,0,0,0],
+        tom1:  [0,0,0,0, 0,0,0,0, 0,0,0,0, 3,2,0,0],
+        fltom: [0,0,0,0, 0,0,0,0, 0,0,0,0, 0,0,3,3]
+      }
+    };
+
+    const BANNERS = {
+      1: ["Concept 1 — Jam-First Groove Deck (Guitarist 1-Click Mode)", "Zero hidden shortcuts: 1-click style chips, explicit Accent/Normal/Ghost brush, big beat-grouped cells & inline pad volume."],
+      2: ["Concept 2 — Hardware TR-Style Drum Machine (Tactile Step Deck)", "Big audition pads on top + one chunky 16-step hardware row with direct drag-up velocity faders above every step."],
+      3: ["Concept 3 — Studio Split-Console (All-in-One Grid + Aligned Mixer)", "Eliminates GRID/MIXER tab switching: 8-lane step grid on the left aligned 1:1 with channel faders & Master Bus on the right."]
+    };
+
+    const state = {
+      concept: 1,
+      playing: false,
+      bpm: 135,
+      rate: 1,
+      lanes: 4,
+      brush: 3, // 3=accent, 2=normal, 1=ghost
+      groove: "Double-Kick Metal",
+      selectedPad: "kick",
+      step: -1,
+      pattern: {}
+    };
+
+    function loadGroove(name) {
+      const g = GROOVES[name];
+      if (!g) return;
+      state.groove = name;
+      state.bpm = g.bpm;
+      PADS.forEach(p => { state.pattern[p.id] = [...g[p.id]]; });
+      renderAll();
+    }
+
+    // Minimal WebAudio drum synth so the user can actually play and hear all 3 UIs!
+    let audioCtx = null;
+    function getCtx() {
+      if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+      if (audioCtx.state === "suspended") audioCtx.resume();
+      return audioCtx;
+    }
+    function triggerSound(padId, velLevel) {
+      const pad = PADS.find(p => p.id === padId);
+      const anySolo = PADS.some(p => p.solo);
+      if (pad && (pad.muted || (anySolo && !pad.solo))) return;
+      const ctx = getCtx();
+      const now = ctx.currentTime;
+      const gainVal = (velLevel === 3 ? 1.0 : velLevel === 2 ? 0.72 : 0.35) * (pad ? pad.vol : 0.8) * 0.4;
+
+      if (padId === "kick") {
+        const osc = ctx.createOscillator(), g = ctx.createGain();
+        osc.frequency.setValueAtTime(145, now);
+        osc.frequency.exponentialRampToValueAtTime(42, now + 0.11);
+        g.gain.setValueAtTime(gainVal * 1.4, now);
+        g.gain.exponentialRampToValueAtTime(0.001, now + 0.22);
+        osc.connect(g).connect(ctx.destination);
+        osc.start(now); osc.stop(now + 0.23);
+      } else if (padId === "snare") {
+        const buf = ctx.createBuffer(1, ctx.sampleRate * 0.16, ctx.sampleRate);
+        const d = buf.getChannelData(0);
+        for (let i = 0; i < d.length; i++) d[i] = (Math.random() * 2 - 1) * Math.exp(-i / (ctx.sampleRate * 0.05));
+        const src = ctx.createBufferSource(); src.buffer = buf;
+        const flt = ctx.createBiquadFilter(); flt.type = "highpass"; flt.frequency.value = 1100;
+        const g = ctx.createGain(); g.gain.value = gainVal;
+        src.connect(flt).connect(g).connect(ctx.destination); src.start(now);
+      } else if (padId === "tom1" || padId === "fltom") {
+        const osc = ctx.createOscillator(), g = ctx.createGain();
+        const f0 = padId === "tom1" ? 190 : 120;
+        osc.frequency.setValueAtTime(f0, now);
+        osc.frequency.exponentialRampToValueAtTime(f0 * 0.55, now + 0.15);
+        g.gain.setValueAtTime(gainVal, now);
+        g.gain.exponentialRampToValueAtTime(0.001, now + 0.22);
+        osc.connect(g).connect(ctx.destination);
+        osc.start(now); osc.stop(now + 0.23);
+      } else {
+        const dur = padId === "hhcl" ? 0.045 : padId === "hhop" ? 0.18 : 0.28;
+        const buf = ctx.createBuffer(1, Math.floor(ctx.sampleRate * dur), ctx.sampleRate);
+        const d = buf.getChannelData(0);
+        for (let i = 0; i < d.length; i++) d[i] = (Math.random() * 2 - 1) * Math.exp(-i / (ctx.sampleRate * dur * 0.35));
+        const src = ctx.createBufferSource(); src.buffer = buf;
+        const flt = ctx.createBiquadFilter(); flt.type = "highpass"; flt.frequency.value = padId === "ride" ? 4200 : 6500;
+        const g = ctx.createGain(); g.gain.value = gainVal * 0.65;
+        src.connect(flt).connect(g).connect(ctx.destination); src.start(now);
+      }
+    }
+
+    let timer = null;
+    function stepTick() {
+      state.step = (state.step + 1) % 16;
+      PADS.forEach(p => {
+        const v = state.pattern[p.id][state.step];
+        if (v > 0) triggerSound(p.id, v);
+      });
+      updatePlayheadUI();
+      if (state.playing) {
+        const ms = (60000 / (state.bpm * state.rate)) / 4;
+        timer = setTimeout(stepTick, ms);
+      }
+    }
+
+    function togglePlay() {
+      state.playing = !state.playing;
+      if (state.playing) {
+        state.step = -1;
+        stepTick();
+      } else {
+        clearTimeout(timer);
+        state.step = -1;
+        updatePlayheadUI();
+      }
+      renderTransport();
+    }
+
+    function velClass(v) {
+      return v === 3 ? "vel-accent" : v === 2 ? "vel-normal" : v === 1 ? "vel-ghost" : "";
+    }
+
+    function renderTransport() {
+      document.querySelectorAll('[data-action="play"]').forEach(btn => {
+        btn.classList.toggle("playing", state.playing);
+        btn.innerHTML = state.playing
+          ? '<svg class="icon" viewBox="0 0 16 16" fill="currentColor"><rect x="3" y="3" width="10" height="10" rx="1.5"/></svg><span>STOP</span>'
+          : '<svg class="icon" viewBox="0 0 16 16" fill="currentColor"><polygon points="4,2 14,8 4,14"/></svg><span>PLAY</span>';
+      });
+      document.querySelectorAll(".bpm-val").forEach(el => el.textContent = String(state.bpm));
+      document.querySelectorAll('[data-brush]').forEach(b => {
+        const map = { accent: 3, normal: 2, ghost: 1 };
+        b.classList.toggle("active", map[b.dataset.brush] === state.brush);
+      });
+    }
+
+    function renderGrooveChips() {
+      ["c1-groove-chips", "c2-groove-chips", "c3-groove-chips"].forEach((id, idx) => {
+        const wrap = document.getElementById(id);
+        wrap.innerHTML = idx === 0 ? '<span class="groove-label">Groove</span>' : "";
+        Object.keys(GROOVES).forEach(name => {
+          const btn = document.createElement("button");
+          btn.className = "groove-chip" + (state.groove === name ? " active" : "");
+          btn.textContent = name;
+          btn.onclick = () => loadGroove(name);
+          wrap.appendChild(btn);
+        });
+      });
+    }
+
+    function renderConcept1() {
+      const wrap = document.getElementById("c1-grid");
+      wrap.innerHTML = "";
+      const hdr = document.createElement("div");
+      hdr.className = "c1-beat-headers";
+      hdr.innerHTML = '<div class="groove-label">Instrument &amp; Mix</div>'
+        + [1,2,3,4].map(b => `<div class="beat-group-hdr"><span>BEAT ${b}</span><span class="sub">1 · e · &amp; · a</span></div>`).join("");
+      wrap.appendChild(hdr);
+
+      const visiblePads = state.lanes === 4 ? PADS.filter(p => p.focus) : PADS;
+      visiblePads.forEach(pad => {
+        const row = document.createElement("div");
+        row.className = "c1-lane";
+        const ctrl = document.createElement("div");
+        ctrl.className = "c1-pad-ctrl";
+        ctrl.innerHTML = `
+          <button class="pad-name-btn" data-audition="${pad.id}">
+            <span class="pad-led" data-led="${pad.id}"></span>${pad.name}
+          </button>
+          <button class="mini-ms ${pad.muted ? 'muted' : ''}" data-mute="${pad.id}">M</button>
+          <button class="mini-ms ${pad.solo ? 'soloed' : ''}" data-solo="${pad.id}">S</button>
+          <input class="mini-vol" type="range" min="0" max="100" value="${Math.round(pad.vol*100)}" data-pad-vol="${pad.id}" title="Volume">
+        `;
+        row.appendChild(ctrl);
+
+        for (let b = 0; b < 4; b++) {
+          const quad = document.createElement("div");
+          quad.className = "beat-quad" + (b % 2 === 1 ? " alt" : "");
+          for (let s = 0; s < 4; s++) {
+            const idx = b * 4 + s;
+            const v = state.pattern[pad.id][idx];
+            const cell = document.createElement("button");
+            cell.className = "step-cell " + velClass(v) + (state.step === idx ? " playhead" : "");
+            cell.dataset.pad = pad.id;
+            cell.dataset.step = String(idx);
+            cell.onclick = () => {
+              const cur = state.pattern[pad.id][idx];
+              state.pattern[pad.id][idx] = cur === state.brush ? 0 : state.brush;
+              if (state.pattern[pad.id][idx] > 0) triggerSound(pad.id, state.pattern[pad.id][idx]);
+              renderAll();
+            };
+            quad.appendChild(cell);
+          }
+          row.appendChild(quad);
+        }
+        wrap.appendChild(row);
+      });
+    }
+
+    function renderConcept2() {
+      const padsEl = document.getElementById("c2-pads");
+      padsEl.innerHTML = "";
+      PADS.forEach(pad => {
+        const card = document.createElement("div");
+        card.className = "hw-pad" + (state.selectedPad === pad.id ? " selected" : "");
+        card.dataset.hwPad = pad.id;
+        const dots = state.pattern[pad.id].map(v =>
+          `<span class="hw-mini-dot ${v === 3 ? 'acc' : v > 0 ? 'on' : ''}"></span>`
+        ).join("");
+        card.innerHTML = `
+          <div class="hw-pad-top">
+            <span class="hw-pad-name">${pad.name}</span>
+            <span class="hw-pad-led"></span>
+          </div>
+          <div class="hw-pad-dots">${dots}</div>
+          <div class="hw-pad-footer">
+            <span class="mono">${Math.round(pad.vol*100)}%</span>
+            <div style="display:flex;gap:3px;">
+              <button class="mini-ms ${pad.muted ? 'muted' : ''}" data-mute="${pad.id}">M</button>
+              <button class="mini-ms ${pad.solo ? 'soloed' : ''}" data-solo="${pad.id}">S</button>
+            </div>
+          </div>
+        `;
+        card.onclick = (e) => {
+          if (e.target.closest("button")) return;
+          state.selectedPad = pad.id;
+          triggerSound(pad.id, 3);
+          renderAll();
+        };
+        padsEl.appendChild(card);
+      });
+
+      const activePad = PADS.find(p => p.id === state.selectedPad);
+      document.getElementById("c2-selected-title").textContent =
+        `EDITING: ${activePad.name} — Click steps below or click velocity bars above (Ghost / Normal / Accent)`;
+
+      const velEl = document.getElementById("c2-vel-bars");
+      const stepsEl = document.getElementById("c2-steps-row");
+      velEl.innerHTML = "";
+      stepsEl.innerHTML = "";
+
+      for (let i = 0; i < 16; i++) {
+        const v = state.pattern[state.selectedPad][i];
+        const col = document.createElement("div");
+        col.className = "vel-col";
+        const pct = v === 3 ? 100 : v === 2 ? 66 : v === 1 ? 34 : 0;
+        col.innerHTML = `<div class="vel-fill ${v===3?'acc':v===1?'ghost':''}" style="height:${pct}%"></div>`;
+        col.onclick = (e) => {
+          const rect = col.getBoundingClientRect();
+          const yNorm = 1 - (e.clientY - rect.top) / rect.height;
+          const nextV = yNorm > 0.72 ? 3 : yNorm > 0.38 ? 2 : yNorm > 0.12 ? 1 : 0;
+          state.pattern[state.selectedPad][i] = nextV;
+          if (nextV > 0) triggerSound(state.selectedPad, nextV);
+          renderAll();
+        };
+        velEl.appendChild(col);
+
+        const st = document.createElement("button");
+        st.className = `tr-step ${Math.floor(i/4)%2===0 ? 'bank-a' : 'bank-b'} ${velClass(v)} ${state.step===i?'playhead':''}`;
+        st.dataset.trStep = String(i);
+        st.innerHTML = `<span class="tr-led"></span><span class="tr-step-num">${i+1}</span>`;
+        st.onclick = () => {
+          state.pattern[state.selectedPad][i] = v > 0 ? 0 : 2;
+          if (state.pattern[state.selectedPad][i] > 0) triggerSound(state.selectedPad, 2);
+          renderAll();
+        };
+        stepsEl.appendChild(st);
+      }
+    }
+
+    function renderConcept3() {
+      const gridEl = document.getElementById("c3-grid");
+      const mixEl = document.getElementById("c3-mixer");
+      gridEl.innerHTML = "";
+      mixEl.innerHTML = "";
+
+      PADS.forEach(pad => {
+        const row = document.createElement("div");
+        row.className = "c3-row";
+        const pBtn = document.createElement("button");
+        pBtn.className = "c3-row-pad";
+        pBtn.dataset.audition = pad.id;
+        pBtn.innerHTML = `<span class="pad-led" data-led="${pad.id}"></span>${pad.name}`;
+        row.appendChild(pBtn);
+
+        for (let b = 0; b < 4; b++) {
+          const q = document.createElement("div");
+          q.className = "c3-quad";
+          for (let s = 0; s < 4; s++) {
+            const idx = b * 4 + s;
+            const v = state.pattern[pad.id][idx];
+            const cell = document.createElement("button");
+            cell.className = `c3-step ${velClass(v)} ${state.step===idx?'playhead':''}`;
+            cell.dataset.step = String(idx);
+            cell.onclick = () => {
+              state.pattern[pad.id][idx] = state.pattern[pad.id][idx] === state.brush ? 0 : state.brush;
+              if (state.pattern[pad.id][idx] > 0) triggerSound(pad.id, state.pattern[pad.id][idx]);
+              renderAll();
+            };
+            q.appendChild(cell);
+          }
+          row.appendChild(q);
+        }
+        gridEl.appendChild(row);
+
+        const ch = document.createElement("div");
+        ch.className = "c3-ch-row";
+        const db = (pad.vol * 24 - 24).toFixed(0);
+        ch.innerHTML = `
+          <span class="c3-ch-name">${pad.name}</span>
+          <input type="range" min="0" max="100" value="${Math.round(pad.vol*100)}" data-pad-vol="${pad.id}" style="width:100%;accent-color:var(--acid-lime)">
+          <span class="c3-ch-db">${db}dB</span>
+          <div style="display:flex;gap:3px;">
+            <button class="mini-ms ${pad.muted?'muted':''}" data-mute="${pad.id}">M</button>
+            <button class="mini-ms ${pad.solo?'soloed':''}" data-solo="${pad.id}">S</button>
+          </div>
+        `;
+        mixEl.appendChild(ch);
+      });
+    }
+
+    function updatePlayheadUI() {
+      document.querySelectorAll(".step-cell, .c3-step").forEach(el => {
+        el.classList.toggle("playhead", Number(el.dataset.step) === state.step);
+      });
+      document.querySelectorAll(".tr-step").forEach(el => {
+        el.classList.toggle("playhead", Number(el.dataset.trStep) === state.step);
+      });
+      PADS.forEach(p => {
+        const hit = state.step >= 0 && state.pattern[p.id][state.step] > 0;
+        document.querySelectorAll(`[data-led="${p.id}"]`).forEach(el => el.classList.toggle("hit", hit));
+        document.querySelectorAll(`[data-hw-pad="${p.id}"]`).forEach(el => el.classList.toggle("hit", hit));
+      });
+    }
+
+    function renderAll() {
+      renderTransport();
+      renderGrooveChips();
+      renderConcept1();
+      renderConcept2();
+      renderConcept3();
+    }
+
+    // Global delegated handlers
+    document.addEventListener("click", (e) => {
+      const tab = e.target.closest(".concept-tab");
+      if (tab) {
+        state.concept = Number(tab.dataset.concept);
+        document.querySelectorAll(".concept-tab").forEach(t => t.classList.toggle("active", t === tab));
+        document.querySelectorAll(".bay-shell").forEach((s, i) => s.classList.toggle("visible", i + 1 === state.concept));
+        document.getElementById("banner-title").textContent = BANNERS[state.concept][0];
+        document.getElementById("banner-desc").textContent = BANNERS[state.concept][1];
+        return;
+      }
+      if (e.target.closest('[data-action="play"]')) { togglePlay(); return; }
+      if (e.target.closest('[data-action="clear"]')) {
+        PADS.forEach(p => state.pattern[p.id] = Array(16).fill(0));
+        renderAll(); return;
+      }
+      if (e.target.id === "c2-clear-lane") {
+        state.pattern[state.selectedPad] = Array(16).fill(0);
+        renderAll(); return;
+      }
+      const bpmBtn = e.target.closest("[data-bpm]");
+      if (bpmBtn) {
+        state.bpm = Math.max(50, Math.min(220, state.bpm + Number(bpmBtn.dataset.bpm)));
+        renderTransport(); return;
+      }
+      const rateBtn = e.target.closest("[data-rate]");
+      if (rateBtn) {
+        state.rate = Number(rateBtn.dataset.rate);
+        document.querySelectorAll("[data-rate]").forEach(b => b.classList.toggle("active", b === rateBtn));
+        return;
+      }
+      const laneBtn = e.target.closest("[data-lanes]");
+      if (laneBtn) {
+        state.lanes = Number(laneBtn.dataset.lanes);
+        document.querySelectorAll("[data-lanes]").forEach(b => b.classList.toggle("active", b === laneBtn));
+        renderConcept1(); return;
+      }
+      const brushBtn = e.target.closest("[data-brush]");
+      if (brushBtn) {
+        const map = { accent: 3, normal: 2, ghost: 1 };
+        state.brush = map[brushBtn.dataset.brush];
+        renderTransport(); return;
+      }
+      const aud = e.target.closest("[data-audition]");
+      if (aud) { triggerSound(aud.dataset.audition, 3); return; }
+      const muteBtn = e.target.closest("[data-mute]");
+      if (muteBtn) {
+        const p = PADS.find(x => x.id === muteBtn.dataset.mute);
+        p.muted = !p.muted; renderAll(); return;
+      }
+      const soloBtn = e.target.closest("[data-solo]");
+      if (soloBtn) {
+        const p = PADS.find(x => x.id === soloBtn.dataset.solo);
+        p.solo = !p.solo; renderAll(); return;
+      }
+    });
+
+    document.addEventListener("input", (e) => {
+      if (e.target.dataset.padVol) {
+        const p = PADS.find(x => x.id === e.target.dataset.padVol);
+        p.vol = Number(e.target.value) / 100;
+        renderConcept3();
+      }
+      if (e.target.dataset.bus) {
+        const k = e.target.dataset.bus;
+        const v = Number(e.target.value);
+        document.querySelectorAll(`[data-bus="${k}"]`).forEach(el => el.value = v);
+        const txt = k === "level" ? `${Math.round(v * 0.24 - 24)} dB` : `${v}%`;
+        document.querySelectorAll(`[data-bus-val="${k}"]`).forEach(el => el.textContent = txt);
+      }
+    });
+
+    // Tap tempo
+    let lastTap = 0;
+    document.addEventListener("click", (e) => {
+      if (!e.target.closest('[data-action="tap"]')) return;
+      const now = performance.now();
+      if (lastTap && now - lastTap < 2000) {
+        state.bpm = Math.max(50, Math.min(220, Math.round(60000 / (now - lastTap))));
+        renderTransport();
+      }
+      lastTap = now;
+    });
+
+    loadGroove("Double-Kick Metal");
+  </script>
+</body>
+</html>

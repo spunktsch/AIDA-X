@@ -3,7 +3,7 @@
 <plist version="1.0">
 <dict>
 	<key>CFBundleDevelopmentRegion</key>
-	<string>English</string>
+	<string>$(DEVELOPMENT_LANGUAGE)</string>
 	<key>CFBundleDisplayName</key>
 	<string>AIDA-X AUv3</string>
 	<key>CFBundleExecutable</key>
@@ -17,9 +17,9 @@
 	<key>CFBundlePackageType</key>
 	<string>XPC!</string>
 	<key>CFBundleShortVersionString</key>
-	<string>1.2.0</string>
+	<string>1.0</string>
 	<key>CFBundleVersion</key>
-	<string>120</string>
+	<string>1</string>
 	<key>NSExtension</key>
 	<dict>
 		<key>NSExtensionAttributes</key>
@@ -28,7 +28,9 @@
 			<array>
 				<dict>
 					<key>description</key>
-					<string>AIDA-X Neural Guitar Amplifier</string>
+					<string>AIDA-X Neural Amp &amp; Cabinet Simulator</string>
+					<key>factoryFunction</key>
+					<string>AidaAudioUnitViewController</string>
 					<key>manufacturer</key>
 					<string>AIDA</string>
 					<key>name</key>
@@ -40,7 +42,6 @@
 					<key>tags</key>
 					<array>
 						<string>Effects</string>
-						<string>Distortion</string>
 					</array>
 					<key>type</key>
 					<string>aufx</string>

@@ -524,5 +524,194 @@ fn model_sample_rate_precedence_and_delay_ratio() {
     }
 }
 
+#[test]
+fn model_metadata_parsing_precedence_positional_params_and_edge_cases() {
+    use crate::model::{parse_model_metadata, ModelMetadata};
+
+    // Bundled default model has legacy `based` -> `gear_make` and string `"48000"` samplerate.
+    let bundled = std::str::from_utf8(crate::pipeline::DEFAULT_MODEL_JSON).unwrap();
+    let cfg = parse_model(bundled).unwrap();
+    assert_eq!(cfg.sample_rate, 48_000.0);
+    assert_eq!(
+        cfg.metadata.name.as_deref(),
+        Some("tw40_california_clean_deerinkstudios")
+    );
+    assert_eq!(cfg.metadata.author.as_deref(), Some("deer ink studios"));
+    assert_eq!(
+        cfg.metadata.gear_make.as_deref(),
+        Some("Egnater Tweaker 40")
+    );
+    assert_eq!(cfg.metadata.license.as_deref(), Some("CC BY-NC-ND 4.0"));
+    assert!(cfg.metadata.esr.is_some_and(|e| (e - 0.17783235).abs() < 1e-5));
+    assert_eq!(cfg.metadata.snr_db, None);
+    assert!(cfg.metadata.param_names.is_empty());
+    assert!(!cfg.metadata.is_empty());
+
+    // Empty / missing / malformed metadata objects never panic.
+    for raw in [
+        json!({}),
+        json!({"metadata": null}),
+        json!({"metadata": []}),
+        json!({"metadata": "bad"}),
+        json!({"metadata": {"name": "   ", "author": 123, "esr": "0.01", "snr_db": true, "param_names": ["", "  ", null]}}),
+    ] {
+        let meta = parse_model_metadata(&raw);
+        assert_eq!(meta, ModelMetadata::default());
+        assert!(meta.is_empty());
+    }
+
+    // `metadata.*` takes precedence over top-level; `gear_make` beats `based`; overflow float -> None.
+    let rich = json!({
+        "name": "Top Name",
+        "author": "Top Author",
+        "based": "Legacy Amp",
+        "esr": 0.5,
+        "snr_db": 1e308, // overflows f32 -> inf -> None
+        "metadata": {
+            "name": "  Meta Name  ",
+            "gear_make": "Marshall JCM800",
+            "based": "Fallback Ignored",
+            "license": "CC BY-NC 4.0",
+            "esr": 0.0042,
+            "snr_db": 23.75,
+            "param_names": [" Gain ", "Tone", "BassIgnored"]
+        }
+    });
+    let meta = parse_model_metadata(&rich);
+    assert_eq!(meta.name.as_deref(), Some("Meta Name"));
+    assert_eq!(meta.author.as_deref(), Some("Top Author"));
+    assert_eq!(meta.gear_make.as_deref(), Some("Marshall JCM800"));
+    assert_eq!(meta.license.as_deref(), Some("CC BY-NC 4.0"));
+    assert!((meta.esr.unwrap() - 0.0042).abs() < 1e-6);
+    assert!((meta.snr_db.unwrap() - 23.75).abs() < 1e-6);
+    assert_eq!(meta.param_names, vec!["Gain".to_owned(), "Tone".to_owned()]);
+
+    // Positional param_names edge cases:
+    // 1. Trailing empty trimmed: ["Gain", ""] -> ["Gain"]
+    let p1 = parse_model_metadata(&json!({"metadata": {"param_names": ["Gain", ""]}}));
+    assert_eq!(p1.param_names, vec!["Gain".to_owned()]);
+    // 2. Leading empty preserved so PARAM2 stays mapped to index 1: ["", "Tone"] -> ["", "Tone"]
+    let p2 = parse_model_metadata(&json!({"metadata": {"param_names": ["", " Tone "]}}));
+    assert_eq!(p2.param_names, vec![String::new(), "Tone".to_owned()]);
+    // 3. Non-string in slot 0 preserved as empty slot so slot 1 stays PARAM2.
+    let p3 = parse_model_metadata(&json!({"metadata": {"param_names": [null, "Drive", "Extra"]}}));
+    assert_eq!(p3.param_names, vec![String::new(), "Drive".to_owned()]);
+    // 4. Non-finite/overflow esr/snr_db rejected.
+    let p4 = parse_model_metadata(&json!({"metadata": {"esr": 1e308, "snr_db": "20.0"}}));
+    assert_eq!(p4.esr, None);
+    assert_eq!(p4.snr_db, None);
+
+    // Stringified legacy `metadata.samplerate` (e.g. "44100") parses as f64.
+    let legacy_sr = model_json(
+        LayerType::Gru,
+        12,
+        1,
+        json!({"metadata": {"samplerate": "44100"}}),
+        9,
+    );
+    assert_eq!(parse_model(&legacy_sr.to_string()).unwrap().sample_rate, 44_100.0);
+}
+
+#[test]
+fn validate_wavenet_accepts_all_9_topologies_and_rejects_malformed() {
+    use crate::model::{
+        validate_wavenet, wavenet_expected_weight_count, WaveNetTopology,
+    };
+    use crate::pipeline::test_models::wavenet_json;
+
+    // Exact weight counts match RTNeural WaveNetModelT::get_num_weights().
+    assert_eq!(wavenet_expected_weight_count(WaveNetTopology::A1, 1), 13_802);
+    assert_eq!(wavenet_expected_weight_count(WaveNetTopology::A1, 2), 14_058);
+    assert_eq!(wavenet_expected_weight_count(WaveNetTopology::A1, 3), 14_314);
+    assert_eq!(wavenet_expected_weight_count(WaveNetTopology::A2, 1), 12_146);
+    assert_eq!(wavenet_expected_weight_count(WaveNetTopology::A2, 2), 12_338);
+    assert_eq!(wavenet_expected_weight_count(WaveNetTopology::A2, 3), 12_530);
+    assert_eq!(wavenet_expected_weight_count(WaveNetTopology::A2Nano, 1), 1_871);
+    assert_eq!(wavenet_expected_weight_count(WaveNetTopology::A2Nano, 2), 1_943);
+    assert_eq!(wavenet_expected_weight_count(WaveNetTopology::A2Nano, 3), 2_015);
+
+    for topo in WaveNetTopology::ALL {
+        for input_size in 1..=3 {
+            let extra = json!({
+                "samplerate": 44100,
+                "metadata": {
+                    "name": format!("WN_{}_{}", topo.name(), input_size),
+                    "author": "AIDA",
+                    "gear_make": "Test Amp",
+                    "license": "CC BY-NC 4.0",
+                    "esr": 0.009,
+                    "snr_db": 20.5,
+                    "input_level_dbu": 14.0,
+                    "output_level_dbu": 10.0,
+                    "param_names": ["Gain", "Tone"]
+                }
+            });
+            let raw = wavenet_json(topo, input_size, 42 + input_size as u64, Some(extra));
+            let root: serde_json::Value = serde_json::from_str(&raw).unwrap();
+            let info = validate_wavenet(&root).expect("valid WaveNet must pass validate_wavenet");
+            assert_eq!(info.topology, topo);
+            assert_eq!(info.input_size, input_size);
+            assert_eq!(info.arch, topo.to_model_arch(input_size).unwrap());
+            assert_eq!(info.total_weights, wavenet_expected_weight_count(topo, input_size));
+            assert_eq!(info.sample_rate, 44_100.0);
+            assert_eq!(info.input_level_dbu, Some(14.0));
+            assert_eq!(info.output_level_dbu, Some(10.0));
+            assert_eq!(info.metadata.param_names, vec!["Gain", "Tone"]);
+
+            #[cfg(feature = "rtneural")]
+            {
+                let m = DynamicModel::from_json(&raw).expect("RTNeural must load valid WaveNet");
+                assert_eq!(m.arch, info.arch);
+                assert_eq!(m.model_sample_rate(), 44_100.0);
+                assert_eq!(m.input_level_dbu(), Some(14.0));
+                assert_eq!(m.output_level_dbu(), Some(10.0));
+                assert_eq!(m.metadata(), &info.metadata);
+                let cloned = m.clone();
+                assert_eq!(cloned.metadata(), m.metadata());
+                assert_eq!(cloned.input_level_dbu(), m.input_level_dbu());
+                assert_eq!(cloned.output_level_dbu(), m.output_level_dbu());
+                let active = m.active_metadata();
+                assert_eq!(active.architecture, info.arch.arch_name());
+                assert_eq!(active.input_size, input_size);
+                assert_eq!(active.metadata, info.metadata);
+            }
+        }
+    }
+
+    // Malformed WaveNet cases must fail validate_wavenet.
+    let base_raw = wavenet_json(WaveNetTopology::A2Nano, 1, 7, None);
+    let base: serde_json::Value = serde_json::from_str(&base_raw).unwrap();
+
+    // 1. Truncated weights array.
+    let mut bad_len = base.clone();
+    bad_len["weights"].as_array_mut().unwrap().pop();
+    assert!(validate_wavenet(&bad_len).is_err());
+
+    // 2. Missing head_bias on A2Nano (defaults to false != true).
+    let mut bad_bias = base.clone();
+    bad_bias["layers"][0].as_object_mut().unwrap().remove("head_bias");
+    assert!(validate_wavenet(&bad_bias).is_err());
+
+    // 3. Wrong activation on A2Nano.
+    let mut bad_act = base.clone();
+    bad_act["layers"][0]["activation"] = json!("tanh");
+    assert!(validate_wavenet(&bad_act).is_err());
+
+    // 4. Wrong condition_size.
+    let mut bad_cond = base.clone();
+    bad_cond["layers"][0]["condition_size"] = json!(2);
+    assert!(validate_wavenet(&bad_cond).is_err());
+
+    // 5. Wrong head_dilation.
+    let mut bad_hd = base.clone();
+    bad_hd["layers"][0]["head_dilation"] = json!(2);
+    assert!(validate_wavenet(&bad_hd).is_err());
+
+    // 6. Non-numeric weight element.
+    let mut bad_weight = base;
+    bad_weight["weights"][0] = json!("nan");
+    assert!(validate_wavenet(&bad_weight).is_err());
+}
+
 #[cfg(any(feature = "rtneural", feature = "candle"))]
 mod backend;

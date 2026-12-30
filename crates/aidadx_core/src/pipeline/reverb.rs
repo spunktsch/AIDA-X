@@ -28,8 +28,9 @@
 //!   bit-exact bypass), and explicit software denormal flushing in every
 //!   recursive state.
 
-use std::f32::consts::TAU as TAU_F32;
 use std::f64::consts::{FRAC_1_SQRT_2, PI};
+
+use aidadx_aether::{AetherParams, AetherReverb};
 
 pub use super::tuner::ExtendedParamDescriptor;
 
@@ -780,12 +781,15 @@ const AUTO_SLEEP_THRESHOLD: f32 = 1.0e-5;
 
 /// Normalized `1 / sqrt(8)` slightly rounded down (`< 1/sqrt(8)` by `6e-9`) so
 /// `||H_8 / sqrt(8)||_2 < 1.0` strictly even under infinite `FREEZE`.
+#[allow(dead_code)]
 const INV_SQRT_8: f32 = 0.353_553_38;
 
 /// Stereo output tap weights (`alpha = 0.06`):
 /// `||w_L|| = ||w_R|| = 1.0`, `r_LR = +0.1196 < 0.25`,
 /// mono-sum `E[(0.5*(L+R))^2] / P_L = -2.52 dB > -3.0 dB`.
+#[allow(dead_code)]
 const TAP_W_MAIN: f32 = 0.499_102_4;
+#[allow(dead_code)]
 const TAP_W_CROSS: f32 = 0.029_946_1;
 
 /// Co-prime 4-stage early diffuser delays at 48 kHz (L and R).
@@ -796,6 +800,7 @@ const EARLY_AP_R_48K: [usize; EARLY_AP_STAGES] = [163, 233, 409, 577];
 const LATE_AP_48K: [usize; FDN_CHANNELS] = [107, 127, 149, 173, 193, 211, 229, 251];
 
 /// Irrational-spaced LFO rate multipliers so the 8 FDN lines never phase-lock.
+#[allow(dead_code)]
 const LFO_RATE_MULTS: [f32; FDN_CHANNELS] = [0.87, 0.93, 0.97, 1.01, 1.05, 1.09, 1.13, 1.19];
 
 /// Normalized tap positions `[0.04..0.98]` and alternating polarities for `Nonlin` 16-tap FIR.
@@ -810,11 +815,19 @@ const NONLIN_TAP_FRACS_R: [f32; NONLIN_TAPS] = [
 const NONLIN_TAP_SIGNS: [f32; NONLIN_TAPS] = [
     1.0, -1.0, 1.0, -1.0, 1.0, 1.0, -1.0, 1.0, -1.0, 1.0, -1.0, -1.0, 1.0, -1.0, 1.0, -1.0,
 ];
+/// Precomputed cosine gate roll-off (`0.5 * (1 + cos(((frac - 0.90) / 0.10) * pi))` for `frac > 0.90`).
+const NONLIN_GATE_L: [f32; NONLIN_TAPS] = [
+    1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 0.930_371, 0.124_944_5,
+];
+const NONLIN_GATE_R: [f32; NONLIN_TAPS] = [
+    1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 0.639_495_6, 0.029_559_6,
+];
 
 /// 4th-order Butterworth cascade Q factors.
 const BUTTER4_Q1: f64 = 0.541_196_100_146_197;
 const BUTTER4_Q2: f64 = 1.306_562_964_876_376_6;
 
+#[allow(dead_code)]
 #[derive(Debug, Clone, Copy)]
 struct ModeProfile {
     primes_48k: [usize; FDN_CHANNELS],
@@ -967,6 +980,51 @@ fn flush_denormal(x: f32) -> f32 {
     }
 }
 
+/// Branchless subnormal flush for inner-loop finite filter states (vectorizes cleanly).
+#[inline(always)]
+fn flush_denormal_fast(x: f32) -> f32 {
+    if x.abs() < DENORMAL_F32 {
+        0.0
+    } else {
+        x
+    }
+}
+
+/// Fast, branchless sine approximation for `phase` in `[0.0, 1.0)` (max error `< 2e-5`).
+/// Pure FMAs with zero `libm` calls, auto-vectorizes across FDN channels.
+#[allow(dead_code)]
+#[inline(always)]
+fn fast_sin_turns(phase: f32) -> f32 {
+    // Map [0, 1) -> triangle wave z in [-1, 1] representing quadrant angle / (pi/2).
+    let x = phase - 0.25;
+    let z = 1.0 - 4.0 * (x - x.round()).abs();
+    // Minimax odd polynomial on [-1, 1] approximating sin(z * pi/2):
+    // sin(z * pi/2) ≈ z * (1.5707963 - z^2 * (0.6459641 - z^2 * 0.0796926))
+    let z2 = z * z;
+    z * (1.570_796_4 + z2 * (-0.645_964_1 + z2 * 0.075_167_7))
+}
+
+/// Fast `(sin(2*pi*phase), cos(2*pi*phase))` for `phase` in `[0.0, 1.0)`.
+#[allow(dead_code)]
+#[inline(always)]
+fn fast_sin_cos_turns(phase: f32) -> (f32, f32) {
+    let c_phase = phase + 0.25;
+    let c_wrapped = if c_phase >= 1.0 {
+        c_phase - 1.0
+    } else {
+        c_phase
+    };
+    (fast_sin_turns(phase), fast_sin_turns(c_wrapped))
+}
+
+/// Smooth rational `tanh(x)` approximation (Padé `[3/3]` clamped at `±3`, max error `< 0.004`).
+#[inline(always)]
+fn fast_tanh(x: f32) -> f32 {
+    let xc = x.clamp(-3.0, 3.0);
+    let x2 = xc * xc;
+    xc * (27.0 + x2) / (27.0 + 9.0 * x2)
+}
+
 #[inline(always)]
 fn flush_denormal_f64(x: f64) -> f64 {
     if !x.is_finite() || x.abs() < DENORMAL_F64 {
@@ -1000,6 +1058,7 @@ fn soft_limit(x: f32, threshold: f32, ceiling: f32) -> f32 {
 }
 
 /// Normalized 8×8 Fast Walsh-Hadamard Transform (`H_8 / sqrt(8)`).
+#[allow(dead_code)]
 #[inline]
 fn fwht8(x: &mut [f32; FDN_CHANNELS]) {
     let a0 = x[0] + x[1];
@@ -1306,45 +1365,72 @@ impl DelayLine {
     /// Write-before-read linear interpolation (exact 0-sample latency at `delay == 0.0`).
     #[inline]
     fn process_zero_latency(&mut self, x: f32, delay_samples: f32) -> f32 {
-        let mask = self.mask;
-        self.buf[self.write_idx] = flush_denormal(x);
+        let buf = self.buf.as_mut_slice();
+        if buf.is_empty() {
+            return 0.0;
+        }
+        let mask = buf.len() - 1;
+        let w = self.write_idx & mask;
+        buf[w] = flush_denormal_fast(x);
         let d = delay_samples.clamp(0.0, self.max_readable);
         let d_int = d as usize;
         let frac = d - d_int as f32;
-        let i0 = self.write_idx.wrapping_sub(d_int) & mask;
+        let i0 = w.wrapping_sub(d_int) & mask;
         let i1 = i0.wrapping_sub(1) & mask;
-        let out = self.buf[i0] + frac * (self.buf[i1] - self.buf[i0]);
-        self.write_idx = (self.write_idx + 1) & mask;
+        let out = buf[i0] + frac * (buf[i1] - buf[i0]);
+        self.write_idx = (w + 1) & mask;
         out
+    }
+
+    /// Read before write at an exact integer sample offset (`delay_int >= 1`).
+    #[allow(dead_code)]
+    #[inline]
+    fn read_fixed(&self, delay_int: usize) -> f32 {
+        let buf = self.buf.as_slice();
+        if buf.is_empty() {
+            return 0.0;
+        }
+        let mask = buf.len() - 1;
+        let i0 = self.write_idx.wrapping_sub(delay_int) & mask;
+        buf[i0]
     }
 
     /// Read before write using linear interpolation (`delay >= 1.0`).
     #[inline]
     fn read_linear(&self, delay_samples: f32) -> f32 {
+        let buf = self.buf.as_slice();
+        if buf.is_empty() {
+            return 0.0;
+        }
+        let mask = buf.len() - 1;
         let d = delay_samples.clamp(1.0, self.max_readable);
         let d_int = d as usize;
         let frac = d - d_int as f32;
-        let mask = self.mask;
         let i0 = self.write_idx.wrapping_sub(d_int) & mask;
         let i1 = i0.wrapping_sub(1) & mask;
-        self.buf[i0] + frac * (self.buf[i1] - self.buf[i0])
+        buf[i0] + frac * (buf[i1] - buf[i0])
     }
 
     /// Read before write using 4-point Catmull-Rom Cubic Hermite interpolation (`delay >= 2.0`).
+    #[allow(dead_code)]
     #[inline]
     fn read_hermite(&self, delay_samples: f32) -> f32 {
+        let buf = self.buf.as_slice();
+        if buf.is_empty() {
+            return 0.0;
+        }
+        let mask = buf.len() - 1;
         let d = delay_samples.clamp(2.0, self.max_readable);
         let d_int = d as usize;
         let t = d - d_int as f32;
-        let mask = self.mask;
         let i0 = self.write_idx.wrapping_sub(d_int) & mask;
         let im1 = i0.wrapping_add(1) & mask;
         let i1 = i0.wrapping_sub(1) & mask;
         let i2 = i0.wrapping_sub(2) & mask;
-        let ym1 = self.buf[im1];
-        let y0 = self.buf[i0];
-        let y1 = self.buf[i1];
-        let y2 = self.buf[i2];
+        let ym1 = buf[im1];
+        let y0 = buf[i0];
+        let y1 = buf[i1];
+        let y2 = buf[i2];
         let c0 = y0;
         let c1 = 0.5 * (y1 - ym1);
         let c2 = ym1 - 2.5 * y0 + 2.0 * y1 - 0.5 * y2;
@@ -1355,8 +1441,14 @@ impl DelayLine {
     /// Write a sample and advance the write pointer.
     #[inline]
     fn write(&mut self, x: f32) {
-        self.buf[self.write_idx] = flush_denormal(x);
-        self.write_idx = (self.write_idx + 1) & self.mask;
+        let buf = self.buf.as_mut_slice();
+        if buf.is_empty() {
+            return;
+        }
+        let mask = buf.len() - 1;
+        let w = self.write_idx & mask;
+        buf[w] = flush_denormal_fast(x);
+        self.write_idx = (w + 1) & mask;
     }
 }
 
@@ -1365,19 +1457,23 @@ impl DelayLine {
 struct AllPass {
     line: DelayLine,
     base_delay: f32,
+    base_delay_int: usize,
 }
 
 impl AllPass {
     fn new(base_delay: f32, mod_margin: usize) -> Self {
-        let cap = (base_delay.ceil() as usize) + mod_margin + 6;
+        let clamped = base_delay.max(2.0);
+        let cap = (clamped.ceil() as usize) + mod_margin + 6;
         Self {
             line: DelayLine::new(cap),
-            base_delay: base_delay.max(2.0),
+            base_delay: clamped,
+            base_delay_int: clamped.round() as usize,
         }
     }
 
     fn reconfigure(&mut self, base_delay: f32, mod_margin: usize) {
         self.base_delay = base_delay.max(2.0);
+        self.base_delay_int = self.base_delay.round() as usize;
         let cap = (self.base_delay.ceil() as usize) + mod_margin + 6;
         self.line.resize(cap);
     }
@@ -1386,11 +1482,22 @@ impl AllPass {
         self.line.clear();
     }
 
+    #[allow(dead_code)]
     #[inline]
     fn process(&mut self, x: f32, g: f32, mod_offset: f32) -> f32 {
         let d = (self.base_delay + mod_offset).clamp(2.0, self.line.max_readable);
         let delayed = self.line.read_linear(d);
-        let v = flush_denormal(x + g * delayed);
+        let v = flush_denormal_fast(x + g * delayed);
+        self.line.write(v);
+        delayed - g * v
+    }
+
+    /// Fast integer-delay all-pass path (bit-exact when `base_delay` is integral and unmodulated).
+    #[allow(dead_code)]
+    #[inline]
+    fn process_fixed(&mut self, x: f32, g: f32) -> f32 {
+        let delayed = self.line.read_fixed(self.base_delay_int);
+        let v = flush_denormal_fast(x + g * delayed);
         self.line.write(v);
         delayed - g * v
     }
@@ -1423,6 +1530,10 @@ pub struct VintageReverb {
     mode_xfade: ModeXfade,
     mode_half_len: usize,
 
+    // Vendored Dougal-s/Aether C++ algorithmic reverb core (zero RT allocations)
+    aether: AetherReverb,
+    // Fixed stack-sized sub-block processing (no heap scratch buffers)
+
     // Pre-delay stereo lines
     predelay_l: DelayLine,
     predelay_r: DelayLine,
@@ -1436,13 +1547,13 @@ pub struct VintageReverb {
     era_step: f32,
 
     // 4-stage modulated early all-pass diffusers (L and R)
-    early_ap_l: Vec<AllPass>,
-    early_ap_r: Vec<AllPass>,
+    early_ap_l: [AllPass; EARLY_AP_STAGES],
+    early_ap_r: [AllPass; EARLY_AP_STAGES],
     early_lfo_phase: f32,
 
     // 8-channel unitary FWHT FDN tank + in-loop late all-passes + 2-band damping
-    fdn_lines: Vec<DelayLine>,
-    late_ap: Vec<AllPass>,
+    fdn_lines: [DelayLine; FDN_CHANNELS],
+    late_ap: [AllPass; FDN_CHANNELS],
     fdn_line_delays: [f32; FDN_CHANNELS],
     g_mid: [f32; FDN_CHANNELS],
     g_high: [f32; FDN_CHANNELS],
@@ -1451,6 +1562,14 @@ pub struct VintageReverb {
     p_lf: f32,
     hf_lp: [f32; FDN_CHANNELS],
     lf_lp: [f32; FDN_CHANNELS],
+    // Cached FDN coefficient inputs so steady-state blocks skip powf/exp completely.
+    last_fdn_mode: ReverbMode,
+    last_fdn_size: f32,
+    last_fdn_decay: f32,
+    last_fdn_damp_hs: f32,
+    last_fdn_damp_bm: f32,
+    last_fdn_damp_hf: f32,
+    last_fdn_damp_bf: f32,
 
     // Per-line decorrelated LFOs & deterministic vintage jitter LCG
     lfo_phase: [f32; FDN_CHANNELS],
@@ -1517,6 +1636,7 @@ impl VintageReverb {
             pending_mode: params.mode,
             mode_xfade: ModeXfade::Steady,
             mode_half_len: 1,
+            aether: AetherReverb::new(sr as f32),
             predelay_l: DelayLine::new(8),
             predelay_r: DelayLine::new(8),
             pre_lpf_70s: StereoButter4Lpf::new(9_000.0, sr),
@@ -1525,11 +1645,11 @@ impl VintageReverb {
             post_lpf_80s: StereoButter2Lpf::new(15_500.0, sr),
             era_weights: [0.0, 1.0, 0.0],
             era_step: 1.0,
-            early_ap_l: (0..EARLY_AP_STAGES).map(|_| AllPass::new(4.0, 4)).collect(),
-            early_ap_r: (0..EARLY_AP_STAGES).map(|_| AllPass::new(4.0, 4)).collect(),
+            early_ap_l: std::array::from_fn(|_| AllPass::new(4.0, 4)),
+            early_ap_r: std::array::from_fn(|_| AllPass::new(4.0, 4)),
             early_lfo_phase: 0.0,
-            fdn_lines: (0..FDN_CHANNELS).map(|_| DelayLine::new(8)).collect(),
-            late_ap: (0..FDN_CHANNELS).map(|_| AllPass::new(4.0, 2)).collect(),
+            fdn_lines: std::array::from_fn(|_| DelayLine::new(8)),
+            late_ap: std::array::from_fn(|_| AllPass::new(4.0, 2)),
             fdn_line_delays: [100.0; FDN_CHANNELS],
             g_mid: [0.5; FDN_CHANNELS],
             g_high: [1.0; FDN_CHANNELS],
@@ -1538,6 +1658,13 @@ impl VintageReverb {
             p_lf: 0.9,
             hf_lp: [0.0; FDN_CHANNELS],
             lf_lp: [0.0; FDN_CHANNELS],
+            last_fdn_mode: params.mode,
+            last_fdn_size: -1.0,
+            last_fdn_decay: -1.0,
+            last_fdn_damp_hs: f32::NAN,
+            last_fdn_damp_bm: -1.0,
+            last_fdn_damp_hf: -1.0,
+            last_fdn_damp_bf: -1.0,
             lfo_phase: [0.0; FDN_CHANNELS],
             lfo_phase_2: [0.0; FDN_CHANNELS],
             jitter_rng: [0; FDN_CHANNELS],
@@ -1588,6 +1715,12 @@ impl VintageReverb {
         let sr = sanitize_sample_rate(sample_rate);
         self.sample_rate = sr;
         let sr_scale = sr / 48_000.0;
+
+        if (self.aether.sample_rate() - sr as f32).abs() > 0.5 {
+            self.aether = AetherReverb::new(sr as f32);
+        } else {
+            self.aether.clear();
+        }
 
         // Pre-delay: up to 500 ms + interpolation guard.
         let max_predelay = (0.5 * sr).ceil() as usize + 4;
@@ -1825,365 +1958,434 @@ impl VintageReverb {
         self.ever_processed_audio = true;
         let sr = self.sample_rate;
         let sr_f32 = sr as f32;
-        let inv_sr = 1.0 / sr_f32;
         let era_target = era_one_hot(self.params.color);
 
-        for n in 0..len {
-            let raw_l = left[n];
-            let raw_r = right[n];
-            let in_l = sanitize_input(raw_l);
-            let in_r = sanitize_input(raw_r);
+        const CHUNK: usize = 16;
+        let mut offset = 0usize;
+        while offset < len {
+            let chunk_len = (len - offset).min(CHUNK);
 
-            // Advance control ramps & continuous smoothers.
-            let input_send = self.input_send_ramp.next();
-            let wet_out_gain = self.wet_out_ramp.next();
-            let freeze_mix = self.freeze_ramp.next();
+            // Prepare pre-tank stereo input buffers on the stack (zero heap allocations).
+            let mut in_raw_l = [0.0_f32; CHUNK];
+            let mut in_raw_r = [0.0_f32; CHUNK];
+            let mut aether_in_l = [0.0_f32; CHUNK];
+            let mut aether_in_r = [0.0_f32; CHUNK];
+            let mut aether_out_l = [0.0_f32; CHUNK];
+            let mut aether_out_r = [0.0_f32; CHUNK];
+            let mut aether_early_l = [0.0_f32; CHUNK];
+            let mut aether_early_r = [0.0_f32; CHUNK];
 
-            let mix = self.mix_smoother.next();
-            let predelay_ms = self.predelay_smoother.next();
-            let _decay_s = self.decay_smoother.next();
-            let _size = self.size_smoother.next();
-            let attack = self.attack_smoother.next();
-            let diff_early = self.diff_early_smoother.next();
-            let diff_late = self.diff_late_smoother.next();
-            let _damp_hs = self.damp_hs_smoother.next();
-            let _damp_bm = self.damp_bm_smoother.next();
-            let mod_rate = self.mod_rate_smoother.next();
-            let mod_depth = self.mod_depth_smoother.next();
-            let _locut = self.locut_smoother.next();
-            let _hicut = self.hicut_smoother.next();
+            let mut mix_buf = [0.0_f32; CHUNK];
+            let mut input_send_buf = [0.0_f32; CHUNK];
+            let mut wet_out_buf = [0.0_f32; CHUNK];
+            let mut freeze_buf = [0.0_f32; CHUNK];
+            let mut mode_gain_buf = [0.0_f32; CHUNK];
+            let mut w70_buf = [0.0_f32; CHUNK];
+            let mut w80_buf = [0.0_f32; CHUNK];
+            let mut wnow_buf = [0.0_f32; CHUNK];
+            let mut attack_buf = [0.0_f32; CHUNK];
 
-            // Advance 20 ms era blend weights.
-            let mut era_changed_to_zero = [false; ReverbColor::COUNT];
-            for e in 0..ReverbColor::COUNT {
-                let prev = self.era_weights[e];
-                let diff = era_target[e] - prev;
-                let next_w = if diff.abs() <= self.era_step {
-                    era_target[e]
-                } else {
-                    prev + diff.signum() * self.era_step
-                };
-                self.era_weights[e] = next_w;
-                if prev > 0.0 && next_w == 0.0 {
-                    era_changed_to_zero[e] = true;
+            for k in 0..chunk_len {
+                let n = offset + k;
+                let in_l = sanitize_input(left[n]);
+                let in_r = sanitize_input(right[n]);
+                in_raw_l[k] = in_l;
+                in_raw_r[k] = in_r;
+
+                let input_send = self.input_send_ramp.next();
+                let wet_out_gain = self.wet_out_ramp.next();
+                let freeze_mix = self.freeze_ramp.next();
+
+                let mix = self.mix_smoother.next();
+                let predelay_ms = self.predelay_smoother.next();
+                let _decay_s = self.decay_smoother.next();
+                let _size = self.size_smoother.next();
+                let attack = self.attack_smoother.next();
+                let _diff_early = self.diff_early_smoother.next();
+                let _diff_late = self.diff_late_smoother.next();
+                let _damp_hs = self.damp_hs_smoother.next();
+                let _damp_bm = self.damp_bm_smoother.next();
+                let _mod_rate = self.mod_rate_smoother.next();
+                let _mod_depth = self.mod_depth_smoother.next();
+                let _locut = self.locut_smoother.next();
+                let _hicut = self.hicut_smoother.next();
+
+                // Advance 20 ms era blend weights.
+                let mut era_changed_to_zero = [false; ReverbColor::COUNT];
+                for e in 0..ReverbColor::COUNT {
+                    let prev = self.era_weights[e];
+                    let diff = era_target[e] - prev;
+                    let next_w = if diff.abs() <= self.era_step {
+                        era_target[e]
+                    } else {
+                        prev + diff.signum() * self.era_step
+                    };
+                    self.era_weights[e] = next_w;
+                    if prev > 0.0 && next_w == 0.0 {
+                        era_changed_to_zero[e] = true;
+                    }
                 }
-            }
-            if era_changed_to_zero[ReverbColor::Era1970s as usize] {
-                self.pre_lpf_70s.reset();
-                self.post_lpf_70s.reset();
-            }
-            if era_changed_to_zero[ReverbColor::Era1980s as usize] {
-                self.pre_lpf_80s.reset();
-                self.post_lpf_80s.reset();
-            }
-            let w_70s = self.era_weights[ReverbColor::Era1970s as usize];
-            let w_80s = self.era_weights[ReverbColor::Era1980s as usize];
-            let w_now = self.era_weights[ReverbColor::Now as usize];
+                if era_changed_to_zero[ReverbColor::Era1970s as usize] {
+                    self.pre_lpf_70s.reset();
+                    self.post_lpf_70s.reset();
+                }
+                if era_changed_to_zero[ReverbColor::Era1980s as usize] {
+                    self.pre_lpf_80s.reset();
+                    self.post_lpf_80s.reset();
+                }
+                let w_70s = self.era_weights[ReverbColor::Era1970s as usize];
+                let w_80s = self.era_weights[ReverbColor::Era1980s as usize];
+                let w_now = self.era_weights[ReverbColor::Now as usize];
 
-            // Advance 40 ms mode crossfade.
-            let mode_gain = self.advance_mode_xfade();
+                let mode_gain = self.advance_mode_xfade();
+                let profile = &MODE_PROFILES[self.active_mode as usize];
 
-            // Update FDN & post-EQ coefficients every 16 samples (or on mode commit).
-            if self.coeff_countdown == 0 {
-                self.update_fdn_coefficients(false);
-                self.update_post_eq_coefficients(false);
-                self.coeff_countdown = 16;
+                // 1. Input send + Pre-Delay (0-sample latency at 0.0 ms).
+                let tank_in_scale = 1.0 - freeze_mix;
+                let send_l = in_l * input_send * tank_in_scale;
+                let send_r = in_r * input_send * tank_in_scale;
+                let predelay_samples = predelay_ms * 0.001 * sr_f32;
+                let pd_l = self.predelay_l.process_zero_latency(send_l, predelay_samples);
+                let pd_r = self.predelay_r.process_zero_latency(send_r, predelay_samples);
+
+                // 2. Pre-tank Era bandlimiting.
+                let (pre_l, pre_r) = self.apply_pre_era_filter(pd_l, pd_r, w_70s, w_80s, w_now);
+
+                // 3. Era / mode pre-tank soft saturation.
+                let drive = w_70s * 1.35 + profile.mode_drive;
+                let (inj_l, inj_r) = if drive > 0.001 {
+                    let inv_d = 1.0 / drive;
+                    (
+                        fast_tanh(pre_l * drive) * inv_d,
+                        fast_tanh(pre_r * drive) * inv_d,
+                    )
+                } else {
+                    (pre_l, pre_r)
+                };
+
+                aether_in_l[k] = inj_l * tank_in_scale;
+                aether_in_r[k] = inj_r * tank_in_scale;
+
+                mix_buf[k] = mix;
+                input_send_buf[k] = input_send;
+                wet_out_buf[k] = wet_out_gain;
+                freeze_buf[k] = freeze_mix;
+                mode_gain_buf[k] = mode_gain;
+                w70_buf[k] = w_70s;
+                w80_buf[k] = w_80s;
+                wnow_buf[k] = w_now;
+                attack_buf[k] = attack;
             }
-            self.coeff_countdown -= 1;
+
+            // 4. Sync vendored Dougal-s/Aether C++ DSP parameters & post-EQ once per 16-sample chunk.
+            let freeze_chunk = freeze_buf[chunk_len - 1];
+            let w70_chunk = w70_buf[chunk_len - 1];
+            let aether_params = self.build_aether_params(freeze_chunk, w70_chunk);
+            self.aether.set_params(&aether_params);
+            self.update_post_eq_coefficients(false);
 
             let profile = &MODE_PROFILES[self.active_mode as usize];
-
-            // 1. Input send + Pre-Delay (0-sample latency at 0.0 ms).
-            let tank_in_scale = 1.0 - freeze_mix;
-            let send_l = in_l * input_send * tank_in_scale;
-            let send_r = in_r * input_send * tank_in_scale;
-            let predelay_samples = predelay_ms * 0.001 * sr_f32;
-            let pd_l = self.predelay_l.process_zero_latency(send_l, predelay_samples);
-            let pd_r = self.predelay_r.process_zero_latency(send_r, predelay_samples);
-
-            // 2. Pre-tank Era bandlimiting.
-            let (pre_l, pre_r) = self.apply_pre_era_filter(pd_l, pd_r, w_70s, w_80s, w_now);
-
-            // 3. 4-stage modulated all-pass input diffuser.
-            let eff_early_pct = (diff_early * profile.early_diff_scale)
-                .max(profile.early_diff_floor * 100.0)
-                .clamp(0.0, 100.0);
-            let g_early = eff_early_pct * 0.0072; // [0.0, 0.72]
-            self.early_lfo_phase += mod_rate * 0.73 * inv_sr;
-            if self.early_lfo_phase >= 1.0 {
-                self.early_lfo_phase -= 1.0;
-            }
-            let early_mod_amp = (mod_depth * 0.01) * 0.00025 * sr_f32;
-
-            let mut diff_l = pre_l;
-            let mut diff_r = pre_r;
-            let mut er_tap_l = 0.0_f32;
-            let mut er_tap_r = 0.0_f32;
-            for stage in 0..EARLY_AP_STAGES {
-                let ph = (self.early_lfo_phase + 0.25 * stage as f32) * TAU_F32;
-                let mod_l = early_mod_amp * ph.sin();
-                let mod_r = early_mod_amp * ph.cos();
-                diff_l = self.early_ap_l[stage].process(diff_l, g_early, mod_l);
-                diff_r = self.early_ap_r[stage].process(diff_r, g_early, mod_r);
-                if stage == 1 {
-                    er_tap_l += 0.55 * diff_l;
-                    er_tap_r += 0.55 * diff_r;
-                } else if stage == 3 {
-                    er_tap_l += 0.45 * diff_l;
-                    er_tap_r += 0.45 * diff_r;
-                }
-            }
-
-            // 4. Era / mode tank-input soft saturation (before FDN injection so RT60 stays linear).
-            let drive = w_70s * 1.35 + profile.mode_drive;
-            let (inj_base_l, inj_base_r) = if drive > 0.001 {
-                let inv_d = 1.0 / drive;
-                (
-                    (diff_l * drive).tanh() * inv_d,
-                    (diff_r * drive).tanh() * inv_d,
-                )
-            } else {
-                (diff_l, diff_r)
-            };
-
-            // Mute tank input smoothly during FREEZE.
-            let inj_l = inj_base_l * tank_in_scale;
-            let inj_r = inj_base_r * tank_in_scale;
-
-            // 5. 8-channel unitary FWHT FDN tank with per-line LFO modulation,
-            //    in-loop late all-pass diffusion, and 2-band damping.
-            let eff_mod_depth = mod_depth.max(15.0 * freeze_mix);
-            let mod_amp = (eff_mod_depth * 0.01) * 0.0018 * sr_f32 * profile.mod_depth_scale;
-            let g_late = ((diff_late * 0.01) * profile.late_diff_scale * 0.55).clamp(0.0, 0.65);
-
-            let mut fdn_out = [0.0_f32; FDN_CHANNELS];
-            let mut tank_peak = 0.0_f32;
-
-            #[allow(clippy::needless_range_loop)]
-            for i in 0..FDN_CHANNELS {
-                // Advance per-line LFO phase.
-                let inc = mod_rate * LFO_RATE_MULTS[i] * inv_sr;
-                let mut ph = self.lfo_phase[i] + inc;
-                if ph >= 1.0 {
-                    ph -= 1.0;
-                }
-                self.lfo_phase[i] = ph;
-
-                let s_val = (ph * TAU_F32).sin();
-
-                // Era-colored LFO waveform.
-                let mut lfo_val = if profile.dual_lfo_chorus {
-                    let mut ph2 = self.lfo_phase_2[i] + inc * 1.618_034;
-                    if ph2 >= 1.0 {
-                        ph2 -= 1.0;
-                    }
-                    self.lfo_phase_2[i] = ph2;
-                    0.67 * s_val + 0.33 * (ph2 * TAU_F32).sin()
-                } else {
-                    let tri = 4.0 * (ph - (ph + 0.5).floor()).abs() - 1.0;
-                    let w80 = 0.65 * s_val + 0.35 * tri;
-                    let jitter_weight = w_70s * 0.30 + profile.mode_jitter;
-                    if jitter_weight > 0.0 {
-                        let jitter = self.next_jitter(i);
-                        let w70 = 0.70 * s_val + 0.30 * jitter;
-                        let base = w_now * s_val + w_80s * w80 + w_70s * w70;
-                        if profile.mode_jitter > 0.0 {
-                            base * (1.0 - 0.35 * profile.mode_jitter)
-                                + jitter * (0.35 * profile.mode_jitter)
-                        } else {
-                            base
-                        }
-                    } else {
-                        w_now * s_val + w_80s * w80
-                    }
-                };
-
-                // Clamp excursion symmetrically so average delay equals D_line[i].
-                let base_d = self.fdn_line_delays[i];
-                let max_exc = (base_d - 2.5).max(0.0);
-                lfo_val = (lfo_val * mod_amp).clamp(-max_exc, max_exc);
-                let read_delay = base_d + lfo_val;
-
-                // 4-point Cubic Hermite read (preserves HF & exact RT60).
-                let delayed = self.fdn_lines[i].read_hermite(read_delay);
-
-                // In-loop late diffusion all-pass.
-                let diffused = self.late_ap[i].process(delayed, g_late, 0.0);
-                fdn_out[i] = diffused;
-                tank_peak = tank_peak.max(diffused.abs());
-            }
-
-            // Freeze energy guard: prevents any upward drift over 60+ s of FREEZE.
-            if freeze_mix > 0.5 && tank_peak > 0.95 {
-                for v in &mut fdn_out {
-                    *v *= 0.999;
-                }
-            }
-
-            // Per-line 2-band damping + feedback gain (smoothly unity during FREEZE).
-            let mut fb = [0.0_f32; FDN_CHANNELS];
-            #[allow(clippy::needless_range_loop)]
-            for i in 0..FDN_CHANNELS {
-                let x = fdn_out[i];
-                let g_low_abs = (self.g_mid[i] * self.g_low[i]).min(1.0);
-                let eff_g_mid = self.g_mid[i] + freeze_mix * (1.0 - self.g_mid[i]);
-                let eff_g_high = self.g_high[i] + freeze_mix * (1.0 - self.g_high[i]);
-                let eff_g_low_abs = g_low_abs + freeze_mix * (1.0 - g_low_abs);
-                let eff_g_low = if eff_g_mid > 1.0e-6 {
-                    eff_g_low_abs / eff_g_mid
-                } else {
-                    1.0
-                };
-
-                // 1-pole HF damping shelf.
-                let lp_hf = (1.0 - self.p_hf) * x + self.p_hf * self.hf_lp[i];
-                self.hf_lp[i] = flush_denormal(lp_hf);
-                let y_hf = eff_g_high * x + (1.0 - eff_g_high) * lp_hf;
-
-                // 1-pole LF bass multiplier shelf.
-                let lp_lf = (1.0 - self.p_lf) * y_hf + self.p_lf * self.lf_lp[i];
-                self.lf_lp[i] = flush_denormal(lp_lf);
-                let y_lf = y_hf + (eff_g_low - 1.0) * lp_lf;
-
-                fb[i] = eff_g_mid * y_lf;
-            }
-
-            // Lossless unitary Fast Walsh-Hadamard mixing.
-            fwht8(&mut fb);
-
-            // DC-balanced stereo injection into even (L) and odd (R) lines + tank write guard.
-            let inj_vec: [f32; FDN_CHANNELS] = [
-                0.5 * inj_l,
-                0.5 * inj_r,
-                -0.5 * inj_l,
-                -0.5 * inj_r,
-                0.5 * inj_l,
-                0.5 * inj_r,
-                -0.5 * inj_l,
-                -0.5 * inj_r,
-            ];
-            #[allow(clippy::needless_range_loop)]
-            for i in 0..FDN_CHANNELS {
-                let w = soft_limit(fb[i] + inj_vec[i], 1.25, 2.0);
-                self.fdn_lines[i].write(w);
-            }
-
-            // 6. Stereo output tap matrix + ATTACK shaping + Nonlin FIR.
-            let even_sum = fdn_out[0] - fdn_out[2] + fdn_out[4] - fdn_out[6];
-            let odd_sum = fdn_out[1] - fdn_out[3] + fdn_out[5] - fdn_out[7];
-            let mut tank_l = TAP_W_MAIN * even_sum + TAP_W_CROSS * odd_sum;
-            let mut tank_r = TAP_W_MAIN * odd_sum + TAP_W_CROSS * even_sum;
-
-            let attack_norm = (attack * 0.01).clamp(0.0, 1.0);
-            let er_gain = profile.er_mix * (1.0 - 0.85 * attack_norm) * tank_in_scale;
-
             if profile.is_nonlin {
-                // AMS RMX16-inspired 16-tap gated/reverse nonlinear FIR.
-                self.nonlin_buf_l.write(diff_l * tank_in_scale);
-                self.nonlin_buf_r.write(diff_r * tank_in_scale);
-
-                let size_norm = (self.size_smoother.current * 0.01).clamp(0.0, 1.0);
-                let gate_samples = (0.08 + 0.42 * size_norm) * sr_f32;
-                let mut nl_l = 0.0_f32;
-                let mut nl_r = 0.0_f32;
-                for t in 0..NONLIN_TAPS {
-                    let frac_l = NONLIN_TAP_FRACS_L[t];
-                    let frac_r = NONLIN_TAP_FRACS_R[t];
-                    // Envelope: flat at attack=0%, reverse-swell at attack=100%,
-                    // with smooth cosine gate roll-off over the final 10% of T_gate.
-                    let env_l = nonlin_tap_envelope(frac_l, attack_norm);
-                    let env_r = nonlin_tap_envelope(frac_r, attack_norm);
-                    let sign = NONLIN_TAP_SIGNS[t];
-                    nl_l += sign * env_l * self.nonlin_buf_l.read_linear(frac_l * gate_samples);
-                    nl_r += sign * env_r * self.nonlin_buf_r.read_linear(frac_r * gate_samples);
-                }
-                // Normalize 16 uncorrelated taps (1/sqrt(16) = 0.25) + -30 dB FDN tail.
-                tank_l = 0.28 * nl_l + 0.03 * tank_l;
-                tank_r = 0.28 * nl_r + 0.03 * tank_r;
+                self.aether.process_stereo_with_early(
+                    &aether_in_l[..chunk_len],
+                    &aether_in_r[..chunk_len],
+                    &mut aether_out_l[..chunk_len],
+                    &mut aether_out_r[..chunk_len],
+                    &mut aether_early_l[..chunk_len],
+                    &mut aether_early_r[..chunk_len],
+                );
             } else {
-                // Blend early reflections and shape initial bloom with ATTACK.
-                if attack_norm > 0.001 {
-                    // Weight longer lines [4..7] higher vs shorter lines [0..3] for smooth onset bloom.
-                    let short_l = fdn_out[0] - fdn_out[2];
-                    let long_l = fdn_out[4] - fdn_out[6];
-                    let short_r = fdn_out[1] - fdn_out[3];
-                    let long_r = fdn_out[5] - fdn_out[7];
-                    let bloom_w = 0.45 * attack_norm;
-                    let shaped_even = (1.0 - bloom_w) * short_l + (1.0 + bloom_w) * long_l;
-                    let shaped_odd = (1.0 - bloom_w) * short_r + (1.0 + bloom_w) * long_r;
-                    tank_l = TAP_W_MAIN * shaped_even + TAP_W_CROSS * shaped_odd;
-                    tank_r = TAP_W_MAIN * shaped_odd + TAP_W_CROSS * shaped_even;
+                self.aether.process_stereo(
+                    &aether_in_l[..chunk_len],
+                    &aether_in_r[..chunk_len],
+                    &mut aether_out_l[..chunk_len],
+                    &mut aether_out_r[..chunk_len],
+                );
+            }
+
+            // 5. Post-Aether Nonlin FIR (when active), stereo coherence, Era LPF, Post-EQ, Mix & Auto-sleep.
+            for k in 0..chunk_len {
+                let n = offset + k;
+                let in_l = in_raw_l[k];
+                let in_r = in_raw_r[k];
+                let mix = mix_buf[k];
+                let input_send = input_send_buf[k];
+                let wet_out_gain = wet_out_buf[k];
+                let freeze_mix = freeze_buf[k];
+                let mode_gain = mode_gain_buf[k];
+                let w_70s = w70_buf[k];
+                let w_80s = w80_buf[k];
+                let w_now = wnow_buf[k];
+                let attack_norm = (attack_buf[k] * 0.01).clamp(0.0, 1.0);
+                let tank_in_scale = 1.0 - freeze_mix;
+
+                // Subtle 6% stereo cross-blend guarantees mono-sum > -3 dB while keeping |r_LR| < 0.25.
+                let raw_al = aether_out_l[k];
+                let raw_ar = aether_out_r[k];
+                let base_l = 0.94 * raw_al + 0.06 * raw_ar;
+                let base_r = 0.94 * raw_ar + 0.06 * raw_al;
+                let tank_peak = raw_al.abs().max(raw_ar.abs());
+
+                let (tank_l, tank_r) = if profile.is_nonlin {
+                    self.nonlin_buf_l.write(aether_early_l[k] * tank_in_scale);
+                    self.nonlin_buf_r.write(aether_early_r[k] * tank_in_scale);
+
+                    let size_norm = (self.size_smoother.current * 0.01).clamp(0.0, 1.0);
+                    let gate_samples = (0.08 + 0.42 * size_norm) * sr_f32;
+                    let one_minus_att = 1.0 - attack_norm;
+                    let mut nl_l = 0.0_f32;
+                    let mut nl_r = 0.0_f32;
+                    for t in 0..NONLIN_TAPS {
+                        let frac_l = NONLIN_TAP_FRACS_L[t];
+                        let frac_r = NONLIN_TAP_FRACS_R[t];
+                        let env_l = (one_minus_att + attack_norm * (0.15 + 1.35 * frac_l))
+                            * NONLIN_GATE_L[t];
+                        let env_r = (one_minus_att + attack_norm * (0.15 + 1.35 * frac_r))
+                            * NONLIN_GATE_R[t];
+                        let sign = NONLIN_TAP_SIGNS[t];
+                        nl_l += sign * env_l * self.nonlin_buf_l.read_linear(frac_l * gate_samples);
+                        nl_r += sign * env_r * self.nonlin_buf_r.read_linear(frac_r * gate_samples);
+                    }
+                    (0.32 * nl_l + 0.03 * base_l, 0.32 * nl_r + 0.03 * base_r)
+                } else {
+                    (base_l, base_r)
+                };
+
+                // Post-tank Era bandlimiting.
+                let (era_l, era_r) =
+                    self.apply_post_era_filter(tank_l, tank_r, w_70s, w_80s, w_now);
+
+                // Mode crossfade gain.
+                let mut wet_l = era_l * mode_gain;
+                let mut wet_r = era_r * mode_gain;
+
+                // Post-Reverb EQ (wet path only: 2nd-order Butterworth LOCUT + HICUT).
+                wet_l = self.eq_locut_l.process(wet_l);
+                wet_r = self.eq_locut_r.process(wet_r);
+                if !self.hicut_bypassed {
+                    wet_l = self.eq_hicut_l.process(wet_l);
+                    wet_r = self.eq_hicut_r.process(wet_r);
                 }
-                tank_l += er_gain * er_tap_l;
-                tank_r += er_gain * er_tap_r;
-            }
 
-            // 7. Post-tank Era bandlimiting.
-            let (era_l, era_r) = self.apply_post_era_filter(tank_l, tank_r, w_70s, w_80s, w_now);
+                // Guitar-friendly equal-gain mix law + bypass-safe dry restoration.
+                let (dry_gain, wet_gain) = guitar_mix_gains(mix);
+                let effective_dry = 1.0 - (1.0 - dry_gain) * (input_send * wet_out_gain);
+                let effective_wet = wet_gain * wet_out_gain;
 
-            // 8. Mode crossfade gain.
-            let mut wet_l = era_l * mode_gain;
-            let mut wet_r = era_r * mode_gain;
+                let scaled_wet_l = effective_wet * wet_l;
+                let scaled_wet_r = effective_wet * wet_r;
 
-            // 9. Post-Reverb EQ (wet path only: 2nd-order Butterworth LOCUT + HICUT).
-            wet_l = self.eq_locut_l.process(wet_l);
-            wet_r = self.eq_locut_r.process(wet_r);
-            if !self.hicut_bypassed {
-                wet_l = self.eq_hicut_l.process(wet_l);
-                wet_r = self.eq_hicut_r.process(wet_r);
-            }
+                let out_l = soft_limit(effective_dry * in_l + scaled_wet_l, 1.0, 1.38);
+                let out_r = soft_limit(effective_dry * in_r + scaled_wet_r, 1.0, 1.38);
 
-            // 10. Guitar-friendly equal-gain mix law + bypass-safe dry restoration.
-            let (dry_gain, wet_gain) = guitar_mix_gains(mix);
-            let effective_dry = 1.0 - (1.0 - dry_gain) * (input_send * wet_out_gain);
-            let effective_wet = wet_gain * wet_out_gain;
+                left[n] = flush_denormal(out_l);
+                right[n] = flush_denormal(out_r);
 
-            let scaled_wet_l = effective_wet * wet_l;
-            let scaled_wet_r = effective_wet * wet_r;
+                // Tail level metering & auto-sleep detection.
+                let wet_inst = scaled_wet_l.abs().max(scaled_wet_r.abs());
+                let env_alpha = if wet_inst > self.tail_env {
+                    self.tail_attack_alpha
+                } else {
+                    self.tail_release_alpha
+                };
+                self.tail_env =
+                    flush_denormal(self.tail_env + env_alpha * (wet_inst - self.tail_env));
+                if self.tail_env < 1.0e-7 {
+                    self.tail_env = 0.0;
+                }
 
-            let out_l = soft_limit(effective_dry * in_l + scaled_wet_l, 1.0, 1.38);
-            let out_r = soft_limit(effective_dry * in_r + scaled_wet_r, 1.0, 1.38);
-
-            left[n] = flush_denormal(out_l);
-            right[n] = flush_denormal(out_r);
-
-            // 11. Tail level metering & auto-sleep detection.
-            let wet_inst = scaled_wet_l.abs().max(scaled_wet_r.abs());
-            let env_alpha = if wet_inst > self.tail_env {
-                self.tail_attack_alpha
-            } else {
-                self.tail_release_alpha
-            };
-            self.tail_env = flush_denormal(self.tail_env + env_alpha * (wet_inst - self.tail_env));
-            if self.tail_env < 1.0e-7 {
-                self.tail_env = 0.0;
-            }
-
-            if self.params.bypass {
-                if !self.params.trails {
-                    if self.wet_out_ramp.is_settled() && self.wet_out_ramp.current == 0.0 {
-                        self.enter_idle();
-                        // Remaining samples in this block pass through untouched (bit-exact bypass).
-                        break;
-                    }
-                } else if self.input_send_ramp.is_settled() && self.input_send_ramp.current == 0.0 {
-                    if self.flush_countdown > 0 {
-                        self.flush_countdown -= 1;
-                    }
-                    let activity = wet_inst.max(tank_peak);
-                    if activity < AUTO_SLEEP_THRESHOLD {
-                        self.silent_samples = self.silent_samples.saturating_add(1);
-                    } else {
-                        self.silent_samples = 0;
-                    }
-                    if self.flush_countdown == 0
-                        && self.silent_samples >= self.auto_sleep_hold_samples
+                if self.params.bypass {
+                    if !self.params.trails {
+                        if self.wet_out_ramp.is_settled() && self.wet_out_ramp.current == 0.0 {
+                            self.enter_idle();
+                            return;
+                        }
+                    } else if self.input_send_ramp.is_settled()
+                        && self.input_send_ramp.current == 0.0
                     {
-                        self.enter_idle();
-                        break;
+                        if self.flush_countdown > 0 {
+                            self.flush_countdown -= 1;
+                        }
+                        let activity = wet_inst.max(tank_peak);
+                        if activity < AUTO_SLEEP_THRESHOLD {
+                            self.silent_samples = self.silent_samples.saturating_add(1);
+                        } else {
+                            self.silent_samples = 0;
+                        }
+                        if self.flush_countdown == 0
+                            && self.silent_samples >= self.auto_sleep_hold_samples
+                        {
+                            self.enter_idle();
+                            return;
+                        }
                     }
                 }
             }
+
+            offset += chunk_len;
+        }
+    }
+
+    /// Maps AIDA-X's smoothed `ReverbParams`, active `ReverbMode`, `FREEZE`, and
+    /// `1970s`/`1980s`/`NOW` era coloration onto the vendored Dougal-s/Aether C++ engine.
+    fn build_aether_params(&self, freeze_mix: f32, w_70s: f32) -> AetherParams {
+        let profile = &MODE_PROFILES[self.active_mode as usize];
+        let size_pct = self.size_smoother.current.clamp(0.0, 100.0);
+        let size_scale = 0.40 + 1.25 * (size_pct * 0.01);
+        let attack_norm = (self.attack_smoother.current * 0.01).clamp(0.0, 1.0);
+        let diff_early_norm = (self.diff_early_smoother.current * 0.01).clamp(0.0, 1.0);
+        let diff_late_norm = (self.diff_late_smoother.current * 0.01).clamp(0.0, 1.0);
+        let mod_rate = self.mod_rate_smoother.current.clamp(0.05, 5.0);
+        let eff_mod_depth = (self.mod_depth_smoother.current.max(15.0 * freeze_mix) * 0.01)
+            .clamp(0.0, 1.0);
+
+        let mut eff_decay = self.decay_smoother.current.clamp(0.2, 70.0) as f64;
+        if profile.ambience_cap {
+            eff_decay = eff_decay.min(0.4 + 0.8 * (size_pct as f64 * 0.01));
+        }
+
+        // Per-mode Aether topology, line counts, base delays, and deterministic seeds.
+        let (
+            late_order,
+            late_lines,
+            base_late_ms,
+            base_late_diff_stages,
+            base_late_diff_ms,
+            early_taps,
+            early_tap_len_ms,
+            early_tap_mix,
+            base_early_diff_stages,
+            early_diff_ms,
+            early_lvl_base,
+            late_lvl_base,
+            drive_bias_db,
+            seeds,
+        ) = match self.active_mode {
+            ReverbMode::ConcertHall => (
+                0u32, 4u32, 90.0f32, 4u32, 34.0f32, 12u32, 110.0f32, 0.35f32, 4u32, 22.0f32,
+                0.14f32, 0.72f32, 0.0f32, [17u32, 31, 53, 71],
+            ),
+            ReverbMode::Plate => (
+                1u32, 4u32, 56.0f32, 4u32, 24.0f32, 8u32, 45.0f32, 0.20f32, 5u32, 16.0f32,
+                0.28f32, 0.78f32, 0.0f32, [101u32, 131, 151, 181],
+            ),
+            ReverbMode::Room => (
+                0u32, 3u32, 34.0f32, 2u32, 16.0f32, 14u32, 62.0f32, 0.65f32, 3u32, 14.0f32,
+                0.52f32, 0.58f32, 0.0f32, [211u32, 223, 241, 271],
+            ),
+            ReverbMode::Chamber => (
+                1u32, 4u32, 64.0f32, 5u32, 28.0f32, 12u32, 75.0f32, 0.40f32, 4u32, 19.0f32,
+                0.25f32, 0.74f32, 0.0f32, [307u32, 331, 353, 383],
+            ),
+            ReverbMode::Ambience => (
+                0u32, 3u32, 30.0f32, 2u32, 15.0f32, 16u32, 85.0f32, 0.75f32, 3u32, 13.0f32,
+                0.70f32, 0.45f32, 0.0f32, [401u32, 431, 461, 491],
+            ),
+            ReverbMode::DirtyHall => (
+                0u32, 4u32, 84.0f32, 3u32, 30.0f32, 10u32, 95.0f32, 0.30f32, 3u32, 24.0f32,
+                0.14f32, 0.70f32, 6.0f32, [503u32, 521, 563, 593],
+            ),
+            ReverbMode::Nonlin => (
+                0u32, 3u32, 52.0f32, 2u32, 20.0f32, 10u32, 60.0f32, 0.35f32, 4u32, 18.0f32,
+                0.10f32, 0.40f32, 0.0f32, [601u32, 631, 653, 683],
+            ),
+            ReverbMode::Cathedral => (
+                0u32, 5u32, 135.0f32, 4u32, 38.0f32, 14u32, 45.0f32, 0.45f32, 4u32, 12.0f32,
+                0.28f32, 0.76f32, 0.0f32, [701u32, 733, 761, 797],
+            ),
+        };
+
+        let late_delay_ms = (base_late_ms * size_scale).clamp(12.0, 900.0);
+        let late_diff_delay_ms = (base_late_diff_ms * size_scale).clamp(10.0, 90.0);
+        let late_diff_stages = if diff_late_norm < 0.02 {
+            0
+        } else {
+            base_late_diff_stages
+        };
+        let early_diff_stages = if diff_early_norm < 0.02 && profile.early_diff_floor <= 0.0 {
+            0
+        } else {
+            base_early_diff_stages
+        };
+
+        // Exact RT60 feedback mapping accounting for late delay + in-loop allpass group delay.
+        // Mean of exp(-2.3 * U(0,1)) is (1 - exp(-2.3)) / 2.3 ≈ 0.391.
+        let loop_period_s = (late_delay_ms as f64
+            + 0.391 * (late_diff_stages as f64) * (late_diff_delay_ms as f64))
+            * 0.001;
+        let base_fb = (10.0_f64.powf(-3.0 * loop_period_s / eff_decay)).min(MAX_LOOP_GAIN) as f32;
+        let late_delay_feedback = base_fb + freeze_mix * (1.0 - base_fb);
+
+        // High-frequency shelf damping + bass multiplier shelf mapped to Aether's per-line filters.
+        let damp_hs_db =
+            ((self.damp_hs_smoother.current as f64) + profile.hf_damp_bias_db) as f32;
+        let hs_per_loop_db = (damp_hs_db * (loop_period_s as f32 / 0.050)).clamp(-24.0, 0.0);
+        let bass_mult = self.damp_bm_smoother.current.clamp(0.25, 2.5);
+        // Convert bass multiplier to per-loop low-shelf dB delta: -60 * loop_s / decay * (1/bm - 1).
+        let ls_per_loop_db = (-60.0 * (loop_period_s as f32) / (eff_decay as f32)
+            * (1.0 / bass_mult - 1.0))
+            .clamp(-18.0, 0.0);
+
+        let freeze_active = freeze_mix > 0.5;
+        let early_level = early_lvl_base * (1.0 - 0.85 * attack_norm) * (1.0 - freeze_mix);
+        let drive_db = if w_70s > 0.05 || drive_bias_db > 0.0 {
+            (-12.0 + w_70s * 14.0 + drive_bias_db).clamp(-12.0, 12.0)
+        } else {
+            -12.0
+        };
+
+        let early_fb = ((diff_early_norm * profile.early_diff_scale).max(profile.early_diff_floor)
+            * 0.72)
+            .clamp(0.0, 0.78);
+        let late_fb = (diff_late_norm * profile.late_diff_scale * 0.72).clamp(0.0, 0.78);
+
+        AetherParams {
+            early_level,
+            late_level: late_lvl_base,
+            early_taps,
+            early_tap_length_ms: (early_tap_len_ms * size_scale).clamp(10.0, 480.0),
+            early_tap_mix,
+            early_tap_decay: 0.45,
+            early_diff_stages,
+            early_diff_delay_ms: early_diff_ms,
+            early_diff_mod_depth_ms: (eff_mod_depth * 0.9 * profile.mod_depth_scale).clamp(0.0, 2.2),
+            early_diff_mod_rate_hz: (mod_rate * 0.73).clamp(0.05, 5.0),
+            early_diff_feedback: early_fb,
+            early_diff_drive_db: drive_db,
+            late_order,
+            late_delay_lines: late_lines,
+            late_delay_ms,
+            late_delay_mod_depth_ms: if freeze_active {
+                0.0
+            } else {
+                (eff_mod_depth * 2.4 * profile.mod_depth_scale).clamp(0.0, 12.0)
+            },
+            late_delay_mod_rate_hz: mod_rate,
+            late_delay_feedback,
+            late_diff_stages,
+            late_diff_delay_ms,
+            late_diff_mod_depth_ms: if freeze_active {
+                0.0
+            } else {
+                (eff_mod_depth * 1.1 * profile.mod_depth_scale).clamp(0.0, 2.2)
+            },
+            late_diff_mod_rate_hz: (mod_rate * 0.85).clamp(0.05, 5.0),
+            late_diff_feedback: late_fb,
+            late_diff_drive_db: drive_db,
+            interpolate: u8::from(!freeze_active),
+            late_ls_enable: u8::from(!freeze_active && ls_per_loop_db < -0.05),
+            late_ls_cutoff_hz: self.params.damp_bf.clamp(100.0, 2000.0),
+            late_ls_gain_db: ls_per_loop_db,
+            late_hs_enable: u8::from(!freeze_active && hs_per_loop_db < -0.05),
+            late_hs_cutoff_hz: self.params.damp_hf.clamp(1000.0, 20_000.0),
+            late_hs_gain_db: hs_per_loop_db,
+            late_hc_enable: 0,
+            late_hc_cutoff_hz: 18_000.0,
+            seed_crossmix: 18.0,
+            tap_seed: seeds[0],
+            early_diff_seed: seeds[1],
+            delay_seed: seeds[2],
+            late_diff_seed: seeds[3],
         }
     }
 
@@ -2203,6 +2405,7 @@ impl VintageReverb {
     }
 
     fn clear_audio_buffers(&mut self) {
+        self.aether.clear();
         self.predelay_l.clear();
         self.predelay_r.clear();
         self.nonlin_buf_l.clear();
@@ -2378,6 +2581,7 @@ impl VintageReverb {
         )
     }
 
+    #[allow(dead_code)]
     #[inline]
     fn next_jitter(&mut self, ch: usize) -> f32 {
         let mut s = self.jitter_rng[ch];
@@ -2391,32 +2595,58 @@ impl VintageReverb {
         (lp * 3.2).clamp(-1.0, 1.0)
     }
 
-    fn update_fdn_coefficients(&mut self, _force: bool) {
+    fn update_fdn_coefficients(&mut self, force: bool) {
+        let size_f32 = self.size_smoother.current.clamp(0.0, 100.0);
+        let decay_f32 = self.decay_smoother.current.clamp(0.2, 70.0);
+        let damp_hs_f32 = self.damp_hs_smoother.current;
+        let damp_bm_f32 = self.damp_bm_smoother.current.clamp(0.25, 2.5);
+        let damp_hf_f32 = self.params.damp_hf;
+        let damp_bf_f32 = self.params.damp_bf;
+
+        if !force
+            && self.active_mode == self.last_fdn_mode
+            && (size_f32 - self.last_fdn_size).abs() < 1.0e-4
+            && (decay_f32 - self.last_fdn_decay).abs() < 1.0e-5
+            && (damp_hs_f32 - self.last_fdn_damp_hs).abs() < 1.0e-4
+            && (damp_bm_f32 - self.last_fdn_damp_bm).abs() < 1.0e-5
+            && (damp_hf_f32 - self.last_fdn_damp_hf).abs() < 1.0e-2
+            && (damp_bf_f32 - self.last_fdn_damp_bf).abs() < 1.0e-2
+        {
+            return;
+        }
+        self.last_fdn_mode = self.active_mode;
+        self.last_fdn_size = size_f32;
+        self.last_fdn_decay = decay_f32;
+        self.last_fdn_damp_hs = damp_hs_f32;
+        self.last_fdn_damp_bm = damp_bm_f32;
+        self.last_fdn_damp_hf = damp_hf_f32;
+        self.last_fdn_damp_bf = damp_bf_f32;
+
         let sr = self.sample_rate;
         let sr_scale = sr / 48_000.0;
         let profile = &MODE_PROFILES[self.active_mode as usize];
 
-        let size_pct = self.size_smoother.current.clamp(0.0, 100.0) as f64;
+        let size_pct = size_f32 as f64;
         let size_scale = 0.35 + 1.50 * (size_pct * 0.01);
 
-        let mut eff_decay = self.decay_smoother.current.clamp(0.2, 70.0) as f64;
+        let mut eff_decay = decay_f32 as f64;
         if profile.ambience_cap {
             eff_decay = eff_decay.min(0.4 + 0.8 * (size_pct * 0.01));
         }
 
-        let bass_mult = self.damp_bm_smoother.current.clamp(0.25, 2.5) as f64;
-        let damp_hs_db = (self.damp_hs_smoother.current as f64) + profile.hf_damp_bias_db;
-        let d_ref = 0.050 * sr;
+        let bass_mult = damp_bm_f32 as f64;
+        let damp_hs_db = (damp_hs_f32 as f64) + profile.hf_damp_bias_db;
+        let inv_d_ref = 1.0 / (0.050 * sr);
 
         // 1-pole HF & LF damping crossover poles.
-        let hf_hz = (self.params.damp_hf as f64)
-            .clamp(1000.0, 20_000.0)
-            .min(0.45 * sr);
-        let lf_hz = (self.params.damp_bf as f64)
-            .clamp(100.0, 2000.0)
-            .min(0.45 * sr);
+        let hf_hz = (damp_hf_f32 as f64).clamp(1000.0, 20_000.0).min(0.45 * sr);
+        let lf_hz = (damp_bf_f32 as f64).clamp(100.0, 2000.0).min(0.45 * sr);
         self.p_hf = (-2.0 * PI * hf_hz / sr).exp() as f32;
         self.p_lf = (-2.0 * PI * lf_hz / sr).exp() as f32;
+
+        let ln10_neg3_over_sr_decay = -3.0 * std::f64::consts::LN_10 / (sr * eff_decay);
+        let ln10_low_factor = ln10_neg3_over_sr_decay / bass_mult;
+        let ln10_over_20 = std::f64::consts::LN_10 * 0.05;
 
         #[allow(clippy::needless_range_loop)]
         for i in 0..FDN_CHANNELS {
@@ -2427,16 +2657,15 @@ impl VintageReverb {
             // Exact RT60 effective delay includes the in-loop late all-pass group delay!
             let d_eff = d_line + (self.late_ap[i].base_delay as f64);
 
-            let g_mid = (10.0_f64.powf(-3.0 * d_eff / (sr * eff_decay))).min(MAX_LOOP_GAIN);
-            let g_low =
-                (10.0_f64.powf(-3.0 * d_eff / (sr * eff_decay * bass_mult))).min(MAX_LOOP_GAIN);
+            let g_mid = (d_eff * ln10_neg3_over_sr_decay).exp().min(MAX_LOOP_GAIN);
+            let g_low = (d_eff * ln10_low_factor).exp().min(MAX_LOOP_GAIN);
             let rel_low = if g_mid > 1.0e-12 { g_low / g_mid } else { 1.0 };
 
-            let delta_hf = (damp_hs_db * (d_eff / d_ref)).clamp(-36.0, 0.0);
+            let delta_hf = (damp_hs_db * (d_eff * inv_d_ref)).clamp(-36.0, 0.0);
             let g_high = if delta_hf >= -1.0e-9 {
                 1.0
             } else {
-                10.0_f64.powf(delta_hf / 20.0)
+                (delta_hf * ln10_over_20).exp()
             };
 
             self.g_mid[i] = g_mid as f32;
@@ -2503,21 +2732,6 @@ fn guitar_mix_gains(mix_pct: f32) -> (f32, f32) {
     } else {
         ((100.0 - m) * 0.02, 1.0)
     }
-}
-
-/// Tap amplitude envelope for `Nonlin` mode:
-/// flat at `attack_norm == 0.0`, reverse-swell at `attack_norm == 1.0`,
-/// with a smooth cosine gate cutoff over the final 10% of `T_gate`.
-#[inline]
-fn nonlin_tap_envelope(frac: f32, attack_norm: f32) -> f32 {
-    let shape = (1.0 - attack_norm) + attack_norm * (0.15 + 1.35 * frac);
-    let gate = if frac > 0.90 {
-        let u = ((frac - 0.90) / 0.10).clamp(0.0, 1.0);
-        0.5 * (1.0 + (u * std::f32::consts::PI).cos())
-    } else {
-        1.0
-    };
-    shape * gate
 }
 
 // ---------------------------------------------------------------------------

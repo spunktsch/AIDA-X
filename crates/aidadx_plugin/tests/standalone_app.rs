@@ -132,18 +132,19 @@ fn controller_enumerates_devices_switches_all_5_buffer_sizes_and_loads_files_via
         Box::new(mock_dialog),
     );
 
-    // 1. Default startup state: audio input disarmed until user clicks "Enable Audio Input".
+    // 1. Default startup state: audio input is ON by default (requests OS permission Undetermined -> Granted).
     let audio_ui = controller.ui_model.standalone_audio.as_ref().unwrap();
     assert_eq!(audio_ui.input_devices.len(), 2);
     assert_eq!(audio_ui.output_devices.len(), 2);
     assert_eq!(audio_ui.buffer_size_samples, 128);
-    assert!(!audio_ui.input_enabled);
-    assert_eq!(
-        audio_ui.mic_permission,
-        MicrophonePermissionState::Undetermined
-    );
+    assert!(audio_ui.input_enabled);
+    assert_eq!(audio_ui.mic_permission, MicrophonePermissionState::Granted);
 
-    // 2. Clicking "Enable Audio Input" requests OS permission (`Undetermined -> Granted`) and arms input.
+    // 2. Toggling audio input off and back on works cleanly from Settings.
+    controller.with_ui_frame(|model, sink| {
+        model.toggle_standalone_audio_input(sink);
+    });
+    assert!(!controller.ui_model.standalone_audio.as_ref().unwrap().input_enabled);
     controller.with_ui_frame(|model, sink| {
         model.toggle_standalone_audio_input(sink);
     });
@@ -456,8 +457,7 @@ fn tcc_transitions_refresh_devices_restart_and_stop_capture() {
         }),
     );
 
-    // Enable input while permission is still Undetermined (async macOS prompt).
-    controller.with_ui_frame(|model, sink| model.toggle_standalone_audio_input(sink));
+    // Audio input is ON by default while permission is still Undetermined (async macOS prompt).
     assert!(controller
         .ui_model
         .standalone_audio
@@ -892,30 +892,32 @@ fn multi_action_frame_probe2_in_dev_succeeds_buf_size_fails_rolls_back_only_buf_
 }
 
 #[test]
-fn atomic_param_bridge_round_trips_all_52_extended_params_and_rejects_gaps() {
+fn atomic_param_bridge_round_trips_all_69_extended_params_and_rejects_gaps() {
     use aidadx_core::pipeline::drums::DRUM_PARAMETERS;
     use aidadx_core::pipeline::{
-        ParamSnapshot, DELAY_PARAMETERS, GATE_PARAMETERS, REVERB_PARAMETERS, TUNER_PARAMETERS,
+        ParamSnapshot, DELAY_PARAMETERS, GATE_PARAMETERS, REVERB_PARAMETERS,
+        SPATIAL_IR_INPUT_PARAMETERS, TUNER_PARAMETERS,
     };
     use aidadx_plugin::standalone::audio_io::{
         extended_id_to_slot, AtomicParamBridge, EXTENDED_PARAM_COUNT, EXTENDED_PARAM_IDS,
     };
 
     assert_eq!(EXTENDED_PARAM_IDS.len(), EXTENDED_PARAM_COUNT);
-    assert_eq!(EXTENDED_PARAM_COUNT, 62);
-    for gap_id in [0u32, 20, 23, 76, 87, 999] {
+    assert_eq!(EXTENDED_PARAM_COUNT, 69);
+    for gap_id in [0u32, 20, 23, 76, 94, 97, 999] {
         assert_eq!(extended_id_to_slot(gap_id), None);
     }
 
     let bridge = AtomicParamBridge::default();
     assert!(!bridge.store_extended_parameter(23, 1.0));
     assert!(!bridge.store_extended_parameter(76, 1.0));
-    assert!(!bridge.store_extended_parameter(87, 1.0));
+    assert!(!bridge.store_extended_parameter(94, 1.0));
     assert!(!bridge.store_extended_parameter(25, f32::NAN));
     assert!(!bridge.store_extended_parameter(43, f32::NAN));
     assert!(!bridge.store_extended_parameter(56, f32::NAN));
     assert!(!bridge.store_extended_parameter(79, f32::NAN));
     assert!(!bridge.store_extended_parameter(56, f32::INFINITY));
+    assert!(!bridge.store_extended_parameter(86, f32::NAN));
 
     let mut expected = ParamSnapshot::new();
     for desc in GATE_PARAMETERS
@@ -924,6 +926,7 @@ fn atomic_param_bridge_round_trips_all_52_extended_params_and_rejects_gaps() {
         .chain(DELAY_PARAMETERS.iter())
         .chain(REVERB_PARAMETERS.iter())
         .chain(DRUM_PARAMETERS.iter())
+        .chain(SPATIAL_IR_INPUT_PARAMETERS.iter())
     {
         let v = if desc.is_bool {
             if desc.default > 0.5 {
@@ -944,6 +947,7 @@ fn atomic_param_bridge_round_trips_all_52_extended_params_and_rejects_gaps() {
     let mut gen = 0u64;
     assert!(bridge.poll_into(&mut gen, &mut polled));
     assert_eq!(polled, expected);
+    assert_eq!(bridge.spatial_params(), expected.spatial);
     assert!(!bridge.poll_into(&mut gen, &mut polled));
 }
 
@@ -1188,4 +1192,111 @@ fn standalone_drum_machine_honors_drum_bpm_240_with_default_host_sync() {
         "Standalone RT callback must advance drums at DRUM_BPM=240 (expected 2 beats, got {})",
         rt_telem.beat_pulse_counter
     );
+}
+
+#[test]
+fn standalone_persists_state_files_and_selectable_recent_folders_across_restarts() {
+    use aidadx_core::pipeline::ParameterIndex;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let state_path = tmp.path().join("standalone_state.json");
+    let dir_a = tmp.path().join("amps_a");
+    let dir_b = tmp.path().join("amps_b");
+    let cab_dir = tmp.path().join("cabs");
+    std::fs::create_dir_all(&dir_a).unwrap();
+    std::fs::create_dir_all(&dir_b).unwrap();
+    std::fs::create_dir_all(&cab_dir).unwrap();
+
+    let model_json = lstm_json(1, 12, 42);
+    let model_a = dir_a.join("clean_amp.aidax");
+    let model_b = dir_b.join("metal_amp.aidax");
+    std::fs::write(&model_a, &model_json).unwrap();
+    std::fs::write(&model_b, &model_json).unwrap();
+
+    let cab_wav = cab_dir.join("v30_custom.wav");
+    write_test_wav(&cab_wav, 48_000);
+
+    {
+        let mut controller = StandaloneController::with_backends_and_state_path(
+            StandaloneInitOptions::default(),
+            Box::new(MockAudioBackend::new(vec!["Guitar"], vec!["Out"], 48_000)),
+            Box::new(MockMicrophonePermission::new(
+                MicrophonePermissionState::Granted,
+                MicrophonePermissionState::Granted,
+            )),
+            Box::new(CannedFileDialog {
+                next_model: Some(model_a.clone()),
+                next_cabinet: Some(cab_wav.clone()),
+            }),
+            Some(state_path.clone()),
+        );
+
+        controller.with_ui_frame(|model, sink| {
+            model.params.input_db = 4.5;
+            sink.set_parameter(ParameterIndex::INLEVEL, 4.5);
+            sink.end_edit(ParameterIndex::INLEVEL);
+            sink.open_file_dialog(FileSlotKind::NeuralModel);
+            sink.open_file_dialog(FileSlotKind::CabinetIr);
+        });
+
+        // Pick a second model from dir_b so both dir_a and dir_b are in recent_model_dirs.
+        controller.apply_picked_file(FileSlotKind::NeuralModel, &model_b);
+        assert_eq!(
+            controller.ui_model.recent_model_dirs,
+            vec![
+                dir_b.to_string_lossy().into_owned(),
+                dir_a.to_string_lossy().into_owned(),
+            ]
+        );
+        assert_eq!(
+            controller.ui_model.default_model_dir.as_deref(),
+            Some(dir_b.to_string_lossy().as_ref())
+        );
+
+        // Switch default folder back to dir_a via the UI sink action.
+        controller.with_ui_frame(|_model, sink| {
+            sink.select_default_folder(FileSlotKind::NeuralModel, dir_a.to_str().unwrap());
+        });
+        assert_eq!(
+            controller.ui_model.default_model_dir.as_deref(),
+            Some(dir_a.to_string_lossy().as_ref())
+        );
+        assert!(controller
+            .ui_model
+            .models
+            .iter()
+            .any(|e| e.display_name == "clean_amp.aidax"));
+
+        controller.shutdown();
+    }
+
+    // Re-open standalone with the same state_path: params, files, and recent/default folders restore.
+    let reopened = StandaloneController::with_backends_and_state_path(
+        StandaloneInitOptions::default(),
+        Box::new(MockAudioBackend::new(vec!["Guitar"], vec!["Out"], 48_000)),
+        Box::new(MockMicrophonePermission::new(
+            MicrophonePermissionState::Granted,
+            MicrophonePermissionState::Granted,
+        )),
+        Box::new(CannedFileDialog {
+            next_model: None,
+            next_cabinet: None,
+        }),
+        Some(state_path),
+    );
+
+    assert!((reopened.ui_model.params.input_db - 4.5).abs() < 1e-4);
+    assert_eq!(
+        reopened.ui_model.cabinets[reopened.ui_model.selected_cabinet].display_name,
+        "v30_custom.wav"
+    );
+    assert_eq!(
+        reopened.ui_model.default_model_dir.as_deref(),
+        Some(dir_a.to_string_lossy().as_ref())
+    );
+    assert_eq!(
+        reopened.ui_model.default_cabinet_dir.as_deref(),
+        Some(cab_dir.to_string_lossy().as_ref())
+    );
+    assert_eq!(reopened.ui_model.recent_model_dirs.len(), 2);
 }

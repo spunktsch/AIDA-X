@@ -6,7 +6,10 @@ members = [
     "crates/aidadx_plugin",
     "crates/aidadx_ios",
     "crates/aidadx_cli",
+    "crates/aidadx_train_client",
     "crates/aidadx_rtneural",
+    "crates/aidadx_aether",
+    "crates/aidadx_tajmahal",
     "crates/aidadx_web_dsp",
     "crates/aidadx_web",
     "xtask",
@@ -21,3 +24,8 @@ rust-version = "1.75"
 nih_plug = { path = "vendor/nih-plug" }
 nih_plug_derive = { path = "vendor/nih-plug/nih_plug_derive" }
 nih_plug_xtask = { path = "vendor/nih-plug/nih_plug_xtask" }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1

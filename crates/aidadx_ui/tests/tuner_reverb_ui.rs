@@ -319,6 +319,7 @@ fn ui_model_extended_edit_sink_dispatch_and_reset_all() {
             + TUNER_PARAMETERS.len()
             + DELAY_PARAMETERS.len()
             + REVERB_PARAMETERS.len()
+            + aidadx_core::pipeline::REVERB2_PARAMETERS.len()
             + DRUM_PARAMETERS.len()
     );
 }
@@ -575,11 +576,19 @@ mod headless_egui_tests {
         let texts = collect_texts(&out);
         let (_, reverb_text_rect) = texts
             .iter()
-            .find(|(t, _)| t == "REVERB")
-            .expect("REVERB pill must appear in signal chain strip");
+            .find(|(t, _)| t == "REVERB 1")
+            .expect("REVERB 1 pill must appear in signal chain strip");
+        assert!(
+            texts.iter().any(|(t, _)| t == "REVERB 2"),
+            "REVERB 2 pill must appear in signal chain strip"
+        );
 
         // Click left side of REVERB pill (power LED hit target) -> toggles REVERB_BYPASS (ID 56)
-        let power_pos = Pos2::new(reverb_text_rect.left() - 28.0, reverb_text_rect.center().y);
+        let layout = aidadx_ui::theme::StageLayout::compute(1280.0, 720.0);
+        let reverb_pill = aidadx_ui::widgets::compute_signal_chain_geometry(&layout, false)
+            .pill_rects[5]
+            .to_egui();
+        let power_pos = Pos2::new(reverb_pill.left() + 10.0, reverb_pill.center().y);
         for pressed in [true, false] {
             let _ = run_frame_sized(
                 &ctx,
@@ -623,7 +632,8 @@ mod headless_egui_tests {
         }
         assert!(model.reverb_bay_open);
 
-        // Render across all 3 eras and all 8 modes at both 1280x720 and 960x540
+        // Render across all 3 eras and all 8 modes at both 1280x720 and 960x540 (with MORE expanded)
+        model.reverb_advanced_open = true;
         for size in [(1280.0, 720.0), (960.0, 540.0)] {
             let stage_rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(size.0, size.1));
             for era in ReverbColor::ALL {
@@ -636,9 +646,10 @@ mod headless_egui_tests {
                         "MIX",
                         "PRE-DELAY",
                         "DECAY",
-                        "DAMPING",
-                        "SHAPE & DIFF",
-                        "MOD & EQ",
+                        "SIZE",
+                        "HIGH FREQ",
+                        "MOD RATE",
+                        "LOW CUT",
                         "1970s",
                         "1980s",
                         "NOW",
@@ -827,10 +838,11 @@ mod headless_egui_tests {
             );
 
             let texts = collect_texts(&out);
-            let (_, tuner_text_rect) = texts
+            let (_, cab_text_rect) = texts
                 .iter()
-                .find(|(t, _)| t == "TUNER")
-                .expect("TUNER button label missing at 960x540");
+                .rev()
+                .find(|(t, r)| t == "CAB" && r.top() < 48.0)
+                .expect("CAB IR dropdown label missing at 960x540");
             let (_, host_rect) = texts
                 .iter()
                 .find(|(t, _)| t == expected_text)
@@ -838,21 +850,21 @@ mod headless_egui_tests {
                     panic!("expected compact host status '{expected_text}' at 960x540")
                 });
 
-            // Locate the enclosing TUNER button rect (filled/stroked Rect containing the label).
-            let mut tuner_btn_right = tuner_text_rect.right();
+            // Locate the enclosing CAB IR button rect (filled/stroked Rect containing the label).
+            let mut cab_btn_right = cab_text_rect.right();
             for clipped in &out.shapes {
                 if let egui::Shape::Rect(r) = &clipped.shape {
-                    if r.rect.contains_rect(*tuner_text_rect) && r.rect.width() < 120.0 {
-                        tuner_btn_right = tuner_btn_right.max(r.rect.right());
+                    if r.rect.contains_rect(*cab_text_rect) && r.rect.width() < 120.0 {
+                        cab_btn_right = cab_btn_right.max(r.rect.right());
                     }
                 }
             }
 
-            let gap = host_rect.left() - tuner_btn_right;
+            let gap = host_rect.left() - cab_btn_right;
             assert!(
                 gap >= 6.0,
                 "header overlap/cramp for '{expected_text}' at 960x540: \
-                 tuner_btn_right={tuner_btn_right:.1}, host_left={:.1}, gap={gap:.1}px",
+                 cab_btn_right={cab_btn_right:.1}, host_left={:.1}, gap={gap:.1}px",
                 host_rect.left()
             );
         }
@@ -962,5 +974,52 @@ mod headless_egui_tests {
             !model.reverb_bay_open,
             "bare `T` opening Tuner must close Reverb Bay atomically"
         );
+    }
+
+    #[test]
+    fn reverb2_toggle_bypass_vintage_trails_and_descriptor_lookup() {
+        use aidadx_core::pipeline::{
+            REVERB2_BYPASS_ID, REVERB2_PARAMETERS, REVERB2_TRAILS_ID, REVERB2_VINTAGE_ID,
+        };
+        use aidadx_ui::model::extended_param_descriptor;
+
+        // Every Reverb 2 parameter (98..=107) must resolve in extended_param_descriptor.
+        for desc in &REVERB2_PARAMETERS {
+            let resolved = extended_param_descriptor(desc.id)
+                .unwrap_or_else(|| panic!("missing extended_param_descriptor for {}", desc.symbol));
+            assert_eq!(resolved.id, desc.id);
+        }
+
+        let outputs = Arc::new(EngineOutputs::new());
+        let mut model = UiModel::new(Arc::clone(&outputs));
+        let mut sink = RecordingExtendedSink::default();
+
+        // Default is bypassed (true); toggling must turn Reverb 2 ON (false) and emit REVERB2_BYPASS_ID = 0.0.
+        assert!(model.params.reverb2.bypass);
+        model.toggle_reverb2_bypass(&mut sink);
+        assert!(
+            !model.params.reverb2.bypass,
+            "toggle_reverb2_bypass must engage Reverb 2"
+        );
+        assert_eq!(sink.ext_sets.last().copied(), Some((REVERB2_BYPASS_ID, 0.0)));
+
+        // Toggling again bypasses Reverb 2 (true) and emits REVERB2_BYPASS_ID = 1.0.
+        model.toggle_reverb2_bypass(&mut sink);
+        assert!(
+            model.params.reverb2.bypass,
+            "second toggle_reverb2_bypass must bypass Reverb 2"
+        );
+        assert_eq!(sink.ext_sets.last().copied(), Some((REVERB2_BYPASS_ID, 1.0)));
+
+        // Vintage and Trails toggles must also mutate state and emit extended edits.
+        let orig_vintage = model.params.reverb2.vintage;
+        model.toggle_reverb2_vintage(&mut sink);
+        assert_eq!(model.params.reverb2.vintage, !orig_vintage);
+        assert_eq!(sink.ext_sets.last().map(|(id, _)| *id), Some(REVERB2_VINTAGE_ID));
+
+        let orig_trails = model.params.reverb2.trails;
+        model.toggle_reverb2_trails(&mut sink);
+        assert_eq!(model.params.reverb2.trails, !orig_trails);
+        assert_eq!(sink.ext_sets.last().map(|(id, _)| *id), Some(REVERB2_TRAILS_ID));
     }
 }

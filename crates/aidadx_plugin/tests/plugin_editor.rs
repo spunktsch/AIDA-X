@@ -95,7 +95,9 @@ fn all_24_dpf_parameters_match_names_units_ranges_and_outputs() {
             .iter()
             .chain(TUNER_PARAMETERS.iter())
             .chain(DELAY_PARAMETERS.iter())
-            .chain(REVERB_PARAMETERS.iter());
+            .chain(REVERB_PARAMETERS.iter())
+            .chain(aidadx_plugin::parameters::DRUM_PARAMETERS.iter())
+            .chain(aidadx_plugin::parameters::SPATIAL_IR_INPUT_PARAMETERS.iter());
         for ((id, ptr_param, _group), desc) in map[PARAMETER_SYMBOLS.len()..].iter().zip(extended) {
             assert!(
                 id.starts_with(&format!("{}#", desc.symbol)),

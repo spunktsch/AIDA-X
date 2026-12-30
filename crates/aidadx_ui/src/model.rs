@@ -4,9 +4,15 @@
 //!
 //! Headless and unit-testable without a GPU or plugin host (`TICKET-006`, `TICKET-007`).
 
+use std::collections::BTreeMap;
 use std::f32::consts::PI;
+use std::path::PathBuf;
 use std::sync::Arc;
 
+use serde::{Deserialize, Serialize};
+
+use aidadx_core::ir::IrMicType;
+use aidadx_core::model::ActiveModelMetadata;
 use aidadx_core::pipeline::{
     drums::{
         factory_preset, factory_preset_bpm, factory_preset_name, quantize_to_grid, CompiledGroove,
@@ -18,20 +24,30 @@ use aidadx_core::pipeline::{
     },
     DelayMode, DelayParamId, DelaySubdiv, EngineOutputs, EqPosition, ExtendedParamDescriptor,
     GateMode, GateParamId, GatePosition, GateState, MeterBallistics, MeterColor, MeterReading,
-    MidType, ModelInputSize, ParamDescriptor, ParamSnapshot, ParameterIndex, ReverbColor,
-    ReverbMode, ReverbParamId, TunerAccidentals, TunerDisplayMode, TunerParamId,
-    TunerTelemetrySnapshot, DELAY_BYPASS_ID, DELAY_MODE_ID, DELAY_PARAMETERS, DELAY_SUBDIV_ID,
-    DELAY_SYNC_ID, DELAY_TRAILS_ID, GATE_BYPASS_ID, GATE_LOOKAHEAD_ID, GATE_MODE_ID,
-    GATE_PARAMETERS, GATE_POS_ID, REVERB_BYPASS_ID, REVERB_COLOR_ID, REVERB_FREEZE_ID,
-    REVERB_MODE_ID, REVERB_PARAMETERS, REVERB_TRAILS_ID, STATE_DEFAULT_FILE, TUNER_ACCIDENTALS_ID,
-    TUNER_ACTIVE_ID, TUNER_DISPLAY_ID, TUNER_MUTE_ID, TUNER_PARAMETERS, TUNER_REF_A4_DEFAULT,
-    TUNER_REF_A4_ID, TUNER_REF_A4_MAX, TUNER_REF_A4_MIN,
+    MidType, ModelInputSize, ParamDescriptor, ParamSnapshot, ParameterIndex, Reverb2ParamId,
+    ReverbColor, ReverbMode, ReverbParamId, SpatialIrParamId, TajMahalPreset, TunerAccidentals,
+    TunerDisplayMode, TunerParamId, TunerTelemetrySnapshot, DELAY_BYPASS_ID, DELAY_MODE_ID,
+    DELAY_PARAMETERS, DELAY_SUBDIV_ID, DELAY_SYNC_ID, DELAY_TRAILS_ID, GATE_BYPASS_ID,
+    GATE_LOOKAHEAD_ID, GATE_MODE_ID, GATE_PARAMETERS, GATE_POS_ID, IR1_ANGLE_ID, IR1_DIST_ID,
+    IR1_POS_ID, IR2_ANGLE_ID, IR2_DIST_ID, IR2_POS_ID, IR_BLEND_ID, REVERB2_BYPASS_ID,
+    REVERB2_PARAMETERS, REVERB2_TRAILS_ID, REVERB2_VINTAGE_ID, REVERB_BYPASS_ID, REVERB_COLOR_ID, REVERB_FREEZE_ID, REVERB_MODE_ID,
+    REVERB_PARAMETERS, REVERB_TRAILS_ID, STATE_DEFAULT_FILE, TUNER_ACCIDENTALS_ID, TUNER_ACTIVE_ID,
+    TUNER_DISPLAY_ID, TUNER_MUTE_ID, TUNER_PARAMETERS, TUNER_REF_A4_DEFAULT, TUNER_REF_A4_ID,
+    TUNER_REF_A4_MAX, TUNER_REF_A4_MIN,
 };
+
+/// Active tab displayed in the Zone 4 bottom footer bar (`FINE-TUNE` vs `CAB SIM` Spatial IR Grid).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum FooterTab {
+    #[default]
+    FineTune,
+    CabSim,
+}
 
 /// Identifies which file-loader slot triggered a file dialog or preset step.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum FileSlotKind {
-    /// `.json` RTNeural / NAM model selector slot (`STATE_KEY_MODEL` = `"json"`).
+    /// `.json` / `.aidax` RTNeural / NAM model selector slot (`STATE_KEY_MODEL` = `"json"`).
     NeuralModel,
     /// `.wav` / `.flac` cabinet impulse response selector slot (`STATE_KEY_CABINET` = `"cabinet"`).
     CabinetIr,
@@ -132,7 +148,7 @@ impl Default for StandaloneAudioUiState {
             input_channel_count: 1,
             input_channel_counts: Vec::new(),
             buffer_size_samples: 128,
-            input_enabled: false,
+            input_enabled: true,
             mic_permission: MicrophonePermissionState::NotRequired,
             settings_open: false,
             status_message: "Audio input muted — click Enable Audio Input to arm".to_owned(),
@@ -155,6 +171,9 @@ pub trait ParamEditSink {
     fn select_cabinet(&mut self, _source: &str) {}
     /// Requests opening a native host file picker for `slot`.
     fn open_file_dialog(&mut self, _slot: FileSlotKind) {}
+    /// Standalone/host: selects a recently used folder as the default directory for `slot`
+    /// and refreshes the slot's preset list from that directory.
+    fn select_default_folder(&mut self, _slot: FileSlotKind, _dir: &str) {}
     /// Standalone only: arms or disarms live audio input (requesting OS mic permission if needed).
     fn set_audio_input_enabled(&mut self, _enabled: bool) {}
     /// Standalone only: selects a new audio input device by name.
@@ -175,6 +194,22 @@ pub trait ParamEditSink {
     fn end_extended_edit(&mut self, _id: u32) {}
     /// Updates the internal/standalone BPM (e.g. from the Comp 3 `TAP` tempo button).
     fn set_internal_bpm(&mut self, _bpm: f64) {}
+    /// M4 Capture Studio: runs a 2-second calibration level & latency blip check.
+    fn capture_start_level_check(&mut self) {}
+    /// M4 Capture Studio: starts recording a reamp take (`target.wav`).
+    fn capture_start_recording(&mut self) {}
+    /// M4 Capture Studio: stops the active recording take and runs local pre-flight checks.
+    fn capture_stop_recording(&mut self) {}
+    /// M4 Capture Studio: opens a native file picker to select an existing `target.wav`.
+    fn capture_pick_target_wav(&mut self) {}
+    /// M4 Capture Studio: submits the captured takes to the selected remote GPU backend.
+    fn capture_submit_job(&mut self) {}
+    /// M4 Capture Studio: cancels the currently active remote training job.
+    fn capture_cancel_job(&mut self) {}
+    /// M4 Capture Studio: hot-loads a completed `.aidax` model into the live amp slot.
+    fn capture_load_trained_model(&mut self, _path: &str) {}
+    /// M4 Capture Studio: switches instant A/B auditioning between `Model` and `Target`.
+    fn capture_set_ab_source(&mut self, _source: crate::capture::AbAuditionSource) {}
     /// Requests loading an external Standard MIDI File (`.mid`) drum groove.
     fn load_drum_midi(&mut self, _path: &str) {}
     /// Requests loading a custom `.wav`/`.flac` drum sample into `pad` (`0..12`).
@@ -187,6 +222,9 @@ pub trait ParamEditSink {
     fn set_drum_pattern(&mut self, _pattern: &StepPattern) {}
     /// Publishes an updated [`DrumRuntimeConfig`] (count-in, MIDI map, per-pad mixer) to the RT drum engine.
     fn set_drum_config(&mut self, _config: &DrumRuntimeConfig) {}
+    /// Standalone only: packages the current full rig (with Dwarf-safe 48 kHz IR & 1x oversampling)
+    /// and pushes it asynchronously to a connected MOD Dwarf (`host`, default `"192.168.51.1"`).
+    fn send_rig_to_dwarf(&mut self, _preset: &RigPresetEntry, _host: &str) {}
 }
 
 /// No-op [`ParamEditSink`] useful for read-only rendering passes and headless layout snapshots.
@@ -226,68 +264,69 @@ pub struct FaceplateKnobSpec {
     pub min_model_input_dim: Option<u32>,
 }
 
-/// Canonical 9 faceplate rotary dials in left-to-right Comp 3 signal-flow order.
+/// Canonical 9 faceplate rotary dials in left-to-right Comp 3 signal-flow order,
+/// spaced with a uniform `0.068` (~83 px at 1280p) center-to-center rhythm across all bays.
 pub const FACEPLATE_KNOBS: [FaceplateKnobSpec; 9] = [
     FaceplateKnobSpec {
         param: ParameterIndex::INLEVEL,
         label: "INPUT",
-        x_frac: 0.2016,
+        x_frac: 0.2140,
         scale: DialScaleStyle::CenterZero,
         min_model_input_dim: None,
     },
     FaceplateKnobSpec {
         param: ParameterIndex::PARAM1,
         label: "PARAM 1",
-        x_frac: 0.3050,
+        x_frac: 0.2980,
         scale: DialScaleStyle::TicksOnly,
         min_model_input_dim: Some(2),
     },
     FaceplateKnobSpec {
         param: ParameterIndex::PARAM2,
         label: "PARAM 2",
-        x_frac: 0.3850,
+        x_frac: 0.3640,
         scale: DialScaleStyle::TicksOnly,
         min_model_input_dim: Some(3),
     },
     FaceplateKnobSpec {
         param: ParameterIndex::BASSGAIN,
         label: "BASS",
-        x_frac: 0.5020,
+        x_frac: 0.5370,
         scale: DialScaleStyle::CenterZero,
         min_model_input_dim: None,
     },
     FaceplateKnobSpec {
         param: ParameterIndex::MIDGAIN,
         label: "MID",
-        x_frac: 0.5529,
+        x_frac: 0.6020,
         scale: DialScaleStyle::CenterZero,
         min_model_input_dim: None,
     },
     FaceplateKnobSpec {
         param: ParameterIndex::TREBLEGAIN,
         label: "TREBLE",
-        x_frac: 0.6349,
+        x_frac: 0.6680,
         scale: DialScaleStyle::CenterZero,
         min_model_input_dim: None,
     },
     FaceplateKnobSpec {
         param: ParameterIndex::DEPTH,
         label: "DEPTH",
-        x_frac: 0.7047,
+        x_frac: 0.7460,
         scale: DialScaleStyle::TicksOnly,
         min_model_input_dim: None,
     },
     FaceplateKnobSpec {
         param: ParameterIndex::PRESENCE,
         label: "PRESENCE",
-        x_frac: 0.7734,
+        x_frac: 0.8120,
         scale: DialScaleStyle::TicksOnly,
         min_model_input_dim: None,
     },
     FaceplateKnobSpec {
         param: ParameterIndex::OUTLEVEL,
         label: "OUTPUT",
-        x_frac: 0.8818,
+        x_frac: 0.8960,
         scale: DialScaleStyle::CenterZero,
         min_model_input_dim: None,
     },
@@ -306,25 +345,26 @@ pub struct FaceplateSwitchSpec {
     pub x_frac: f32,
 }
 
-/// Canonical 3 faceplate 3D chrome hex-nut bat switches.
+/// Canonical 3 faceplate 3D Acid-Lime pill toggle switches (`ON/BYP` in POWER & INPUT,
+/// `PRE/POST` + `PEAK/BP` as a paired 2-switch bank on the left of TONE STACK).
 pub const FACEPLATE_SWITCHES: [FaceplateSwitchSpec; 3] = [
     FaceplateSwitchSpec {
         param: ParameterIndex::GLOBALBYPASS,
         top_pole_label: "ON",
         bottom_pole_label: "BYP",
-        x_frac: 0.1391,
+        x_frac: 0.1580,
     },
     FaceplateSwitchSpec {
         param: ParameterIndex::EQPOS,
         top_pole_label: "PRE",
         bottom_pole_label: "POST",
-        x_frac: 0.4602,
+        x_frac: 0.4380,
     },
     FaceplateSwitchSpec {
         param: ParameterIndex::MTYPE,
         top_pole_label: "PEAK",
         bottom_pole_label: "BP",
-        x_frac: 0.5939,
+        x_frac: 0.4820,
     },
 ];
 
@@ -444,6 +484,49 @@ pub const REVERB_MOD_EQ_KNOBS: [ReverbKnobSpec; 4] = [
     ReverbKnobSpec {
         param: ReverbParamId::HiCut,
         label: "HIGH CUT",
+    },
+];
+
+/// Static layout & parameter binding for one rotary knob inside `AidaReverb2Bay` (NHE Taj Mahal).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Reverb2KnobSpec {
+    pub param: Reverb2ParamId,
+    pub label: &'static str,
+}
+
+/// Primary 4-knob row inside `AidaReverb2Bay` (`MIX`, `PRE-DELAY`, `DECAY`, `DIFFUSION`).
+pub const REVERB2_PRIMARY_KNOBS: [Reverb2KnobSpec; 4] = [
+    Reverb2KnobSpec {
+        param: Reverb2ParamId::Mix,
+        label: "MIX",
+    },
+    Reverb2KnobSpec {
+        param: Reverb2ParamId::PreDelay,
+        label: "PRE-DELAY",
+    },
+    Reverb2KnobSpec {
+        param: Reverb2ParamId::Decay,
+        label: "DECAY",
+    },
+    Reverb2KnobSpec {
+        param: Reverb2ParamId::Diffusion,
+        label: "DIFFUSION",
+    },
+];
+
+/// Secondary 3-knob Chorus row inside `AidaReverb2Bay` (`MORE` drawer).
+pub const REVERB2_CHORUS_KNOBS: [Reverb2KnobSpec; 3] = [
+    Reverb2KnobSpec {
+        param: Reverb2ParamId::ChorusSpeed,
+        label: "CHORUS SPEED",
+    },
+    Reverb2KnobSpec {
+        param: Reverb2ParamId::ChorusDepth,
+        label: "CHORUS DEPTH",
+    },
+    Reverb2KnobSpec {
+        param: Reverb2ParamId::ChorusFeedback,
+        label: "CHORUS FB",
     },
 ];
 
@@ -866,6 +949,8 @@ pub struct DrumUiState {
     pub selected_pad: usize,
     /// Active horizontal drag-to-paint/erase latch (cleared when pointer released).
     pub drag_paint: Option<DragPaintMode>,
+    /// Active Concept 1 Paint Brush velocity (`127` Accent, `115` Normal, `60` Ghost).
+    pub paint_velocity: u8,
     /// Active kit display name (`"AIDA-X Metal Starter"` or loaded `.aidax-kit.json` name).
     pub kit_name: String,
     /// Discovered selectable kits (starter kit + bundled `.aidax-kit.json` kits).
@@ -906,6 +991,7 @@ impl DrumUiState {
             pad_flash: [0.0; NUM_DRUM_PADS],
             selected_pad: DrumPad::Kick.index(),
             drag_paint: None,
+            paint_velocity: 115,
             kit_name: "AIDA-X Metal Starter".to_owned(),
             available_kits: vec![FilePresetEntry {
                 display_name: "AIDA-X Metal Starter".to_owned(),
@@ -1001,6 +1087,18 @@ pub struct UiModel {
     pub cabinets: Vec<FilePresetEntry>,
     /// Active index into `cabinets`.
     pub selected_cabinet: usize,
+    /// Recently used neural model directories (most recent first).
+    pub recent_model_dirs: Vec<String>,
+    /// Selected default directory for neural models (opened by Browse and persisted across runs).
+    pub default_model_dir: Option<String>,
+    /// Whether the expandable `RECENT FOLDERS` section in the `AMP` dropdown is open.
+    pub model_folders_expanded: bool,
+    /// Recently used cabinet IR directories (most recent first).
+    pub recent_cabinet_dirs: Vec<String>,
+    /// Selected default directory for cabinet IRs (opened by Browse and persisted across runs).
+    pub default_cabinet_dir: Option<String>,
+    /// Whether the expandable `RECENT FOLDERS` section in the `CAB` dropdown is open.
+    pub cabinet_folders_expanded: bool,
     /// Host audio sample rate displayed in the top utility bar (`48 kHz`).
     pub sample_rate_hz: u32,
     /// Host audio block size in samples (`64 spl`).
@@ -1022,8 +1120,18 @@ pub struct UiModel {
     pub reverb_tail_level: f32,
     /// Whether the Comp 3 Valhalla-style 3-zone `AidaReverbBay` overlay is currently open (`TICKET-030`).
     pub reverb_bay_open: bool,
+    /// Whether the expanded secondary Deep-Edit row inside `AidaReverbBay` is open.
+    pub reverb_advanced_open: bool,
+    /// Latest lock-free Reverb 2 (NHE Taj Mahal) tail energy level.
+    pub reverb2_tail_level: f32,
+    /// Whether the dedicated `AidaReverb2Bay` (NHE Taj Mahal) overlay is open.
+    pub reverb2_bay_open: bool,
+    /// Whether the expanded Chorus row inside `AidaReverb2Bay` is open.
+    pub reverb2_advanced_open: bool,
     /// Whether the Comp 3 Key-Input Noise Gate drawer (`AidaGateDrawer`) is currently open (`TICKET-027`).
     pub gate_bay_open: bool,
+    /// Whether the expanded secondary Deep-Edit row inside `AidaGateDrawer` is open.
+    pub gate_advanced_open: bool,
     /// Latest lock-free Noise Gate gain reduction in dB (`-80.0..=0.0`, `TICKET-027`).
     pub gate_gr_db: f32,
     /// Latest lock-free post-SC-HPF sidechain key detector level in dBFS (`-120.0..=0.0`, `TICKET-027`).
@@ -1032,6 +1140,8 @@ pub struct UiModel {
     pub gate_state: GateState,
     /// Whether the Comp 3 `AidaDelayBay` overlay is currently open (`TICKET-029`).
     pub delay_bay_open: bool,
+    /// Whether the expanded secondary Deep-Edit row inside `AidaDelayBay` is open.
+    pub delay_advanced_open: bool,
     /// Current `[0.0..1.0)` tempo beat phase driving the pulsing Acid-Lime LED on the `DELAY` pill.
     pub delay_beat_phase: f32,
     /// Latest lock-free stereo delay tail energy level polled from [`EngineOutputs::delay_tail_level`] (`TICKET-029`).
@@ -1042,10 +1152,355 @@ pub struct UiModel {
     pub delay_host_tempo_active: bool,
     /// Zero-allocation tap-tempo interval tracker (`40..=300 BPM`, resets after `2.5 s` pause).
     pub tap_tempo: TapTempoTracker,
+    /// Active neural model identity, calibration, evaluation metrics, and `param_names` (`M1`).
+    pub active_model_metadata: Option<ActiveModelMetadata>,
+    /// Last synced `FileLoader::model_metadata_generation` value to avoid lock contention.
+    pub model_metadata_generation: u64,
+    /// Active Zone 4 bottom footer tab (`FINE-TUNE` vs `CAB SIM`).
+    pub footer_tab: FooterTab,
+    /// Active Spatial IR Mic 1 type polled from [`EngineOutputs`] (`None` for single IRs).
+    pub ir_mic1_type: IrMicType,
+    /// Active Spatial IR Mic 2 type polled from [`EngineOutputs`] (`None` for single-mic sets).
+    pub ir_mic2_type: IrMicType,
+    /// Varying-axis bitmask for Mic 1 (`bit 0 = DIST`, `bit 1 = POS`, `bit 2 = ANG`).
+    pub ir1_axes: u8,
+    /// Varying-axis bitmask for Mic 2 (`bit 0 = DIST`, `bit 1 = POS`, `bit 2 = ANG`).
+    pub ir2_axes: u8,
+    /// All-in-One Capture & Cloud Train Studio view-model state (`M4`).
+    pub capture: crate::capture::CaptureStudioState,
     /// Whether the Comp 3 Rock & Metal Drum Sequencer overlay (`AidaDrumBay`) is open (`TICKET-031`).
     pub drum_bay_open: bool,
+    /// Whether the Zone 1 `FINE-TUNE` top drop-down drawer is open.
+    pub fine_tune_bay_open: bool,
+    /// Whether the Zone 1 `CAB IR` top drop-down drawer is open.
+    pub cab_ir_bay_open: bool,
+    /// Whether the Zone 1 collapsible `PRESETS` manager drop-down is open.
+    pub preset_manager_open: bool,
+    /// Whether the unified `SETTINGS` modal (Audio I/O + Fine-Tune + Cab IR) is open.
+    pub settings_open: bool,
+    /// Active tab inside the unified `SETTINGS` modal (`AudioIo`, `FineTune`, `CabIr`).
+    pub settings_tab: SettingsTab,
+    /// Name of the currently selected or saved preset (`"Init"` on cold launch).
+    pub active_preset_name: String,
+    /// `true` when any parameter was modified after loading or saving the active preset.
+    pub preset_dirty: bool,
+    /// Draft name in the Preset Manager save input field.
+    pub preset_draft_name: String,
+    /// Live search/filter query in the Desktop Preset Manager drawer.
+    pub preset_search_query: String,
+    /// Two-step delete confirmation armed for `user_presets[idx]` (`×` -> `DEL?`).
+    pub preset_delete_confirm_idx: Option<usize>,
+    /// Most recently deleted user preset `(original_index, entry)` for instant 1-click Undo.
+    pub preset_last_deleted: Option<(usize, RigPresetEntry)>,
+    /// Transient status notice inside the Preset Manager (`"Saved …"`, `"Updated …"`, `"Restored …"`).
+    pub preset_notice: Option<String>,
+    /// Internal guard preventing `apply_rig_preset` from flipping `preset_dirty`.
+    pub applying_preset: bool,
+    /// Saved user presets persisted to disk (`user_presets.json`).
+    pub user_presets: Vec<RigPresetEntry>,
     /// Headless view-model state for `AidaDrumBay` and Zone 1 `DRUMS` split-button (`TICKET-031`).
     pub drums: DrumUiState,
+    /// Standalone MOD Dwarf rig transfer state (`host` + non-blocking transfer status).
+    pub dwarf_transfer: DwarfTransferState,
+}
+
+/// Live status of an asynchronous Standalone -> MOD Dwarf rig transfer.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum DwarfTransferStatus {
+    #[default]
+    Idle,
+    Sending,
+    Success(String),
+    Error(String),
+}
+
+/// View-model state for seamless one-click rig transfer to a connected MOD Dwarf.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DwarfTransferState {
+    /// MOD Dwarf USB-Ethernet host or IP (`192.168.51.1` by default).
+    pub host: String,
+    /// Current non-blocking transfer status.
+    pub status: DwarfTransferStatus,
+}
+
+impl Default for DwarfTransferState {
+    fn default() -> Self {
+        Self {
+            host: "192.168.51.1".to_owned(),
+            status: DwarfTransferStatus::Idle,
+        }
+    }
+}
+
+/// Active tab inside the unified Desktop `SETTINGS` panel.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SettingsTab {
+    #[default]
+    AudioIo,
+    FineTune,
+    CabIr,
+}
+
+/// Full-rig preset snapshot (legacy `0..=20`, extended `24..=75`, plus optional Amp Model & Cab IR).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RigPresetEntry {
+    pub name: String,
+    pub category: String,
+    #[serde(default)]
+    pub model_source: Option<String>,
+    #[serde(default)]
+    pub cabinet_source: Option<String>,
+    #[serde(default)]
+    pub model_label: Option<String>,
+    #[serde(default)]
+    pub cabinet_label: Option<String>,
+    /// Canonical legacy parameters `0..=20` (`ParameterIndex as u32 -> plain value`).
+    #[serde(default)]
+    pub legacy_params: BTreeMap<u32, f32>,
+    /// Extended DSP & FX parameters `24..=75` (`id -> plain value`).
+    #[serde(default)]
+    pub extended_params: BTreeMap<u32, f32>,
+}
+
+impl RigPresetEntry {
+    /// Returns compact active FX badges (`"GATE"`, `"DLY"`, `"REV"`) for scannable preset cards.
+    pub fn fx_badges(&self) -> Vec<&'static str> {
+        let mut out = Vec::new();
+        if self
+            .extended_params
+            .get(&GATE_BYPASS_ID)
+            .is_some_and(|&v| v < 0.5)
+        {
+            out.push("GATE");
+        }
+        if self
+            .extended_params
+            .get(&DELAY_BYPASS_ID)
+            .is_some_and(|&v| v < 0.5)
+        {
+            out.push("DLY");
+        }
+        if self
+            .extended_params
+            .get(&REVERB_BYPASS_ID)
+            .is_some_and(|&v| v < 0.5)
+        {
+            out.push("REV 1");
+        }
+        if self
+            .extended_params
+            .get(&REVERB2_BYPASS_ID)
+            .is_some_and(|&v| v < 0.5)
+        {
+            out.push("REV 2");
+        }
+        out
+    }
+
+    fn factory(
+        name: &str,
+        category: &str,
+        input_db: f32,
+        bass_db: f32,
+        mid_db: f32,
+        treble_db: f32,
+        depth_db: f32,
+        presence_db: f32,
+        output_db: f32,
+        gate_bypass: bool,
+        delay_bypass: bool,
+        reverb_bypass: bool,
+    ) -> Self {
+        let mut legacy_params = BTreeMap::new();
+        legacy_params.insert(ParameterIndex::INLEVEL as u32, input_db);
+        legacy_params.insert(ParameterIndex::BASSGAIN as u32, bass_db);
+        legacy_params.insert(ParameterIndex::MIDGAIN as u32, mid_db);
+        legacy_params.insert(ParameterIndex::TREBLEGAIN as u32, treble_db);
+        legacy_params.insert(ParameterIndex::DEPTH as u32, depth_db);
+        legacy_params.insert(ParameterIndex::PRESENCE as u32, presence_db);
+        legacy_params.insert(ParameterIndex::OUTLEVEL as u32, output_db);
+        let mut extended_params = BTreeMap::new();
+        extended_params.insert(GATE_BYPASS_ID, if gate_bypass { 1.0 } else { 0.0 });
+        extended_params.insert(DELAY_BYPASS_ID, if delay_bypass { 1.0 } else { 0.0 });
+        extended_params.insert(REVERB_BYPASS_ID, if reverb_bypass { 1.0 } else { 0.0 });
+        Self {
+            name: name.to_owned(),
+            category: category.to_owned(),
+            model_source: None,
+            cabinet_source: None,
+            model_label: None,
+            cabinet_label: None,
+            legacy_params,
+            extended_params,
+        }
+    }
+}
+
+/// Built-in curated studio presets available immediately in the collapsible Preset Manager.
+pub fn default_factory_rig_presets() -> Vec<RigPresetEntry> {
+    vec![
+        RigPresetEntry::factory(
+            "California Clean",
+            "CLEAN",
+            0.0,
+            1.0,
+            -0.5,
+            1.5,
+            0.5,
+            1.0,
+            0.0,
+            true,
+            true,
+            false,
+        ),
+        RigPresetEntry::factory(
+            "British Crunch",
+            "CRUNCH",
+            3.0,
+            1.5,
+            2.5,
+            2.0,
+            1.0,
+            2.5,
+            -1.5,
+            false,
+            true,
+            false,
+        ),
+        RigPresetEntry::factory(
+            "Modern High-Gain",
+            "LEAD",
+            5.5,
+            2.0,
+            1.0,
+            3.0,
+            2.5,
+            3.0,
+            -3.0,
+            false,
+            true,
+            true,
+        ),
+        RigPresetEntry::factory(
+            "Tight Djent",
+            "METAL",
+            6.5,
+            -1.0,
+            2.5,
+            3.5,
+            1.5,
+            4.0,
+            -3.5,
+            false,
+            true,
+            true,
+        ),
+        RigPresetEntry::factory(
+            "Ambient Lead",
+            "FX",
+            4.0,
+            0.5,
+            2.0,
+            1.5,
+            1.0,
+            1.5,
+            -2.0,
+            false,
+            false,
+            false,
+        ),
+    ]
+}
+
+/// Resolves the JSON file path used to persist Desktop user presets.
+///
+/// Honors `AIDADX_PRESETS_PATH` when set (used by tests & custom setups); otherwise uses
+/// standard per-OS user config storage (`~/Library/Application Support/AIDA-X/user_presets.json`
+/// on macOS, `$XDG_CONFIG_HOME/aida-x/user_presets.json` on Linux, `%APPDATA%/AIDA-X/user_presets.json`
+/// on Windows).
+pub fn user_presets_storage_path() -> Option<PathBuf> {
+    if let Ok(explicit) = std::env::var("AIDADX_PRESETS_PATH") {
+        let trimmed = explicit.trim();
+        if !trimmed.is_empty() {
+            return Some(PathBuf::from(trimmed));
+        }
+    }
+    #[cfg(test)]
+    {
+        return None;
+    }
+    #[cfg(not(test))]
+    {
+        #[cfg(target_os = "macos")]
+        {
+            std::env::var_os("HOME").map(|h| {
+                PathBuf::from(h)
+                    .join("Library")
+                    .join("Application Support")
+                    .join("AIDA-X")
+                    .join("user_presets.json")
+            })
+        }
+        #[cfg(target_os = "windows")]
+        {
+            std::env::var_os("APPDATA")
+                .map(|d| PathBuf::from(d).join("AIDA-X").join("user_presets.json"))
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+        {
+            if let Some(xdg) = std::env::var_os("XDG_CONFIG_HOME") {
+                Some(PathBuf::from(xdg).join("aida-x").join("user_presets.json"))
+            } else {
+                std::env::var_os("HOME").map(|h| {
+                    PathBuf::from(h)
+                        .join(".config")
+                        .join("aida-x")
+                        .join("user_presets.json")
+                })
+            }
+        }
+    }
+}
+
+/// Loads persisted user presets from `path`; returns an empty `Vec` on missing or invalid JSON.
+pub fn load_user_presets_from_path(path: &std::path::Path) -> Vec<RigPresetEntry> {
+    let Ok(raw) = std::fs::read_to_string(path) else {
+        return Vec::new();
+    };
+    serde_json::from_str::<Vec<RigPresetEntry>>(&raw).unwrap_or_default()
+}
+
+/// Atomically persists user presets to `path` as pretty JSON (write `.tmp` + rename).
+pub fn save_user_presets_to_path(path: &std::path::Path, presets: &[RigPresetEntry]) -> bool {
+    if let Some(parent) = path.parent() {
+        if std::fs::create_dir_all(parent).is_err() {
+            return false;
+        }
+    }
+    let Ok(json) = serde_json::to_string_pretty(presets) else {
+        return false;
+    };
+    let tmp = path.with_extension("json.tmp");
+    if std::fs::write(&tmp, &json).is_ok() && std::fs::rename(&tmp, path).is_ok() {
+        return true;
+    }
+    std::fs::write(path, json).is_ok()
+}
+
+/// Loads persisted user presets from disk; returns an empty `Vec` on missing or invalid JSON.
+pub fn load_user_presets_from_disk() -> Vec<RigPresetEntry> {
+    let Some(path) = user_presets_storage_path() else {
+        return Vec::new();
+    };
+    load_user_presets_from_path(&path)
+}
+
+/// Persists user presets to disk atomically as pretty JSON (best-effort, never panics).
+pub fn save_user_presets_to_disk(presets: &[RigPresetEntry]) {
+    let Some(path) = user_presets_storage_path() else {
+        return;
+    };
+    let _ = save_user_presets_to_path(&path, presets);
 }
 
 impl Default for UiModel {
@@ -1080,6 +1535,12 @@ impl UiModel {
                 state_value: STATE_DEFAULT_FILE.to_owned(),
             }],
             selected_cabinet: 0,
+            recent_model_dirs: Vec::new(),
+            default_model_dir: None,
+            model_folders_expanded: false,
+            recent_cabinet_dirs: Vec::new(),
+            default_cabinet_dir: None,
+            cabinet_folders_expanded: false,
             sample_rate_hz: 48_000,
             block_size: 64,
             cpu_load_norm: 0.24,
@@ -1090,18 +1551,47 @@ impl UiModel {
             tuner_strobe_phase: 0.0,
             reverb_tail_level: 0.0,
             reverb_bay_open: false,
+            reverb_advanced_open: false,
+            reverb2_tail_level: 0.0,
+            reverb2_bay_open: false,
+            reverb2_advanced_open: false,
             gate_bay_open: false,
+            gate_advanced_open: false,
             gate_gr_db: 0.0,
             gate_key_level_db: -120.0,
             gate_state: GateState::Closed,
             delay_bay_open: false,
+            delay_advanced_open: false,
             delay_beat_phase: 0.0,
             delay_tail_level: 0.0,
             delay_effective_bpm: 120.0,
             delay_host_tempo_active: false,
             tap_tempo: TapTempoTracker::new(),
+            active_model_metadata: None,
+            model_metadata_generation: 0,
+            footer_tab: FooterTab::FineTune,
+            ir_mic1_type: IrMicType::None,
+            ir_mic2_type: IrMicType::None,
+            ir1_axes: 0,
+            ir2_axes: 0,
+            capture: crate::capture::CaptureStudioState::default(),
             drum_bay_open: false,
+            fine_tune_bay_open: false,
+            cab_ir_bay_open: false,
+            preset_manager_open: false,
+            settings_open: false,
+            settings_tab: SettingsTab::AudioIo,
+            active_preset_name: "Init".to_owned(),
+            preset_dirty: false,
+            preset_draft_name: String::new(),
+            preset_search_query: String::new(),
+            preset_delete_confirm_idx: None,
+            preset_last_deleted: None,
+            preset_notice: None,
+            applying_preset: false,
+            user_presets: load_user_presets_from_disk(),
             drums: DrumUiState::new(),
+            dwarf_transfer: DwarfTransferState::default(),
         }
     }
 
@@ -1184,6 +1674,11 @@ impl UiModel {
         self.tuner_telemetry = self.outputs.tuner().snapshot();
         self.delay_tail_level = self.outputs.delay_tail_level();
         self.reverb_tail_level = self.outputs.reverb_tail_level();
+        self.reverb2_tail_level = self.outputs.reverb2_tail_level();
+        self.ir_mic1_type = self.outputs.ir_mic1_type();
+        self.ir_mic2_type = self.outputs.ir_mic2_type();
+        self.ir1_axes = self.outputs.ir1_axes();
+        self.ir2_axes = self.outputs.ir2_axes();
         if self.params.gate.bypass {
             self.gate_gr_db = 0.0;
             self.gate_key_level_db = -120.0;
@@ -1221,6 +1716,112 @@ impl UiModel {
             self.drums.active_bar = (drum_snap.current_bar as u8).min(max_bar);
         }
         self.drums.telemetry = drum_snap;
+    }
+
+    /// Synchronizes [`Self::active_model_metadata`] only when `generation` advances, avoiding
+    /// mutex contention on steady UI frames.
+    pub fn sync_model_metadata(
+        &mut self,
+        generation: u64,
+        fetch: impl FnOnce() -> Option<ActiveModelMetadata>,
+    ) {
+        if generation != 0 && generation != self.model_metadata_generation {
+            self.active_model_metadata = fetch();
+            self.model_metadata_generation = generation;
+        }
+    }
+
+    /// Resolves the display label for a faceplate knob, substituting `metadata.param_names`
+    /// (`PARAM1` -> index `0`, `PARAM2` -> index `1`) when the active `.aidax` model defines them.
+    pub fn knob_label(&self, index: ParameterIndex, fallback: &'static str) -> String {
+        let slot = match index {
+            ParameterIndex::PARAM1 => Some(0usize),
+            ParameterIndex::PARAM2 => Some(1usize),
+            _ => None,
+        };
+        if let (Some(i), Some(meta)) = (slot, self.active_model_metadata.as_ref()) {
+            if let Some(raw) = meta.metadata.param_names.get(i) {
+                let trimmed = raw.trim();
+                if !trimmed.is_empty() {
+                    let upper: String = trimmed.chars().take(10).collect::<String>().to_uppercase();
+                    return upper;
+                }
+            }
+        }
+        fallback.to_owned()
+    }
+
+    /// Formats a compact multi-line tooltip summarizing the active neural model's metadata
+    /// (name, gear make, author, ESR/SNR quality badge, sample rate, dBu calibration, license).
+    pub fn format_model_metadata_tooltip(&self) -> String {
+        let Some(active) = self.active_model_metadata.as_ref() else {
+            return "Neural model (.json, .aidax, .nam)".to_owned();
+        };
+        let mut lines = Vec::with_capacity(6);
+        let title = active
+            .metadata
+            .name
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or(&active.architecture);
+        lines.push(format!("{title} ({})", active.architecture));
+
+        let mut origin_parts = Vec::new();
+        if let Some(gear) = active.metadata.gear_make.as_deref().filter(|s| !s.trim().is_empty()) {
+            origin_parts.push(gear.to_owned());
+        }
+        if let Some(author) = active.metadata.author.as_deref().filter(|s| !s.trim().is_empty()) {
+            origin_parts.push(format!("by {author}"));
+        }
+        if !origin_parts.is_empty() {
+            lines.push(origin_parts.join(" · "));
+        }
+
+        let mut tech_parts = vec![format!("{:.0} Hz", active.sample_rate)];
+        if let Some(esr) = active.metadata.esr.filter(|v| v.is_finite()) {
+            tech_parts.push(format!("ESR {esr:.4}"));
+        }
+        if let Some(snr) = active.metadata.snr_db.filter(|v| v.is_finite()) {
+            tech_parts.push(format!("SNR {snr:.1} dB"));
+        }
+        lines.push(tech_parts.join(" · "));
+
+        if active.input_level_dbu.is_some() || active.output_level_dbu.is_some() {
+            let mut cal = Vec::new();
+            if let Some(in_dbu) = active.input_level_dbu {
+                cal.push(format!("In {in_dbu:+.1} dBu"));
+            }
+            if let Some(out_dbu) = active.output_level_dbu {
+                cal.push(format!("Out {out_dbu:+.1} dBu"));
+            }
+            lines.push(cal.join(" · "));
+        }
+        if let Some(lic) = active.metadata.license.as_deref().filter(|s| !s.trim().is_empty()) {
+            lines.push(format!("License: {lic}"));
+        }
+        lines.join("\n")
+    }
+
+    /// Returns `true` when a Spatial IR Grid (at least Mic 1) is currently loaded.
+    pub fn is_spatial_ir_active(&self) -> bool {
+        self.ir_mic1_type != IrMicType::None
+    }
+
+    /// Returns `true` when a Spatial IR Grid input control (`86..=92`) varies in the loaded IR set
+    /// and should be interactive (upstream `a3d562f`: grey out sliders for absent axes).
+    pub fn is_spatial_axis_available(&self, id: u32) -> bool {
+        match id {
+            IR1_DIST_ID => self.ir_mic1_type != IrMicType::None && (self.ir1_axes & 0b001) != 0,
+            IR1_POS_ID => self.ir_mic1_type != IrMicType::None && (self.ir1_axes & 0b010) != 0,
+            IR1_ANGLE_ID => self.ir_mic1_type != IrMicType::None && (self.ir1_axes & 0b100) != 0,
+            IR2_DIST_ID => self.ir_mic2_type != IrMicType::None && (self.ir2_axes & 0b001) != 0,
+            IR2_POS_ID => self.ir_mic2_type != IrMicType::None && (self.ir2_axes & 0b010) != 0,
+            IR2_ANGLE_ID => self.ir_mic2_type != IrMicType::None && (self.ir2_axes & 0b100) != 0,
+            IR_BLEND_ID => {
+                self.ir_mic1_type != IrMicType::None && self.ir_mic2_type != IrMicType::None
+            }
+            _ => false,
+        }
     }
 
     /// Returns the active [`ModelInputSize`] reported by [`EngineOutputs`].
@@ -1274,6 +1875,9 @@ impl UiModel {
         if self.params.set(index, plain) {
             let clamped = self.params.get(index).unwrap_or(plain);
             sink.set_parameter(index, clamped);
+            if !self.applying_preset {
+                self.preset_dirty = true;
+            }
         }
     }
 
@@ -1293,6 +1897,9 @@ impl UiModel {
             sink.begin_edit(index);
             sink.set_parameter(index, clamped);
             sink.end_edit(index);
+            if !self.applying_preset {
+                self.preset_dirty = true;
+            }
         }
     }
 
@@ -1332,6 +1939,11 @@ impl UiModel {
             sink.end_extended_edit(desc.id);
         }
         for desc in &REVERB_PARAMETERS {
+            sink.begin_extended_edit(desc.id);
+            sink.set_extended_parameter(desc.id, desc.default);
+            sink.end_extended_edit(desc.id);
+        }
+        for desc in &REVERB2_PARAMETERS {
             sink.begin_extended_edit(desc.id);
             sink.set_extended_parameter(desc.id, desc.default);
             sink.end_extended_edit(desc.id);
@@ -1385,6 +1997,9 @@ impl UiModel {
         if self.params.set_extended_param(id, plain) {
             let clamped = self.params.get_extended_param(id).unwrap_or(plain);
             sink.set_extended_parameter(id, clamped);
+            if !self.applying_preset {
+                self.preset_dirty = true;
+            }
         }
     }
 
@@ -1404,6 +2019,9 @@ impl UiModel {
             sink.begin_extended_edit(id);
             sink.set_extended_parameter(id, clamped);
             sink.end_extended_edit(id);
+            if !self.applying_preset {
+                self.preset_dirty = true;
+            }
         }
     }
 
@@ -1451,7 +2069,10 @@ impl UiModel {
             self.gate_bay_open = false;
             self.delay_bay_open = false;
             self.reverb_bay_open = false;
+            self.reverb2_bay_open = false;
             self.drum_bay_open = false;
+            self.fine_tune_bay_open = false;
+            self.cab_ir_bay_open = false;
             if let Some(audio) = &mut self.standalone_audio {
                 audio.settings_open = false;
             }
@@ -1530,7 +2151,10 @@ impl UiModel {
         if open {
             self.delay_bay_open = false;
             self.reverb_bay_open = false;
+            self.reverb2_bay_open = false;
             self.drum_bay_open = false;
+            self.fine_tune_bay_open = false;
+            self.cab_ir_bay_open = false;
             if self.params.tuner.active {
                 self.set_tuner_active(false, sink);
             }
@@ -1705,7 +2329,10 @@ impl UiModel {
         if open {
             self.gate_bay_open = false;
             self.reverb_bay_open = false;
+            self.reverb2_bay_open = false;
             self.drum_bay_open = false;
+            self.fine_tune_bay_open = false;
+            self.cab_ir_bay_open = false;
             if self.params.tuner.active {
                 self.set_tuner_active(false, sink);
             }
@@ -1715,17 +2342,257 @@ impl UiModel {
         }
     }
 
-    /// Closes all mutually exclusive overlays (Tuner, Gate, Delay, Reverb, Drums, Standalone Settings).
+    /// Closes all mutually exclusive overlays (Tuner, Gate, Delay, Reverb, Drums, Fine-Tune, Cab IR, Presets, Settings).
     pub fn close_all_overlays(&mut self, sink: &mut dyn ParamEditSink) {
         self.gate_bay_open = false;
         self.delay_bay_open = false;
         self.reverb_bay_open = false;
+        self.reverb2_bay_open = false;
         self.drum_bay_open = false;
+        self.fine_tune_bay_open = false;
+        self.cab_ir_bay_open = false;
+        self.preset_manager_open = false;
+        self.settings_open = false;
         if self.params.tuner.active {
             self.set_tuner_active(false, sink);
         }
         if let Some(audio) = &mut self.standalone_audio {
             audio.settings_open = false;
+        }
+    }
+
+    /// Opens or closes the unified `SETTINGS` modal (`AUDIO I/O` | `FINE-TUNE` | `CAB IR`).
+    pub fn set_settings_open(&mut self, open: bool, sink: &mut dyn ParamEditSink) {
+        if open {
+            self.close_all_overlays(sink);
+            self.settings_open = true;
+            if self.standalone_audio.is_none() && self.settings_tab == SettingsTab::AudioIo {
+                self.settings_tab = SettingsTab::FineTune;
+            }
+            if let Some(audio) = &mut self.standalone_audio {
+                audio.settings_open = true;
+            }
+        } else {
+            self.settings_open = false;
+            if let Some(audio) = &mut self.standalone_audio {
+                audio.settings_open = false;
+            }
+        }
+    }
+
+    /// Opens or closes the collapsible Zone 1 `PRESETS` manager drop-down.
+    pub fn set_preset_manager_open(&mut self, open: bool, sink: &mut dyn ParamEditSink) {
+        if open {
+            self.close_all_overlays(sink);
+            self.preset_manager_open = true;
+        } else {
+            self.preset_manager_open = false;
+        }
+    }
+
+    /// Applies a [`RigPresetEntry`] (full legacy `0..=20`, extended `24..=75`, plus optional
+    /// amp model & cabinet IR) via `sink` without flipping `preset_dirty`.
+    pub fn apply_rig_preset(&mut self, preset: &RigPresetEntry, sink: &mut dyn ParamEditSink) {
+        self.applying_preset = true;
+        if let Some(src) = preset.model_source.as_deref() {
+            if let Some(idx) = self.models.iter().position(|m| m.state_value == src) {
+                self.selected_model = idx;
+            }
+            sink.select_model(src);
+        }
+        if let Some(src) = preset.cabinet_source.as_deref() {
+            if let Some(idx) = self.cabinets.iter().position(|c| c.state_value == src) {
+                self.selected_cabinet = idx;
+            }
+            sink.select_cabinet(src);
+        }
+        for (&raw_idx, &plain) in &preset.legacy_params {
+            if let Some(param_idx) = ParameterIndex::from_index(raw_idx) {
+                self.commit_plain_edit(param_idx, plain, sink);
+            }
+        }
+        for (&ext_id, &plain) in &preset.extended_params {
+            self.commit_extended_plain_edit(ext_id, plain, sink);
+        }
+        self.applying_preset = false;
+        self.active_preset_name = preset.name.clone();
+        self.preset_dirty = false;
+        self.preset_delete_confirm_idx = None;
+        self.preset_notice = None;
+    }
+
+    /// Steps through `[factory_presets..., user_presets...]` by `delta` (`-1` or `+1`), wrapping cleanly.
+    pub fn step_rig_preset(&mut self, delta: i32, sink: &mut dyn ParamEditSink) {
+        let mut all = default_factory_rig_presets();
+        all.extend(self.user_presets.iter().cloned());
+        if all.is_empty() {
+            return;
+        }
+        let len = all.len() as i32;
+        let next_idx = match all.iter().position(|p| p.name == self.active_preset_name) {
+            Some(cur) => ((cur as i32 + delta).rem_euclid(len)) as usize,
+            None => {
+                if delta >= 0 {
+                    0
+                } else {
+                    all.len() - 1
+                }
+            }
+        };
+        self.apply_rig_preset(&all[next_idx], sink);
+    }
+
+    /// Builds a full-rig [`RigPresetEntry`] snapshot of the current Amp Model, Cab IR,
+    /// legacy `0..=20`, and all extended DSP/FX parameters (`24..=75`, `87..=93`, `98..=107`).
+    pub fn snapshot_current_rig_preset(&self, name: String) -> RigPresetEntry {
+        let mut legacy_params = BTreeMap::new();
+        for raw_idx in 0u32..=20u32 {
+            if let Some(idx) = ParameterIndex::from_index(raw_idx) {
+                if let Some(v) = self.params.get(idx) {
+                    legacy_params.insert(raw_idx, v);
+                }
+            }
+        }
+        let mut extended_params = BTreeMap::new();
+        for id in (24u32..=75u32)
+            .chain(87u32..=93u32)
+            .chain(REVERB2_BYPASS_ID..=REVERB2_TRAILS_ID)
+        {
+            if let Some(v) = self.params.get_extended_param(id) {
+                extended_params.insert(id, v);
+            }
+        }
+        let model_entry = self.models.get(self.selected_model);
+        let cab_entry = self.cabinets.get(self.selected_cabinet);
+        RigPresetEntry {
+            name,
+            category: "USER".to_owned(),
+            model_source: model_entry.map(|m| m.state_value.clone()),
+            cabinet_source: cab_entry.map(|c| c.state_value.clone()),
+            model_label: model_entry.map(|m| m.display_name.clone()),
+            cabinet_label: cab_entry.map(|c| c.display_name.clone()),
+            legacy_params,
+            extended_params,
+        }
+    }
+
+    /// Snapshots the active rig and triggers a non-blocking Standalone -> MOD Dwarf transfer.
+    pub fn trigger_send_rig_to_dwarf(&mut self, sink: &mut dyn ParamEditSink) {
+        if matches!(self.dwarf_transfer.status, DwarfTransferStatus::Sending) {
+            return;
+        }
+        let name = if !self.preset_draft_name.trim().is_empty() {
+            self.preset_draft_name.trim().to_owned()
+        } else if !self.active_preset_name.trim().is_empty() {
+            self.active_preset_name.trim().to_owned()
+        } else {
+            "AIDA-X Rig".to_owned()
+        };
+        let host = self.dwarf_transfer.host.trim().to_owned();
+        let host = if host.is_empty() {
+            "192.168.51.1".to_owned()
+        } else {
+            host
+        };
+        self.dwarf_transfer.host = host.clone();
+        self.dwarf_transfer.status = DwarfTransferStatus::Sending;
+        let preset = self.snapshot_current_rig_preset(name);
+        sink.send_rig_to_dwarf(&preset, &host);
+    }
+
+    /// Saves the current full rig as a user preset and persists to disk.
+    /// Returns `false` if `raw_name` is empty (never invents an anonymous name silently).
+    pub fn save_current_rig_preset(&mut self, raw_name: &str) -> bool {
+        let trimmed = raw_name.trim();
+        if trimmed.is_empty() {
+            self.preset_notice = Some("Enter a preset name to save".to_owned());
+            return false;
+        }
+        let name = trimmed.to_owned();
+        let entry = self.snapshot_current_rig_preset(name.clone());
+        let overwritten = if let Some(existing) =
+            self.user_presets.iter_mut().find(|p| p.name.eq_ignore_ascii_case(&name))
+        {
+            *existing = entry;
+            true
+        } else {
+            self.user_presets.push(entry);
+            false
+        };
+        save_user_presets_to_disk(&self.user_presets);
+        self.active_preset_name = name.clone();
+        self.preset_dirty = false;
+        self.preset_draft_name.clear();
+        self.preset_delete_confirm_idx = None;
+        self.preset_notice = Some(if overwritten {
+            format!("Updated '{name}'")
+        } else {
+            format!("Saved '{name}'")
+        });
+        true
+    }
+
+    /// Returns `true` when `active_preset_name` matches an existing user preset (enables 1-click `UPDATE`).
+    pub fn is_active_user_preset(&self) -> bool {
+        self.user_presets
+            .iter()
+            .any(|p| p.name == self.active_preset_name)
+    }
+
+    /// Updates the currently active user preset in-place and persists to disk.
+    pub fn update_active_user_preset(&mut self) -> bool {
+        if !self.is_active_user_preset() {
+            return false;
+        }
+        let name = self.active_preset_name.clone();
+        self.save_current_rig_preset(&name)
+    }
+
+    /// Deletes `user_presets[idx]`, caches it in `preset_last_deleted` for instant Undo, and persists.
+    pub fn delete_user_preset(&mut self, idx: usize) {
+        if idx >= self.user_presets.len() {
+            return;
+        }
+        let removed = self.user_presets.remove(idx);
+        let removed_name = removed.name.clone();
+        if self.active_preset_name == removed_name {
+            self.active_preset_name = "Init".to_owned();
+            self.preset_dirty = true;
+        }
+        self.preset_last_deleted = Some((idx, removed));
+        self.preset_delete_confirm_idx = None;
+        self.preset_notice = Some(format!("Deleted '{removed_name}'"));
+        save_user_presets_to_disk(&self.user_presets);
+    }
+
+    /// Restores the most recently deleted user preset and persists to disk.
+    pub fn undo_delete_user_preset(&mut self) {
+        if let Some((idx, entry)) = self.preset_last_deleted.take() {
+            let name = entry.name.clone();
+            let pos = idx.min(self.user_presets.len());
+            self.user_presets.insert(pos, entry);
+            self.preset_notice = Some(format!("Restored '{name}'"));
+            save_user_presets_to_disk(&self.user_presets);
+        }
+    }
+
+    /// Opens or closes the `FINE-TUNE` top drop-down drawer.
+    pub fn set_fine_tune_bay_open(&mut self, open: bool, sink: &mut dyn ParamEditSink) {
+        if open {
+            self.close_all_overlays(sink);
+            self.fine_tune_bay_open = true;
+        } else {
+            self.fine_tune_bay_open = false;
+        }
+    }
+
+    /// Opens or closes the `CAB IR` Spatial IR top drop-down drawer.
+    pub fn set_cab_ir_bay_open(&mut self, open: bool, sink: &mut dyn ParamEditSink) {
+        if open {
+            self.close_all_overlays(sink);
+            self.cab_ir_bay_open = true;
+        } else {
+            self.cab_ir_bay_open = false;
         }
     }
 
@@ -1736,6 +2603,101 @@ impl UiModel {
             self.reverb_bay_open = true;
         } else {
             self.reverb_bay_open = false;
+        }
+    }
+
+    /// Opens or closes `AidaReverb2Bay` (NHE Taj Mahal). Opening closes mutually exclusive overlays.
+    pub fn set_reverb2_bay_open(&mut self, open: bool, sink: &mut dyn ParamEditSink) {
+        if open {
+            self.close_all_overlays(sink);
+            self.reverb2_bay_open = true;
+        } else {
+            self.reverb2_bay_open = false;
+        }
+    }
+
+    pub fn toggle_reverb2_bypass(&mut self, sink: &mut dyn ParamEditSink) {
+        self.toggle_extended_boolean(REVERB2_BYPASS_ID, sink);
+    }
+
+    pub fn toggle_reverb2_vintage(&mut self, sink: &mut dyn ParamEditSink) {
+        self.toggle_extended_boolean(REVERB2_VINTAGE_ID, sink);
+    }
+
+    pub fn toggle_reverb2_trails(&mut self, sink: &mut dyn ParamEditSink) {
+        self.toggle_extended_boolean(REVERB2_TRAILS_ID, sink);
+    }
+
+    pub fn reverb2_normalized_value(&self, param: Reverb2ParamId) -> f32 {
+        let desc = param.descriptor();
+        let val = self.params.reverb2.get(param);
+        let span = (desc.max - desc.min).max(1.0e-6);
+        ((val - desc.min) / span).clamp(0.0, 1.0)
+    }
+
+    pub fn set_reverb2_normalized(
+        &mut self,
+        param: Reverb2ParamId,
+        norm: f32,
+        sink: &mut dyn ParamEditSink,
+    ) {
+        let desc = param.descriptor();
+        let plain = desc.min + norm.clamp(0.0, 1.0) * (desc.max - desc.min);
+        self.commit_extended_plain_edit(param.id(), plain, sink);
+    }
+
+    pub fn reset_reverb2_param(&mut self, param: Reverb2ParamId, sink: &mut dyn ParamEditSink) {
+        let desc = param.descriptor();
+        self.commit_extended_plain_edit(desc.id, desc.default, sink);
+    }
+
+    pub fn reset_all_reverb2_params(&mut self, sink: &mut dyn ParamEditSink) {
+        for desc in &REVERB2_PARAMETERS {
+            if desc.id != REVERB2_BYPASS_ID {
+                self.commit_extended_plain_edit(desc.id, desc.default, sink);
+            }
+        }
+    }
+
+    pub fn apply_reverb2_preset(&mut self, preset: TajMahalPreset, sink: &mut dyn ParamEditSink) {
+        let (pre, dec, diff, cs, cd, cf, vin) = preset.values();
+        self.commit_extended_plain_edit(Reverb2ParamId::PreDelay.id(), pre, sink);
+        self.commit_extended_plain_edit(Reverb2ParamId::Decay.id(), dec, sink);
+        self.commit_extended_plain_edit(Reverb2ParamId::Diffusion.id(), diff, sink);
+        self.commit_extended_plain_edit(Reverb2ParamId::ChorusSpeed.id(), cs, sink);
+        self.commit_extended_plain_edit(Reverb2ParamId::ChorusDepth.id(), cd, sink);
+        self.commit_extended_plain_edit(Reverb2ParamId::ChorusFeedback.id(), cf, sink);
+        self.commit_extended_plain_edit(
+            Reverb2ParamId::Vintage.id(),
+            f32::from(u8::from(vin)),
+            sink,
+        );
+    }
+
+    /// Formats a Reverb 2 (Taj Mahal) parameter value cleanly for the UI readout.
+    pub fn format_reverb2_param_value(&self, param: Reverb2ParamId) -> String {
+        let v = self.params.reverb2.get(param);
+        match param {
+            Reverb2ParamId::Mix => format!("{:.0}%", v.round()),
+            Reverb2ParamId::PreDelay => format!("{:.0} ms", v.round()),
+            Reverb2ParamId::Decay => {
+                let s = self.params.reverb2.decay_seconds();
+                format!("{:.0} · {s:.1}s", v.round())
+            }
+            Reverb2ParamId::Diffusion => format!("{:.0} / 9", v.round()),
+            Reverb2ParamId::ChorusSpeed => {
+                let hz = self.params.reverb2.chorus_speed_hz();
+                format!("{:.0} · {hz:.2} Hz", v.round())
+            }
+            Reverb2ParamId::ChorusDepth => format!("{:.0}%", (v / 99.0 * 100.0).round()),
+            Reverb2ParamId::ChorusFeedback => format!("{:.0}%", v.round()),
+            Reverb2ParamId::Bypass | Reverb2ParamId::Vintage | Reverb2ParamId::Trails => {
+                if v > 0.5 {
+                    "ON".to_owned()
+                } else {
+                    "OFF".to_owned()
+                }
+            }
         }
     }
 
@@ -1868,6 +2830,13 @@ impl UiModel {
     /// Sets `DRUM_PLAY` (ID `77`) explicitly.
     pub fn set_drum_play(&mut self, playing: bool, sink: &mut dyn ParamEditSink) {
         self.commit_extended_plain_edit(DRUM_PLAY_ID, if playing { 1.0 } else { 0.0 }, sink);
+    }
+
+    /// Stops Drum playback and rewinds the visible bar/playhead to bar 1 (step 0).
+    pub fn stop_drum_playback(&mut self, sink: &mut dyn ParamEditSink) {
+        self.set_drum_play(false, sink);
+        self.drums.active_bar = 0;
+        self.drums.beat_led_flash = 0.0;
     }
 
     /// Toggles `DRUM_HOST_SYNC` (ID `78`).
@@ -2019,7 +2988,8 @@ impl UiModel {
             && step_in_bar < self.drums.pattern.meter.steps_per_bar()
     }
 
-    /// Left-click toggle on `(pad, bar, step_in_bar)`: `0 -> 115`, `>0 -> 0`.
+    /// Left-click toggle on `(pad, bar, step_in_bar)`: `0 -> paint_velocity`, `>0 -> 0`
+    /// (or updates velocity if clicked with a different brush tier).
     /// Returns the [`DragPaintMode`] latch for subsequent drag-over cells.
     pub fn drum_toggle_step(
         &mut self,
@@ -2031,11 +3001,12 @@ impl UiModel {
         if !self.is_valid_drum_step(pad, bar, step_in_bar) {
             return DragPaintMode::Paint;
         }
+        let brush_vel = self.drums.paint_velocity.clamp(1, 127);
         let cur = self.drums.pattern.cell(pad, bar, step_in_bar);
         let (mode, next_cell) = if cur.is_active() {
             (DragPaintMode::Erase, StepCell::OFF)
         } else {
-            (DragPaintMode::Paint, StepCell::hit(115))
+            (DragPaintMode::Paint, StepCell::hit(brush_vel))
         };
         self.drums.pattern.set_cell(pad, bar, step_in_bar, next_cell);
         self.drums.drag_paint = Some(mode);
@@ -2055,13 +3026,14 @@ impl UiModel {
         if !self.is_valid_drum_step(pad, bar, step_in_bar) {
             return;
         }
+        let brush_vel = self.drums.paint_velocity.clamp(1, 127);
         let cur = self.drums.pattern.cell(pad, bar, step_in_bar);
         let next_cell = match mode {
             DragPaintMode::Paint => {
                 if cur.is_active() {
                     return;
                 }
-                StepCell::hit(115)
+                StepCell::hit(brush_vel)
             }
             DragPaintMode::Erase => {
                 if !cur.is_active() {
@@ -2072,6 +3044,25 @@ impl UiModel {
         };
         self.drums.pattern.set_cell(pad, bar, step_in_bar, next_cell);
         self.commit_drum_pattern_edit(sink);
+    }
+
+    /// Clears all steps on the currently displayed bar across all 12 pads.
+    pub fn drum_clear_active_bar(&mut self, sink: &mut dyn ParamEditSink) {
+        let bar = (self.drums.active_bar as usize)
+            .min(self.drums.pattern.bars.saturating_sub(1) as usize);
+        let steps = self.drums.pattern.steps_per_bar();
+        let mut changed = false;
+        for pad in DrumPad::ALL {
+            for s in 0..steps {
+                if self.drums.pattern.cell(pad, bar, s).is_active() {
+                    self.drums.pattern.set_cell(pad, bar, s, StepCell::OFF);
+                    changed = true;
+                }
+            }
+        }
+        if changed {
+            self.commit_drum_pattern_edit(sink);
+        }
     }
 
     /// Right-click velocity cycle: `Normal (115) -> Accent (127) -> Ghost (60) -> Normal (115)`.
@@ -2471,7 +3462,7 @@ pub const TUNER_IN_TUNE_CENTS: f32 = 2.0;
 pub const TUNER_REF_A4_STEP_HZ: f32 = 0.5;
 
 /// Looks up the static [`ExtendedParamDescriptor`] for a Gate (`24..=34`), Tuner (`35..=39`),
-/// Delay (`40..=55`), Reverb (`56..=75`), or Drum (`77..=86`) ID (slot `76` is unassigned).
+/// Delay (`40..=55`), Reverb (`56..=75`), Drum (`77..=86`), or Spatial IR Grid input (`87..=93`) ID.
 pub fn extended_param_descriptor(id: u32) -> Option<&'static ExtendedParamDescriptor> {
     if let Some(g) = GateParamId::from_id(id) {
         return Some(g.descriptor());
@@ -2485,8 +3476,16 @@ pub fn extended_param_descriptor(id: u32) -> Option<&'static ExtendedParamDescri
     if let Some(r) = ReverbParamId::from_id(id) {
         return Some(r.descriptor());
     }
+    if let Some(r2) = Reverb2ParamId::from_id(id) {
+        return Some(r2.descriptor());
+    }
     if let Some(dr) = DrumParamId::from_id(id) {
         return Some(dr.descriptor());
+    }
+    if let Some(s) = SpatialIrParamId::from_id(id) {
+        if !s.is_output() {
+            return Some(s.descriptor());
+        }
     }
     None
 }
@@ -2772,6 +3771,26 @@ pub fn format_extended_param_value(id: u32, val: f32) -> String {
     if let Some(reverb) = ReverbParamId::from_id(id) {
         return format_reverb_param_value(reverb, val);
     }
+    if let Some(reverb2) = Reverb2ParamId::from_id(id) {
+        let desc = reverb2.descriptor();
+        let v = if val.is_finite() {
+            val.clamp(desc.min, desc.max)
+        } else {
+            desc.default
+        };
+        return match reverb2 {
+            Reverb2ParamId::Mix => format!("{:.0}%", v.round()),
+            Reverb2ParamId::PreDelay => format!("{:.0} ms", v.round()),
+            Reverb2ParamId::Decay => format!("{:.0}", v.round()),
+            Reverb2ParamId::Diffusion => format!("{:.0} / 9", v.round()),
+            Reverb2ParamId::ChorusSpeed => format!("{:.0}", v.round()),
+            Reverb2ParamId::ChorusDepth => format!("{:.0}%", (v / 99.0 * 100.0).round()),
+            Reverb2ParamId::ChorusFeedback => format!("{:.0}%", v.round()),
+            Reverb2ParamId::Bypass | Reverb2ParamId::Vintage | Reverb2ParamId::Trails => {
+                if v > 0.5 { "ON" } else { "OFF" }.to_owned()
+            }
+        };
+    }
     if let Some(drum) = DrumParamId::from_id(id) {
         return format_drum_param_value(drum, val);
     }
@@ -2791,6 +3810,16 @@ pub fn format_extended_param_value(id: u32, val: f32) -> String {
             TunerParamId::Display => TunerDisplayMode::from_value(v).label().to_owned(),
             TunerParamId::Accidentals => TunerAccidentals::from_value(v).label().to_owned(),
         };
+    }
+    if let Some(s) = SpatialIrParamId::from_id(id) {
+        if !s.is_output() {
+            let v = if val.is_finite() {
+                val.clamp(0.0, 1.0)
+            } else {
+                s.descriptor().default
+            };
+            return format!("{:.0}%", v * 100.0);
+        }
     }
     let v = if val.is_finite() {
         if val == 0.0 {
@@ -2954,10 +3983,10 @@ pub fn format_param_value(index: ParameterIndex, val: f32, locked: bool) -> Stri
     }
     match index {
         ParameterIndex::INLPF => {
-            if val <= 0.05 {
+            if val <= 0.0 {
                 "Off".to_owned()
             } else {
-                format!("{val:.0}%")
+                format!("{val:.2}%")
             }
         }
         ParameterIndex::MIDQ => format!("{val:.2}"),
@@ -3100,5 +4129,76 @@ mod tests {
 
         audio.selected_input_device = 5;
         assert_eq!(audio.active_input_channel_count(), 6);
+    }
+
+    #[test]
+    fn preset_manager_full_rig_persistence_stepping_dirty_and_undo() {
+        use super::{NoopEditSink, ParameterIndex, UiModel, DELAY_BYPASS_ID};
+        let mut sink = NoopEditSink;
+        let mut model = UiModel::default();
+        assert_eq!(model.active_preset_name, "Init");
+        assert!(!model.preset_dirty);
+
+        // Empty name rejected cleanly without inventing a dummy name
+        assert!(!model.save_current_rig_preset("   "));
+        assert!(model.user_presets.is_empty());
+
+        // Step forward selects first factory preset cleanly without dirty flag
+        model.step_rig_preset(1, &mut sink);
+        assert_eq!(model.active_preset_name, "California Clean");
+        assert!(!model.preset_dirty);
+
+        // Editing a parameter flips preset_dirty
+        model.commit_plain_edit(ParameterIndex::BASSGAIN, 4.5, &mut sink);
+        model.commit_extended_plain_edit(DELAY_BYPASS_ID, 0.0, &mut sink);
+        assert!(model.preset_dirty);
+
+        // Save full rig as a user preset (captures 0..=20 + 24..=75 + model/cab)
+        assert!(model.save_current_rig_preset("Studio Crunch"));
+        assert_eq!(model.active_preset_name, "Studio Crunch");
+        assert!(!model.preset_dirty);
+        assert_eq!(model.user_presets.len(), 1);
+        assert_eq!(
+            model.user_presets[0]
+                .legacy_params
+                .get(&(ParameterIndex::BASSGAIN as u32))
+                .copied(),
+            Some(4.5)
+        );
+        assert_eq!(
+            model.user_presets[0]
+                .extended_params
+                .get(&DELAY_BYPASS_ID)
+                .copied(),
+            Some(0.0)
+        );
+
+        // JSON round-trip preserves full rig snapshot
+        let json = serde_json::to_string(&model.user_presets).expect("serialize presets");
+        let decoded: Vec<super::RigPresetEntry> =
+            serde_json::from_str(&json).expect("deserialize presets");
+        assert_eq!(decoded, model.user_presets);
+
+        // Delete + instant Undo restores user preset
+        model.delete_user_preset(0);
+        assert!(model.user_presets.is_empty());
+        assert_eq!(model.active_preset_name, "Init");
+        model.undo_delete_user_preset();
+        assert_eq!(model.user_presets.len(), 1);
+        assert_eq!(model.user_presets[0].name, "Studio Crunch");
+
+        // Real filesystem atomic save + reload into a fresh UiModel instance
+        let dir = tempfile::tempdir().expect("tempdir");
+        let file = dir.path().join("user_presets.json");
+        assert!(super::save_user_presets_to_path(&file, &model.user_presets));
+        assert!(file.exists(), "user_presets.json must exist on disk");
+        let reloaded = super::load_user_presets_from_path(&file);
+        assert_eq!(reloaded, model.user_presets);
+        let mut fresh = UiModel::default();
+        fresh.apply_rig_preset(&reloaded[0], &mut sink);
+        assert_eq!(fresh.active_preset_name, "Studio Crunch");
+        assert!(!fresh.preset_dirty);
+        assert_eq!(fresh.params.get(ParameterIndex::BASSGAIN), Some(4.5));
+        assert_eq!(fresh.params.get_extended_param(DELAY_BYPASS_ID), Some(0.0));
     }
 }

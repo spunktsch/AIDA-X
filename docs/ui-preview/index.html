@@ -3,12 +3,13 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>AIDA-X — Neural Guitar Amp Head</title>
+  <title>AIDA-X — Neural Guitar Amp Studio</title>
   <link rel="stylesheet" href="styles.css">
 </head>
 <body>
   <main class="studio-viewport">
     <section class="plugin-stage" id="plugin-stage" data-bypassed="false" aria-label="AIDA-X Neural Guitar Amplifier Head">
+      <!-- ==================== ZONE 1: TOP HEADER BAR ==================== -->
       <header class="top-bar">
         <div class="brand-lockup">
           <h1 class="brand-wordmark">AIDA-X</h1>
@@ -18,293 +19,584 @@
           </span>
         </div>
 
-        <div class="file-slot file-slot--model" role="group" aria-label="Neural Amp Model Selector">
-          <div class="slot-select-wrap">
-            <label class="sr-only" for="model-select">Neural Model File</label>
-            <select id="model-select" class="slot-select"></select>
-            <span class="slot-chevron" aria-hidden="true">
-              <svg width="11" height="11" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
-                <path d="M3 4.5L6 7.5L9 4.5"/>
+        <div class="header-slot-group">
+          <span class="slot-prefix">AMP</span>
+          <div class="file-slot file-slot--model" role="group" aria-label="Neural Amp Model Selector">
+            <div class="slot-select-wrap">
+              <label class="sr-only" for="model-select">Neural Model File</label>
+              <select id="model-select" class="slot-select"></select>
+              <span class="slot-chevron" aria-hidden="true">
+                <svg width="10" height="10" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M3 4.5L6 7.5L9 4.5"/>
+                </svg>
+              </span>
+            </div>
+            <button type="button" class="slot-btn" id="model-prev-btn" title="Previous Amp Model" aria-label="Previous Amp Model">
+              <svg width="10" height="10" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M7.5 2.5L4 6L7.5 9.5"/>
               </svg>
-            </span>
+            </button>
+            <button type="button" class="slot-btn" id="model-next-btn" title="Next Amp Model" aria-label="Next Amp Model">
+              <svg width="10" height="10" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M4.5 2.5L8 6L4.5 9.5"/>
+              </svg>
+            </button>
+            <button type="button" class="slot-btn" id="model-load-btn" title="Load .aidax / .json Model File" aria-label="Load Model File">
+              <svg width="12" height="12" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M2 4.2C2 3.54 2.54 3 3.2 3H5.6L7 4.5H10.8C11.46 4.5 12 5.04 12 5.7V10.3C12 10.96 11.46 11.5 10.8 11.5H3.2C2.54 11.5 2 10.96 2 10.3V4.2Z"/>
+              </svg>
+            </button>
+            <input type="file" id="model-file-input" class="sr-only" accept=".json,.nam,.aidax">
           </div>
-          <button type="button" class="slot-btn" id="model-next-btn" title="Next Amp Model" aria-label="Next Amp Model">
-            <svg width="11" height="11" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M4.5 2.5L8 6L4.5 9.5"/>
-            </svg>
-          </button>
-          <button type="button" class="slot-btn" id="model-load-btn" title="Load .json Model File" aria-label="Load Model File">
-            <svg width="12" height="12" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M2 4.2C2 3.54 2.54 3 3.2 3H5.6L7 4.5H10.8C11.46 4.5 12 5.04 12 5.7V10.3C12 10.96 11.46 11.5 10.8 11.5H3.2C2.54 11.5 2 10.96 2 10.3V4.2Z"/>
-            </svg>
-          </button>
-          <input type="file" id="model-file-input" class="sr-only" accept=".json,.nam,.aidax">
         </div>
 
-        <div class="file-slot file-slot--cab" role="group" aria-label="Cabinet Impulse Response Selector">
-          <div class="slot-select-wrap">
-            <label class="sr-only" for="cab-select">Cabinet IR File</label>
-            <select id="cab-select" class="slot-select"></select>
+        <div class="header-slot-group">
+          <span class="slot-prefix">CAB</span>
+          <div class="file-slot file-slot--cab" role="group" aria-label="Cabinet Impulse Response Selector">
+            <div class="slot-select-wrap">
+              <label class="sr-only" for="cab-select">Cabinet IR File</label>
+              <select id="cab-select" class="slot-select"></select>
+              <span class="slot-chevron" aria-hidden="true">
+                <svg width="10" height="10" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M3 4.5L6 7.5L9 4.5"/>
+                </svg>
+              </span>
+            </div>
+            <button type="button" class="slot-btn" id="cab-prev-btn" title="Previous Cabinet IR" aria-label="Previous Cabinet IR">
+              <svg width="10" height="10" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M7.5 2.5L4 6L7.5 9.5"/>
+              </svg>
+            </button>
+            <button type="button" class="slot-btn" id="cab-next-btn" title="Next Cabinet IR" aria-label="Next Cabinet IR">
+              <svg width="10" height="10" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M4.5 2.5L8 6L4.5 9.5"/>
+              </svg>
+            </button>
+            <button type="button" class="slot-btn" id="cab-load-btn" title="Load .wav / .flac Cabinet IR" aria-label="Load Cabinet IR">
+              <svg width="12" height="12" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M2 4.2C2 3.54 2.54 3 3.2 3H5.6L7 4.5H10.8C11.46 4.5 12 5.04 12 5.7V10.3C12 10.96 11.46 11.5 10.8 11.5H3.2C2.54 11.5 2 10.96 2 10.3V4.2Z"/>
+              </svg>
+            </button>
+            <input type="file" id="cab-file-input" class="sr-only" accept=".wav,.flac">
+          </div>
+        </div>
+
+        <div class="file-slot preset-slot" id="preset-slot" role="group" aria-label="Preset Manager">
+          <button type="button" class="preset-trigger-btn" id="preset-trigger-btn" aria-expanded="false" aria-controls="preset-drawer" title="Open / close Preset Manager">
+            <span class="preset-dirty-dot" id="preset-dirty-dot" hidden aria-hidden="true"></span>
+            <span class="preset-trigger-name" id="preset-trigger-name">Init</span>
             <span class="slot-chevron" aria-hidden="true">
-              <svg width="11" height="11" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+              <svg width="10" height="10" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
                 <path d="M3 4.5L6 7.5L9 4.5"/>
               </svg>
             </span>
-          </div>
-          <button type="button" class="slot-btn" id="cab-prev-btn" title="Previous Cabinet IR" aria-label="Previous Cabinet IR">
-            <svg width="11" height="11" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+          </button>
+          <button type="button" class="slot-btn" id="preset-prev-btn" title="Previous Preset" aria-label="Previous Preset">
+            <svg width="10" height="10" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
               <path d="M7.5 2.5L4 6L7.5 9.5"/>
             </svg>
           </button>
-          <button type="button" class="slot-btn" id="cab-next-btn" title="Next Cabinet IR" aria-label="Next Cabinet IR">
-            <svg width="11" height="11" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+          <button type="button" class="slot-btn" id="preset-next-btn" title="Next Preset" aria-label="Next Preset">
+            <svg width="10" height="10" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
               <path d="M4.5 2.5L8 6L4.5 9.5"/>
             </svg>
           </button>
-          <input type="file" id="cab-file-input" class="sr-only" accept=".wav,.flac">
         </div>
 
         <div class="top-status">
-          <span class="sample-rate-readout">48 kHz / 64 spl</span>
-          <button type="button" class="di-trigger-btn" id="di-trigger-btn" aria-pressed="false" title="Simulate Guitar DI Input Signal">
-            DI Test
-          </button>
+          <span class="sample-rate-readout" id="host-status-readout">48 kHz / 128 spl</span>
+          <button type="button" class="os-pill-btn" id="os-toggle-btn" title="Cycle Oversampling (1x / 2x / 4x)">OS 1x</button>
           <span class="cpu-pill" aria-label="DSP Load">
             <span>CPU</span>
             <span class="cpu-bar"><span class="cpu-bar-fill"></span></span>
           </span>
-          <button type="button" class="icon-utility-btn" id="reset-all-btn" title="Reset All Parameters to Default" aria-label="Reset All Parameters to Default">
-            <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
-              <circle cx="8" cy="8" r="2.3"/>
-              <path d="M8 1.8V3.2M8 12.8V14.2M1.8 8H3.2M12.8 8H14.2M3.6 3.6L4.6 4.6M11.4 11.4L12.4 12.4M12.4 3.6L11.4 4.6M4.6 11.4L3.6 12.4"/>
+          <button type="button" class="icon-utility-btn" id="settings-btn" aria-expanded="false" aria-controls="settings-modal" title="Settings (Audio I/O, Fine-Tune, Cab IR)" aria-label="Settings">
+            <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="8" cy="8" r="2.4"/>
+              <path d="M8 1.5V3.1M8 12.9V14.5M1.5 8H3.1M12.9 8H14.5M3.4 3.4L4.5 4.5M11.5 11.5L12.6 12.6M12.6 3.4L11.5 4.5M4.5 11.5L3.4 12.6"/>
             </svg>
           </button>
         </div>
       </header>
 
+      <!-- ==================== ZONE 2: DEAD-CENTERED 6-PILL SIGNAL CHAIN ==================== -->
       <nav class="signal-chain-strip" aria-label="Audio Signal Chain">
-        <span class="signal-chain-wire" aria-hidden="true"></span>
-
-        <div class="chain-node chain-meter" role="meter" aria-label="Input Peak Level" aria-valuemin="-60" aria-valuemax="6">
-          <span class="meter-led" id="in-meter-led" aria-hidden="true"></span>
-          <span class="meter-tag">IN</span>
-          <span class="meter-db" id="in-meter-db">-12.4 dB</span>
-          <span class="meter-dual-bars" id="in-meter-bars" aria-hidden="true"></span>
+        <div class="chain-pill" id="pill-gate" data-active="false" data-open="false">
+          <button type="button" class="chain-led-btn" id="led-gate" title="Toggle Noise Gate Bypass" aria-label="Toggle Noise Gate"></button>
+          <button type="button" class="chain-body-btn" id="open-gate-btn">GATE</button>
         </div>
+        <span class="chain-arrow" aria-hidden="true">→</span>
 
-        <button type="button" class="chain-node chain-stage-btn" id="node-neural-amp" aria-pressed="true" title="Toggle Neural Amp Stage (NETBYPASS)">
-          <span class="node-led" aria-hidden="true"></span>
-          <span class="node-text">NEURAL AMP</span>
-        </button>
+        <div class="chain-pill" id="pill-amp" data-active="true">
+          <button type="button" class="chain-led-btn" id="led-amp" title="Toggle Neural Amp Stage" aria-label="Toggle Neural Amp"></button>
+          <button type="button" class="chain-body-btn" id="btn-amp">NEURAL AMP</button>
+        </div>
+        <span class="chain-arrow" aria-hidden="true">→</span>
 
-        <button type="button" class="chain-node chain-stage-btn" id="node-tone-eq" aria-pressed="true" title="Toggle Tone Stack EQ Stage (EQBYPASS)">
-          <span class="node-led" aria-hidden="true"></span>
-          <span class="node-text" id="node-tone-eq-label">TONE EQ</span>
-        </button>
+        <div class="chain-pill" id="pill-eq" data-active="true">
+          <button type="button" class="chain-led-btn" id="led-eq" title="Toggle Tone Stack EQ" aria-label="Toggle Tone EQ"></button>
+          <button type="button" class="chain-body-btn" id="btn-eq">TONE EQ</button>
+        </div>
+        <span class="chain-arrow" aria-hidden="true">→</span>
 
-        <button type="button" class="chain-node chain-stage-btn" id="node-cab-ir" aria-pressed="true" title="Toggle Cabinet IR Convolution Stage (CABSIMBYPASS)">
-          <span class="node-led" aria-hidden="true"></span>
-          <span class="node-text">CAB IR</span>
-        </button>
+        <div class="chain-pill" id="pill-cab" data-active="true">
+          <button type="button" class="chain-led-btn" id="led-cab" title="Toggle Cabinet IR" aria-label="Toggle Cab IR"></button>
+          <button type="button" class="chain-body-btn" id="btn-cab">CAB IR</button>
+        </div>
+        <span class="chain-arrow" aria-hidden="true">→</span>
 
-        <div class="chain-node chain-meter" role="meter" aria-label="Output Peak Level" aria-valuemin="-60" aria-valuemax="6">
-          <span class="meter-tag">OUT</span>
-          <span class="meter-db" id="out-meter-db">-11.2 dB</span>
-          <span class="meter-dual-bars" id="out-meter-bars" aria-hidden="true"></span>
-          <span class="meter-led" id="out-meter-led" aria-hidden="true"></span>
+        <div class="chain-pill" id="pill-delay" data-active="false" data-open="false">
+          <button type="button" class="chain-led-btn" id="led-delay" title="Toggle Stereo Delay Bypass" aria-label="Toggle Delay"></button>
+          <button type="button" class="chain-body-btn" id="open-delay-btn">DELAY</button>
+        </div>
+        <span class="chain-arrow" aria-hidden="true">→</span>
+
+        <div class="chain-pill" id="pill-reverb" data-active="false" data-open="false">
+          <button type="button" class="chain-led-btn" id="led-reverb" title="Toggle Reverb 1 (Aether) Bypass" aria-label="Toggle Reverb 1"></button>
+          <button type="button" class="chain-body-btn" id="open-reverb-btn">REVERB 1</button>
+        </div>
+        <span class="chain-arrow" aria-hidden="true">→</span>
+
+        <div class="chain-pill" id="pill-reverb2" data-active="false" data-open="false">
+          <button type="button" class="chain-led-btn" id="led-reverb2" title="Toggle Reverb 2 (NHE Taj Mahal) Bypass" aria-label="Toggle Reverb 2"></button>
+          <button type="button" class="chain-body-btn" id="open-reverb2-btn">REVERB 2</button>
         </div>
       </nav>
 
+      <!-- ==================== ZONE 3: 4K STUDIO AMP HEAD + FACEPLATE ==================== -->
       <div class="amp-head-unit">
-        <img class="plate-chassis" src="plates/amp-head-chassis.png" alt="" width="1920" height="861">
+        <img class="plate-chassis" src="plates/amp-head-chassis.png" alt="AIDA-X 4K Neon Acid-Lime Woven Baffle Amp Head Chassis" width="3840" height="1804">
 
         <div class="baffle-stage">
-          <img class="plate-baffle" src="plates/lime-triangle-baffle.png" alt="AIDA-X Acid-Lime Geometric Triangle Baffle with AX Emblem" width="1920" height="462">
-          <p class="baffle-brand-title">AIDA DSP</p>
-          <p class="baffle-tagline">AI CRAFTED TONE</p>
+          <img class="plate-ax-patch" src="plates/ax-baffle-patch.png" alt="AX AIDA DSP AI Crafted Tone Embroidered Patch" width="768" height="600" draggable="false">
         </div>
 
-        <div class="fp-group fp-group--power-input">
-          <h2 class="faceplate-header hdr-power-input">POWER &amp; INPUT</h2>
-          <div class="fp-group-controls">
+        <div class="fp-bay fp-bay--power">
+          <h2 class="fp-bay-title"><span>POWER &amp; INPUT</span></h2>
+          <div class="fp-bay-controls">
             <div class="pilot-jewel-wrap" aria-hidden="true">
               <img class="plate-jewel" id="pilot-jewel-img" src="plates/pilot-jewel-lamp.png" alt="" width="224" height="224" draggable="false">
             </div>
-
-            <button type="button" class="bat-switch sw-power-on" id="sw-power-on" role="switch" aria-checked="true" aria-label="Global Amp Power (Bypass)" data-pos="up">
+            <button type="button" class="bat-switch" id="sw-power-on" role="switch" aria-checked="true" aria-label="Global Amp Power" data-pos="up">
               <span class="sw-pole sw-pole--active" data-pole="top">ON</span>
-              <span class="sw-hw" aria-hidden="true">
-                <img class="sw-plate" src="plates/bat-switch-up.png" alt="" width="224" height="224" draggable="false">
-              </span>
+              <span class="sw-hw" aria-hidden="true"><img class="sw-plate" src="plates/bat-switch-up.png" alt="" width="224" height="224" draggable="false"></span>
               <span class="sw-pole" data-pole="bot">BYP</span>
             </button>
-
-            <div class="amp-knob knob-pos-input" data-knob="input" role="slider" tabindex="0" aria-label="Input Gain" aria-valuemin="-12" aria-valuemax="12" aria-valuenow="0">
+            <div class="amp-knob" data-knob="input" role="slider" tabindex="0" aria-label="Input Gain" aria-valuemin="-12" aria-valuemax="12" aria-valuenow="0">
               <div class="knob-dial-stage"></div>
-              <div class="knob-caption">
-                <span class="knob-label">INPUT</span>
-                <span class="knob-readout">0.0 dB</span>
-              </div>
+              <div class="knob-caption"><span class="knob-label">INPUT</span><span class="knob-readout">0.0 dB</span></div>
             </div>
           </div>
         </div>
 
-        <div class="fp-group fp-group--neural">
-          <h2 class="faceplate-header hdr-neural">NEURAL</h2>
-          <div class="fp-group-controls">
-            <div class="amp-knob knob-pos-param1" data-knob="param1" role="slider" tabindex="0" aria-label="Neural Parameter 1" aria-valuemin="0" aria-valuemax="1" aria-valuenow="0.46">
+        <div class="fp-bay fp-bay--neural">
+          <h2 class="fp-bay-title"><span>NEURAL</span></h2>
+          <div class="fp-bay-controls">
+            <div class="amp-knob" data-knob="param1" role="slider" tabindex="0" aria-label="Neural Parameter 1" aria-valuemin="0" aria-valuemax="1" aria-valuenow="0.46">
               <div class="knob-dial-stage"></div>
-              <div class="knob-caption">
-                <span class="knob-label">PARAM 1</span>
-                <span class="knob-readout">0.46</span>
-              </div>
+              <div class="knob-caption"><span class="knob-label">PARAM 1</span><span class="knob-readout">0.46</span></div>
             </div>
-
-            <div class="amp-knob knob-pos-param2" data-knob="param2" role="slider" tabindex="0" aria-label="Neural Parameter 2" aria-valuemin="0" aria-valuemax="1" aria-valuenow="0.52">
+            <div class="amp-knob" data-knob="param2" role="slider" tabindex="0" aria-label="Neural Parameter 2" aria-valuemin="0" aria-valuemax="1" aria-valuenow="0.52">
               <div class="knob-dial-stage"></div>
-              <div class="knob-caption">
-                <span class="knob-label">PARAM 2</span>
-                <span class="knob-readout">0.52</span>
-              </div>
+              <div class="knob-caption"><span class="knob-label">PARAM 2</span><span class="knob-readout">0.52</span></div>
             </div>
+          </div>
+        </div>
 
-            <button type="button" class="bat-switch sw-pre-post" id="sw-pre-post" role="switch" aria-checked="false" aria-label="EQ Position Pre or Post Neural Model" data-pos="down">
+        <div class="fp-bay fp-bay--tonestack">
+          <h2 class="fp-bay-title"><span>TONE STACK</span></h2>
+          <div class="fp-bay-controls">
+            <button type="button" class="bat-switch" id="sw-pre-post" role="switch" aria-checked="false" aria-label="EQ Position Pre or Post" data-pos="down">
               <span class="sw-pole" data-pole="top">PRE</span>
-              <span class="sw-hw" aria-hidden="true">
-                <img class="sw-plate" src="plates/bat-switch-down.png" alt="" width="224" height="224" draggable="false">
-              </span>
+              <span class="sw-hw" aria-hidden="true"><img class="sw-plate" src="plates/bat-switch-down.png" alt="" width="224" height="224" draggable="false"></span>
               <span class="sw-pole sw-pole--active" data-pole="bot">POST</span>
             </button>
-          </div>
-        </div>
-
-        <div class="fp-group fp-group--tone-stack">
-          <h2 class="faceplate-header hdr-tone-stack">TONE STACK</h2>
-          <div class="fp-group-controls">
-            <div class="amp-knob knob-pos-bass" data-knob="bass" role="slider" tabindex="0" aria-label="Bass Gain" aria-valuemin="-8" aria-valuemax="8" aria-valuenow="0">
-              <div class="knob-dial-stage"></div>
-              <div class="knob-caption">
-                <span class="knob-label">BASS</span>
-                <span class="knob-readout">0.0 dB</span>
-              </div>
-            </div>
-
-            <div class="amp-knob knob-pos-mid" data-knob="mid" role="slider" tabindex="0" aria-label="Mid Gain" aria-valuemin="-8" aria-valuemax="8" aria-valuenow="0">
-              <div class="knob-dial-stage"></div>
-              <div class="knob-caption">
-                <span class="knob-label">MID</span>
-                <span class="knob-readout">0.0 dB</span>
-              </div>
-            </div>
-
-            <div class="amp-knob knob-pos-treble" data-knob="treble" role="slider" tabindex="0" aria-label="Treble Gain" aria-valuemin="-8" aria-valuemax="8" aria-valuenow="0">
-              <div class="knob-dial-stage"></div>
-              <div class="knob-caption">
-                <span class="knob-label">TREBLE</span>
-                <span class="knob-readout">0.0 dB</span>
-              </div>
-            </div>
-          </div>
-        </div>
-
-        <div class="fp-group fp-group--power-amp">
-          <h2 class="faceplate-header hdr-power-amp">POWER AMP</h2>
-          <div class="fp-group-controls">
-            <div class="amp-knob knob-pos-depth" data-knob="depth" role="slider" tabindex="0" aria-label="Power Amp Depth" aria-valuemin="-8" aria-valuemax="8" aria-valuenow="0">
-              <div class="knob-dial-stage"></div>
-              <div class="knob-caption">
-                <span class="knob-label">DEPTH</span>
-                <span class="knob-readout">0.0 dB</span>
-              </div>
-            </div>
-
-            <div class="amp-knob knob-pos-presence" data-knob="presence" role="slider" tabindex="0" aria-label="Power Amp Presence" aria-valuemin="-8" aria-valuemax="8" aria-valuenow="0.4">
-              <div class="knob-dial-stage"></div>
-              <div class="knob-caption">
-                <span class="knob-label">PRESENCE</span>
-                <span class="knob-readout">+0.4 dB</span>
-              </div>
-            </div>
-          </div>
-        </div>
-
-        <div class="fp-group fp-group--master">
-          <h2 class="faceplate-header hdr-master">MASTER</h2>
-          <div class="fp-group-controls">
-            <div class="amp-knob knob-pos-output" data-knob="output" role="slider" tabindex="0" aria-label="Master Output Level" aria-valuemin="-15" aria-valuemax="15" aria-valuenow="0">
-              <div class="knob-dial-stage"></div>
-              <div class="knob-caption">
-                <span class="knob-label">OUTPUT</span>
-                <span class="knob-readout">0.0 dB</span>
-              </div>
-            </div>
-
-            <button type="button" class="bat-switch sw-peak-bp" id="sw-peak-bp" role="switch" aria-checked="true" aria-label="Mid Filter Type Peak or Bandpass" data-pos="up">
+            <button type="button" class="bat-switch" id="sw-peak-bp" role="switch" aria-checked="true" aria-label="Mid Filter Peak or Bandpass" data-pos="up">
               <span class="sw-pole sw-pole--active" data-pole="top">PEAK</span>
-              <span class="sw-hw" aria-hidden="true">
-                <img class="sw-plate" src="plates/bat-switch-up.png" alt="" width="224" height="224" draggable="false">
-              </span>
+              <span class="sw-hw" aria-hidden="true"><img class="sw-plate" src="plates/bat-switch-up.png" alt="" width="224" height="224" draggable="false"></span>
               <span class="sw-pole" data-pole="bot">BP</span>
             </button>
+            <div class="amp-knob" data-knob="bass" role="slider" tabindex="0" aria-label="Bass Gain" aria-valuemin="-8" aria-valuemax="8" aria-valuenow="0">
+              <div class="knob-dial-stage"></div>
+              <div class="knob-caption"><span class="knob-label">BASS</span><span class="knob-readout">0.0 dB</span></div>
+            </div>
+            <div class="amp-knob" data-knob="mid" role="slider" tabindex="0" aria-label="Mid Gain" aria-valuemin="-8" aria-valuemax="8" aria-valuenow="0">
+              <div class="knob-dial-stage"></div>
+              <div class="knob-caption"><span class="knob-label">MID</span><span class="knob-readout">0.0 dB</span></div>
+            </div>
+            <div class="amp-knob" data-knob="treble" role="slider" tabindex="0" aria-label="Treble Gain" aria-valuemin="-8" aria-valuemax="8" aria-valuenow="0">
+              <div class="knob-dial-stage"></div>
+              <div class="knob-caption"><span class="knob-label">TREBLE</span><span class="knob-readout">0.0 dB</span></div>
+            </div>
           </div>
         </div>
 
-        <span class="cabinet-badge-text" aria-hidden="true">AIDA-X</span>
+        <div class="fp-bay fp-bay--poweramp">
+          <h2 class="fp-bay-title"><span>POWER AMP</span></h2>
+          <div class="fp-bay-controls">
+            <div class="amp-knob" data-knob="depth" role="slider" tabindex="0" aria-label="Power Amp Depth" aria-valuemin="-8" aria-valuemax="8" aria-valuenow="0">
+              <div class="knob-dial-stage"></div>
+              <div class="knob-caption"><span class="knob-label">DEPTH</span><span class="knob-readout">0.0 dB</span></div>
+            </div>
+            <div class="amp-knob" data-knob="presence" role="slider" tabindex="0" aria-label="Power Amp Presence" aria-valuemin="-8" aria-valuemax="8" aria-valuenow="0.4">
+              <div class="knob-dial-stage"></div>
+              <div class="knob-caption"><span class="knob-label">PRESENCE</span><span class="knob-readout">+0.4 dB</span></div>
+            </div>
+          </div>
+        </div>
+
+        <div class="fp-bay fp-bay--master">
+          <h2 class="fp-bay-title"><span>MASTER</span></h2>
+          <div class="fp-bay-controls">
+            <div class="amp-knob" data-knob="output" role="slider" tabindex="0" aria-label="Master Output Level" aria-valuemin="-15" aria-valuemax="15" aria-valuenow="0">
+              <div class="knob-dial-stage"></div>
+              <div class="knob-caption"><span class="knob-label">OUTPUT</span><span class="knob-readout">0.0 dB</span></div>
+            </div>
+          </div>
+        </div>
       </div>
 
-      <footer class="bottom-bar" aria-label="Fine-Tune Engine Parameters">
-        <div class="fine-tune-header-row">
-          <span class="fine-tune-rule" aria-hidden="true"></span>
-          <h2 class="fine-tune-title">FINE-TUNE</h2>
-          <span class="fine-tune-rule" aria-hidden="true"></span>
+      <!-- ==================== ZONE 4: STUDIO BOTTOM BAR ==================== -->
+      <footer class="bottom-bar" aria-label="Studio Metering, Capture, Tuner & Drums Bar">
+        <div class="io-meter-cluster">
+          <button type="button" class="io-mini-dial" id="in-dial-btn" title="Input Trim (click to test DI signal)" aria-label="Input Trim">
+            <span class="io-dial-arc"></span>
+            <span class="io-dial-needle"></span>
+          </button>
+          <div class="io-meter-stack">
+            <div class="io-meter-hdr">
+              <span class="io-meter-label">INPUT</span>
+              <span class="io-meter-db" id="in-meter-db">-15.4 dB</span>
+            </div>
+            <div class="io-led-bar" id="in-meter-bars" aria-hidden="true"></div>
+          </div>
         </div>
 
-        <div class="fine-tune-controls-row">
-          <button type="button" class="ft-toggle" id="ft-eq-toggle" aria-pressed="true" title="Tone Stack EQ Active (EQBYPASS)">
-            <span class="ft-toggle-dot" aria-hidden="true"></span>
-            <span>EQ STAGE</span>
+        <button type="button" class="bottom-pill-btn capture-btn" id="capture-studio-btn" title="Open All-in-One Capture & Cloud Train Studio">
+          <span class="capture-rec-dot" aria-hidden="true"></span>
+          <span>CAPTURE STUDIO</span>
+        </button>
+
+        <div class="inline-tuner-strip" id="inline-tuner-strip">
+          <button type="button" class="tuner-fork-btn" id="open-tuner-btn" title="Open Chromatic Tuner (T)" aria-label="Open Chromatic Tuner">
+            <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M5.5 2V7.2C5.5 8.8 6.6 10 8 10C9.4 10 10.5 8.8 10.5 7.2V2M8 10V14.5"/>
+            </svg>
           </button>
-
-          <button type="button" class="ft-toggle" id="ft-dc-toggle" aria-pressed="true" title="35 Hz Output DC Blocker High-Pass Filter (DCBLOCKER)">
-            <span class="ft-toggle-dot" aria-hidden="true"></span>
-            <span>DC 35 HZ</span>
+          <button type="button" class="tuner-bar-btn" id="inline-tuner-bar-btn" title="Click to open Chromatic Tuner">
+            <span class="tuner-segs" id="tuner-segs-left"></span>
+            <span class="tuner-inline-note" id="tuner-inline-note">—</span>
+            <span class="tuner-segs" id="tuner-segs-right"></span>
           </button>
-
-          <span class="ft-sep" aria-hidden="true"></span>
-
-          <label class="ft-trim">
-            <span class="ft-trim-label">BFREQ</span>
-            <input type="range" class="ft-slider" id="trim-bfreq" min="75" max="600" step="5" value="305">
-            <span class="ft-trim-val" id="val-bfreq">305 Hz</span>
-          </label>
-
-          <label class="ft-trim">
-            <span class="ft-trim-label">MFREQ</span>
-            <input type="range" class="ft-slider" id="trim-mfreq" min="150" max="5000" step="10" value="750">
-            <span class="ft-trim-val" id="val-mfreq">750 Hz</span>
-          </label>
-
-          <label class="ft-trim">
-            <span class="ft-trim-label">MID Q</span>
-            <input type="range" class="ft-slider" id="trim-midq" min="0.2" max="5.0" step="0.05" value="0.707">
-            <span class="ft-trim-val" id="val-midq">0.71</span>
-          </label>
-
-          <label class="ft-trim">
-            <span class="ft-trim-label">TFREQ</span>
-            <input type="range" class="ft-slider" id="trim-tfreq" min="1000" max="4000" step="25" value="2000">
-            <span class="ft-trim-val" id="val-tfreq">2000 Hz</span>
-          </label>
-
-          <label class="ft-trim">
-            <span class="ft-trim-label">ALIAS</span>
-            <input type="range" class="ft-slider" id="trim-alias" min="0" max="100" step="1" value="66.2">
-            <span class="ft-trim-val" id="val-alias">66%</span>
-          </label>
         </div>
 
-        <span class="version-label">v1.0.0</span>
+        <div class="drums-transport-cluster">
+          <button type="button" class="transport-sq-btn" id="drums-play-btn" aria-pressed="false" title="Play / Pause Drum Machine" aria-label="Play Drums">▶</button>
+          <button type="button" class="transport-sq-btn" id="drums-stop-btn" title="Stop Drum Machine" aria-label="Stop Drums">■</button>
+          <button type="button" class="bottom-pill-btn drums-bay-btn" id="open-drums-btn" title="Open Rock & Metal Drum Sequencer">
+            <span class="drums-status-dot" id="drums-status-dot" aria-hidden="true"></span>
+            <span>DRUMS</span>
+            <span class="drums-bpm-val" id="drums-bpm-readout">135 BPM</span>
+          </button>
+        </div>
+
+        <button type="button" class="bottom-pill-btn reset-btn" id="reset-all-btn" title="Reset All Parameters to Default">RESET</button>
+
+        <div class="io-meter-cluster io-meter-cluster--out">
+          <button type="button" class="io-mini-dial" id="out-dial-btn" title="Output Level" aria-label="Output Level">
+            <span class="io-dial-arc"></span>
+            <span class="io-dial-needle"></span>
+          </button>
+          <div class="io-meter-stack">
+            <div class="io-meter-hdr">
+              <span class="io-meter-label">OUTPUT</span>
+              <span class="io-meter-db" id="out-meter-db">-13.3 dB</span>
+            </div>
+            <div class="io-led-bar" id="out-meter-bars" aria-hidden="true"></div>
+          </div>
+        </div>
       </footer>
+
+      <!-- ==================== OVERLAY 1: PRESET MANAGER DRAWER ==================== -->
+      <aside class="studio-overlay preset-drawer" id="preset-drawer" hidden aria-label="Preset Manager">
+        <div class="overlay-hdr">
+          <span class="overlay-title">PRESET MANAGER</span>
+          <span class="preset-status-pill" id="preset-status-pill">
+            <span class="preset-status-dot" aria-hidden="true"></span>
+            <span id="preset-status-name">Init</span>
+          </span>
+          <button type="button" class="preset-update-btn" id="preset-update-btn" hidden>UPDATE</button>
+          <button type="button" class="overlay-close-btn" data-close-overlay aria-label="Close Preset Manager (Esc)">×</button>
+        </div>
+        <div class="preset-toolbar">
+          <input type="search" class="studio-input" id="preset-filter-input" placeholder="Filter presets…" aria-label="Filter presets">
+          <input type="text" class="studio-input" id="preset-save-input" placeholder="Save as preset…" aria-label="Preset name">
+          <button type="button" class="preset-save-btn" id="preset-save-btn">+ SAVE</button>
+        </div>
+        <div class="preset-notice-row" id="preset-notice-row" hidden>
+          <span id="preset-notice-text"></span>
+          <button type="button" class="preset-undo-btn" id="preset-undo-btn" hidden>UNDO</button>
+        </div>
+        <div class="preset-columns">
+          <div class="preset-col">
+            <div class="preset-col-title">FACTORY PRESETS</div>
+            <div class="preset-list" id="preset-factory-list"></div>
+          </div>
+          <div class="preset-col">
+            <div class="preset-col-title" id="preset-user-col-title">USER PRESETS (0)</div>
+            <div class="preset-list" id="preset-user-list"></div>
+          </div>
+        </div>
+      </aside>
+
+      <!-- ==================== OVERLAY 2: 3-TAB SETTINGS MODAL (AUDIO I/O | FINE-TUNE | CAB IR) ==================== -->
+      <aside class="studio-overlay settings-modal" id="settings-modal" hidden aria-label="Settings">
+        <div class="overlay-hdr">
+          <span class="overlay-title" id="settings-modal-title">SETTINGS · AUDIO I/O</span>
+          <button type="button" class="overlay-close-btn" data-close-overlay aria-label="Close Settings (Esc)">×</button>
+        </div>
+        <div class="settings-tabs" role="tablist">
+          <button type="button" class="settings-tab-btn" data-settings-tab="audio" aria-selected="true">AUDIO I/O</button>
+          <button type="button" class="settings-tab-btn" data-settings-tab="finetune" aria-selected="false">FINE-TUNE</button>
+          <button type="button" class="settings-tab-btn" data-settings-tab="cabir" aria-selected="false">CAB IR</button>
+        </div>
+        <div class="settings-pane" data-settings-pane="audio">
+          <div class="settings-row">
+            <span class="settings-badge-on">AUDIO INPUT: ON</span>
+            <span class="settings-hint-green">Web Preview Audio Ready</span>
+          </div>
+          <div class="settings-grid-2">
+            <label class="settings-field">
+              <span>INPUT DEVICE</span>
+              <select class="studio-select"><option>Audient EVO 8</option><option>Built-in Microphone</option></select>
+            </label>
+            <label class="settings-field">
+              <span>OUTPUT DEVICE</span>
+              <select class="studio-select"><option>Audient EVO 8</option><option>Studio Monitors</option></select>
+            </label>
+          </div>
+          <div class="settings-chip-row">
+            <span class="settings-chip-lbl">BUFFER</span>
+            <button type="button" class="chip-btn" data-buf="64">64</button>
+            <button type="button" class="chip-btn" data-buf="128" data-active="true">128</button>
+            <button type="button" class="chip-btn" data-buf="256">256</button>
+            <button type="button" class="chip-btn" data-buf="512">512</button>
+          </div>
+        </div>
+        <div class="settings-pane" data-settings-pane="finetune" hidden>
+          <div class="settings-chip-row">
+            <button type="button" class="chip-btn" id="ft-eq-toggle" data-active="true">● EQ STAGE</button>
+            <button type="button" class="chip-btn" id="ft-dc-toggle" data-active="true">● DC 35 HZ</button>
+          </div>
+          <div class="fx-slider-grid">
+            <label class="fx-slider"><span>BFREQ</span><input type="range" id="trim-bfreq" min="75" max="600" step="5" value="305"><output id="val-bfreq">305 Hz</output></label>
+            <label class="fx-slider"><span>MFREQ</span><input type="range" id="trim-mfreq" min="150" max="5000" step="10" value="750"><output id="val-mfreq">750 Hz</output></label>
+            <label class="fx-slider"><span>MID Q</span><input type="range" id="trim-midq" min="0.2" max="5.0" step="0.05" value="0.707"><output id="val-midq">0.71</output></label>
+            <label class="fx-slider"><span>TFREQ</span><input type="range" id="trim-tfreq" min="1000" max="4000" step="25" value="2000"><output id="val-tfreq">2000 Hz</output></label>
+            <label class="fx-slider"><span>ANTIALIAS</span><input type="range" id="trim-alias" min="0" max="100" step="1" value="66"><output id="val-alias">66%</output></label>
+          </div>
+        </div>
+        <div class="settings-pane" data-settings-pane="cabir" hidden>
+          <div class="fx-slider-grid">
+            <label class="fx-slider"><span>MIC 1 DIST</span><input type="range" min="0" max="100" value="25" data-unit="%"><output>25%</output></label>
+            <label class="fx-slider"><span>MIC 1 POS</span><input type="range" min="0" max="100" value="40" data-unit="%"><output>40%</output></label>
+            <label class="fx-slider"><span>MIC 1 ANGLE</span><input type="range" min="0" max="45" value="0" data-unit="°"><output>0°</output></label>
+            <label class="fx-slider"><span>MIC 2 DIST</span><input type="range" min="0" max="100" value="55" data-unit="%"><output>55%</output></label>
+            <label class="fx-slider"><span>MIC BLEND</span><input type="range" min="0" max="100" value="50" data-unit="%"><output>50%</output></label>
+          </div>
+        </div>
+      </aside>
+
+      <!-- ==================== OVERLAY 3: NOISE GATE BAY ==================== -->
+      <aside class="studio-overlay fx-bay" id="gate-bay" hidden aria-label="Noise Gate Bay">
+        <div class="overlay-hdr">
+          <span class="overlay-title">NOISE GATE</span>
+          <button type="button" class="chip-btn" id="gate-power-chip" data-active="false">BYPASSED</button>
+          <span class="fx-mode-chips" data-chip-group="gate-pos">
+            <button type="button" class="chip-btn" data-active="true">PRE</button>
+            <button type="button" class="chip-btn">POST</button>
+            <button type="button" class="chip-btn">DUAL</button>
+          </span>
+          <button type="button" class="overlay-close-btn" data-close-overlay aria-label="Close Gate Bay (Esc)">×</button>
+        </div>
+        <div class="fx-slider-grid">
+          <label class="fx-slider"><span>THRESH</span><input type="range" min="-80" max="0" value="-50" data-unit=" dB"><output>-50 dB</output></label>
+          <label class="fx-slider"><span>HYST</span><input type="range" min="0" max="12" value="4" data-unit=" dB"><output>4 dB</output></label>
+          <label class="fx-slider"><span>ATTACK</span><input type="range" min="0.1" max="50" step="0.1" value="0.5" data-unit=" ms"><output>0.5 ms</output></label>
+          <label class="fx-slider"><span>HOLD</span><input type="range" min="0" max="200" value="15" data-unit=" ms"><output>15 ms</output></label>
+          <label class="fx-slider"><span>RELEASE</span><input type="range" min="10" max="500" value="80" data-unit=" ms"><output>80 ms</output></label>
+          <label class="fx-slider"><span>SC HPF</span><input type="range" min="20" max="500" value="80" data-unit=" Hz"><output>80 Hz</output></label>
+        </div>
+      </aside>
+
+      <!-- ==================== OVERLAY 4: STEREO DELAY BAY ==================== -->
+      <aside class="studio-overlay fx-bay" id="delay-bay" data-bypassed="true" hidden aria-label="Stereo Delay Bay">
+        <div class="overlay-hdr">
+          <span class="overlay-title">STEREO DELAY</span>
+          <button type="button" class="chip-btn" id="delay-power-chip" data-active="false">BYPASSED</button>
+          <span class="fx-mode-chips" data-chip-group="delay-mode">
+            <button type="button" class="chip-btn">DIGITAL</button>
+            <button type="button" class="chip-btn" data-active="true">TAPE</button>
+            <button type="button" class="chip-btn">BBD</button>
+            <button type="button" class="chip-btn">PING-PONG</button>
+            <button type="button" class="chip-btn">DUAL</button>
+          </span>
+          <span class="fx-action-chips">
+            <button type="button" class="chip-btn" id="delay-sync-chip" data-active="true">SYNC</button>
+            <button type="button" class="chip-btn" id="delay-tap-chip">TAP 120 BPM</button>
+            <button type="button" class="chip-btn" id="delay-trails-chip" data-active="true">TRAILS</button>
+            <button type="button" class="chip-btn" id="delay-more-chip" data-active="false">MORE ▾</button>
+            <button type="button" class="chip-btn" id="delay-reset-chip">RESET</button>
+          </span>
+          <button type="button" class="overlay-close-btn" data-close-overlay aria-label="Close Delay Bay (Esc)">×</button>
+        </div>
+        <div class="fx-slider-grid fx-primary-grid">
+          <label class="fx-slider"><span>TIME</span><input type="range" min="1" max="2000" value="375" data-default="375" data-unit=" ms"><output>375 ms</output></label>
+          <label class="fx-slider"><span>FEEDBACK</span><input type="range" min="0" max="110" value="35" data-default="35" data-unit="%" data-warn-above="100"><output>35%</output></label>
+          <label class="fx-slider"><span>MIX</span><input type="range" min="0" max="100" value="28" data-default="28" data-unit="%"><output>28%</output></label>
+          <label class="fx-slider"><span>DUCK</span><input type="range" min="0" max="100" value="0" data-default="0" data-unit="%"><output>0%</output></label>
+        </div>
+        <div class="fx-slider-grid fx-advanced-grid" id="delay-more-grid" hidden>
+          <label class="fx-slider"><span>LO CUT</span><input type="range" min="20" max="2000" value="120" data-default="120" data-unit=" Hz"><output>120 Hz</output></label>
+          <label class="fx-slider"><span>HI CUT</span><input type="range" min="800" max="20000" step="100" value="6500" data-default="6500" data-unit=" Hz"><output>6500 Hz</output></label>
+          <label class="fx-slider"><span>MOD RATE</span><input type="range" min="0.1" max="8.0" step="0.1" value="0.6" data-default="0.6" data-unit=" Hz"><output>0.6 Hz</output></label>
+          <label class="fx-slider"><span>MOD DEPTH</span><input type="range" min="0" max="100" value="20" data-default="20" data-unit="%"><output>20%</output></label>
+          <label class="fx-slider"><span>DRIVE</span><input type="range" min="0" max="100" value="25" data-default="25" data-unit="%"><output>25%</output></label>
+          <label class="fx-slider"><span>WIDTH</span><input type="range" min="0" max="100" value="100" data-default="100" data-unit="%"><output>100%</output></label>
+        </div>
+      </aside>
+
+      <!-- ==================== OVERLAY 5: STEREO VINTAGE REVERB BAY ==================== -->
+      <aside class="studio-overlay fx-bay" id="reverb-bay" data-bypassed="true" data-era="1980s" hidden aria-label="Vintage Reverb Bay">
+        <div class="overlay-hdr">
+          <span class="overlay-title">VINTAGE REVERB</span>
+          <button type="button" class="chip-btn" id="reverb-power-chip" data-active="false">BYPASSED</button>
+          <span class="fx-mode-chips" data-chip-group="reverb-mode">
+            <button type="button" class="chip-btn" data-active="true">CONCERT HALL</button>
+            <button type="button" class="chip-btn">PLATE</button>
+            <button type="button" class="chip-btn">ROOM</button>
+            <button type="button" class="chip-btn">CHAMBER</button>
+            <button type="button" class="chip-btn">AMBIENCE</button>
+            <button type="button" class="chip-btn">DIRTY HALL</button>
+            <button type="button" class="chip-btn">NONLIN</button>
+            <button type="button" class="chip-btn">CATHEDRAL</button>
+          </span>
+          <span class="fx-mode-chips" data-chip-group="reverb-era">
+            <button type="button" class="chip-btn">1970s</button>
+            <button type="button" class="chip-btn" data-active="true">1980s</button>
+            <button type="button" class="chip-btn">NOW</button>
+          </span>
+          <span class="fx-action-chips">
+            <button type="button" class="chip-btn" id="reverb-freeze-chip" data-active="false">FREEZE</button>
+            <button type="button" class="chip-btn" id="reverb-trails-chip" data-active="true">TRAILS</button>
+            <button type="button" class="chip-btn" id="reverb-more-chip" data-active="false">MORE ▾</button>
+            <button type="button" class="chip-btn" id="reverb-reset-chip">RESET</button>
+          </span>
+          <button type="button" class="overlay-close-btn" data-close-overlay aria-label="Close Reverb Bay (Esc)">×</button>
+        </div>
+        <div class="fx-slider-grid fx-primary-grid">
+          <label class="fx-slider"><span>MIX</span><input type="range" min="0" max="100" value="25" data-default="25" data-unit="%"><output>25%</output></label>
+          <label class="fx-slider"><span>PRE-DELAY</span><input type="range" min="0" max="500" value="20" data-default="20" data-unit=" ms"><output>20 ms</output></label>
+          <label class="fx-slider"><span>DECAY</span><input type="range" min="0.2" max="20" step="0.1" value="2.2" data-default="2.2" data-unit=" s"><output>2.2 s</output></label>
+          <label class="fx-slider"><span>SIZE</span><input type="range" min="0" max="100" value="60" data-default="60" data-unit="%"><output>60%</output></label>
+        </div>
+        <div class="fx-slider-grid fx-advanced-grid" id="reverb-more-grid" hidden>
+          <label class="fx-slider"><span>HIGH FREQ</span><input type="range" min="1000" max="20000" step="100" value="6000" data-default="6000" data-unit=" Hz"><output>6000 Hz</output></label>
+          <label class="fx-slider"><span>HIGH SHELF</span><input type="range" min="-24" max="0" step="0.5" value="-6" data-default="-6" data-unit=" dB"><output>-6 dB</output></label>
+          <label class="fx-slider"><span>BASS FREQ</span><input type="range" min="100" max="2000" step="10" value="500" data-default="500" data-unit=" Hz"><output>500 Hz</output></label>
+          <label class="fx-slider"><span>BASS MULT</span><input type="range" min="0.25" max="2.5" step="0.05" value="1.0" data-default="1.0" data-unit="x"><output>1.0x</output></label>
+          <label class="fx-slider"><span>ATTACK</span><input type="range" min="0" max="100" value="15" data-default="15" data-unit="%"><output>15%</output></label>
+          <label class="fx-slider"><span>EARLY DIFF</span><input type="range" min="0" max="100" value="75" data-default="75" data-unit="%"><output>75%</output></label>
+          <label class="fx-slider"><span>LATE DIFF</span><input type="range" min="0" max="100" value="85" data-default="85" data-unit="%"><output>85%</output></label>
+          <label class="fx-slider"><span>MOD RATE</span><input type="range" min="0.1" max="5.0" step="0.1" value="0.8" data-default="0.8" data-unit=" Hz"><output>0.8 Hz</output></label>
+          <label class="fx-slider"><span>MOD DEPTH</span><input type="range" min="0" max="100" value="35" data-default="35" data-unit="%"><output>35%</output></label>
+          <label class="fx-slider"><span>LOW CUT</span><input type="range" min="20" max="2000" step="10" value="80" data-default="80" data-unit=" Hz"><output>80 Hz</output></label>
+          <label class="fx-slider"><span>HIGH CUT</span><input type="range" min="1000" max="20000" step="100" value="12000" data-default="12000" data-unit=" Hz"><output>12000 Hz</output></label>
+        </div>
+      </aside>
+
+      <!-- ==================== OVERLAY 5B: REVERB 2 (NHE TAJ MAHAL) BAY ==================== -->
+      <aside class="studio-overlay fx-bay" id="reverb2-bay" data-bypassed="true" data-vintage="true" hidden aria-label="Reverb 2 — NHE Taj Mahal Bay">
+        <div class="overlay-hdr">
+          <span class="overlay-title">REVERB 2 · TAJ MAHAL</span>
+          <button type="button" class="chip-btn" id="reverb2-power-chip" data-active="false">BYPASSED</button>
+          <span class="fx-mode-chips" data-chip-group="reverb2-preset">
+            <button type="button" class="chip-btn" data-active="true">1988 FACTORY</button>
+            <button type="button" class="chip-btn">UNIVERSE</button>
+            <button type="button" class="chip-btn">EMPTY ROOM</button>
+            <button type="button" class="chip-btn">HOUSES OF WORSHIP</button>
+            <button type="button" class="chip-btn">SPACY STRUMMER</button>
+          </span>
+          <span class="fx-action-chips">
+            <button type="button" class="chip-btn" id="reverb2-vintage-chip" data-active="true">VINTAGE 16-BIT</button>
+            <button type="button" class="chip-btn" id="reverb2-trails-chip" data-active="true">TRAILS</button>
+            <button type="button" class="chip-btn" id="reverb2-more-chip" data-active="false">MORE ▾</button>
+            <button type="button" class="chip-btn" id="reverb2-reset-chip">RESET</button>
+          </span>
+          <button type="button" class="overlay-close-btn" data-close-overlay aria-label="Close Reverb 2 Bay (Esc)">×</button>
+        </div>
+        <div class="fx-slider-grid fx-primary-grid">
+          <label class="fx-slider"><span>MIX</span><input type="range" min="0" max="100" value="28" data-default="28" data-unit="%"><output>28%</output></label>
+          <label class="fx-slider"><span>PRE-DELAY</span><input type="range" min="0" max="140" value="81" data-default="81" data-unit=" ms"><output>81 ms</output></label>
+          <label class="fx-slider"><span>DECAY</span><input type="range" min="1" max="99" value="72" data-default="72" data-unit=""><output>72</output></label>
+          <label class="fx-slider"><span>DIFFUSION</span><input type="range" min="0" max="9" value="9" data-default="9" data-unit=" / 9"><output>9 / 9</output></label>
+        </div>
+        <div class="fx-slider-grid fx-advanced-grid" id="reverb2-more-grid" hidden>
+          <label class="fx-slider"><span>CHORUS SPEED</span><input type="range" min="0" max="99" value="61" data-default="61" data-unit=""><output>61</output></label>
+          <label class="fx-slider"><span>CHORUS DEPTH</span><input type="range" min="0" max="99" value="31" data-default="31" data-unit=""><output>31</output></label>
+          <label class="fx-slider"><span>CHORUS FB</span><input type="range" min="0" max="99" value="20" data-default="20" data-unit="%"><output>20%</output></label>
+        </div>
+      </aside>
+
+      <!-- ==================== OVERLAY 6: CHROMATIC TUNER MODAL ==================== -->
+      <aside class="studio-overlay tuner-overlay" id="tuner-overlay" hidden aria-label="Chromatic Tuner">
+        <div class="overlay-hdr">
+          <span class="overlay-title">CHROMATIC TUNER</span>
+          <span class="fx-mode-chips" data-chip-group="tuner-mode">
+            <button type="button" class="chip-btn" data-active="true">NEEDLE</button>
+            <button type="button" class="chip-btn">STROBE</button>
+          </span>
+          <button type="button" class="chip-btn" id="tuner-mute-btn">LIVE</button>
+          <button type="button" class="overlay-close-btn" data-close-overlay aria-label="Close Tuner (Esc)">×</button>
+        </div>
+        <div class="tuner-readout-stage">
+          <div class="tuner-note-big" id="tuner-note-big">▸ E2 ◂</div>
+          <div class="tuner-cents-readout" id="tuner-cents-readout">82.4 Hz · 0.0 ct · A4 = 440 Hz</div>
+          <div class="tuner-scale-bar" id="tuner-scale-bar"></div>
+        </div>
+      </aside>
+
+      <!-- ==================== OVERLAY 7: ROCK & METAL DRUM SEQUENCER ==================== -->
+      <aside class="studio-overlay drums-overlay" id="drums-overlay" hidden aria-label="Drum Sequencer">
+        <div class="overlay-hdr">
+          <span class="overlay-title">DRUM SEQUENCER</span>
+          <button type="button" class="chip-btn" id="drums-modal-play">▶ PLAY</button>
+          <span class="fx-mode-chips" data-chip-group="drum-groove" id="drum-groove-chips">
+            <button type="button" class="chip-btn">Rock</button>
+            <button type="button" class="chip-btn" data-active="true">Hard Rock</button>
+            <button type="button" class="chip-btn">Punk</button>
+            <button type="button" class="chip-btn">Thrash</button>
+            <button type="button" class="chip-btn">Metal</button>
+          </span>
+          <button type="button" class="overlay-close-btn" data-close-overlay aria-label="Close Drum Sequencer (Esc)">×</button>
+        </div>
+        <div class="drum-grid" id="drum-grid"></div>
+      </aside>
+
+      <!-- ==================== OVERLAY 8: CAPTURE STUDIO MODAL ==================== -->
+      <aside class="studio-overlay capture-overlay" id="capture-overlay" hidden aria-label="Capture Studio">
+        <div class="overlay-hdr">
+          <span class="overlay-title">CAPTURE &amp; CLOUD TRAIN STUDIO</span>
+          <button type="button" class="overlay-close-btn" data-close-overlay aria-label="Close Capture Studio (Esc)">×</button>
+        </div>
+        <p class="preset-empty">Reamp your real tube amp or pedal through AIDA-X, run a 2-second latency calibration, and train a neural `.aidax` model (LSTM / WaveNet A1/A2/A2Nano) with instant A/B auditioning.</p>
+        <div class="settings-chip-row">
+          <button type="button" class="chip-btn" data-active="true">1. CALIBRATE</button>
+          <button type="button" class="chip-btn">2. RECORD TAKE</button>
+          <button type="button" class="chip-btn">3. CLOUD TRAIN</button>
+          <button type="button" class="chip-btn">4. A/B AUDITION</button>
+        </div>
+      </aside>
     </section>
   </main>
   <script src="app.js"></script>

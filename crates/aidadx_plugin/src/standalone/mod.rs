@@ -12,8 +12,10 @@
 
 pub mod audio_io;
 pub mod controller;
+pub mod dwarf;
 pub use crate::files;
 pub mod permission;
+pub mod state;
 pub mod window;
 
 use std::path::PathBuf;

@@ -4,23 +4,32 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::mpsc;
 use std::sync::Arc;
 
 use aidadx_core::pipeline::drums::{DrumRuntimeConfig, StepPattern};
 use aidadx_core::pipeline::{
     AudioGraph, EngineOutputs, FileLoader, FileSource, ParameterIndex, TransportContext,
-    STATE_DEFAULT_FILE,
+    IR1_DIST_ID, IR_BLEND_ID, SPATIAL_IR_INPUT_PARAMETERS, STATE_DEFAULT_FILE,
 };
 use aidadx_ui::model::{
-    DrumStatusSeverity, FileSlotKind, MicrophonePermissionState, NoopEditSink, ParamEditSink,
-    StandaloneAudioUiState, UiModel, STANDALONE_BUFFER_SIZES,
+    DrumStatusSeverity, DwarfTransferStatus, FileSlotKind, MicrophonePermissionState, NoopEditSink,
+    ParamEditSink, RigPresetEntry, StandaloneAudioUiState, UiModel, STANDALONE_BUFFER_SIZES,
 };
 
 use crate::{DrumBridgeFeedback, PluginDrumBridge};
 
 use super::audio_io::{AtomicParamBridge, AudioBackend, AudioStreamRequest, CpalAudioBackend};
-use super::files::{build_preset_entries_for_path, FileDialogBackend, NativeFileDialog};
+use super::dwarf::{send_rig_to_dwarf_blocking, DwarfTransferOutcome};
+use super::files::{
+    build_preset_entries_for_dir, build_preset_entries_for_path, FileDialogBackend,
+    NativeFileDialog,
+};
 use super::permission::{MicrophonePermissionBackend, SystemMicrophonePermission};
+use super::state::{
+    apply_param_map_to_snapshot, default_standalone_state_path, load_state, record_recent_dir,
+    save_state, snapshot_to_param_map, StandalonePersistedState,
+};
 
 /// Initial configuration passed into [`StandaloneController::new`].
 #[derive(Debug, Clone)]
@@ -63,9 +72,11 @@ pub struct StandaloneController {
     last_mic_permission: MicrophonePermissionState,
     last_model_dir: Option<PathBuf>,
     last_cabinet_dir: Option<PathBuf>,
+    state_path: Option<PathBuf>,
     pre_frame_audio_snapshot: Option<AudioSelectionSnapshot>,
     last_auto_restart: Option<std::time::Instant>,
     last_xrun_counts: (u64, u64),
+    dwarf_rx: Option<mpsc::Receiver<DwarfTransferOutcome>>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -83,48 +94,80 @@ impl StandaloneController {
     /// [`SystemMicrophonePermission`], and [`NativeFileDialog`], automatically queuing the
     /// bundled default neural model and cabinet IR on startup.
     pub fn new_production(options: StandaloneInitOptions) -> Self {
-        Self::with_backends(
+        Self::with_backends_and_state_path(
             options,
             Box::new(CpalAudioBackend::new()),
             Box::new(SystemMicrophonePermission),
             Box::new(NativeFileDialog),
+            default_standalone_state_path(),
         )
     }
 
     /// Creates a [`StandaloneController`] with injectable backends (used by production and
-    /// headless unit/integration tests).
+    /// headless unit/integration tests, without reading/writing user config on disk).
     pub fn with_backends(
         options: StandaloneInitOptions,
         audio_backend: Box<dyn AudioBackend>,
         permission_backend: Box<dyn MicrophonePermissionBackend>,
         file_dialog_backend: Box<dyn FileDialogBackend>,
     ) -> Self {
+        Self::with_backends_and_state_path(
+            options,
+            audio_backend,
+            permission_backend,
+            file_dialog_backend,
+            None,
+        )
+    }
+
+    /// Creates a [`StandaloneController`] with injectable backends and an optional on-disk
+    /// persistence path (`standalone_state.json`).
+    pub fn with_backends_and_state_path(
+        options: StandaloneInitOptions,
+        audio_backend: Box<dyn AudioBackend>,
+        permission_backend: Box<dyn MicrophonePermissionBackend>,
+        file_dialog_backend: Box<dyn FileDialogBackend>,
+        state_path: Option<PathBuf>,
+    ) -> Self {
+        let persisted = state_path.as_deref().and_then(load_state);
+
         let buffer_size = if STANDALONE_BUFFER_SIZES.contains(&options.buffer_size_samples) {
             options.buffer_size_samples
         } else {
             128
         };
+        let restored_buffer_size = persisted
+            .as_ref()
+            .and_then(|s| s.buffer_size_samples)
+            .filter(|sz| STANDALONE_BUFFER_SIZES.contains(sz))
+            .unwrap_or(buffer_size);
 
         // Build `AudioGraph` and attach a dedicated background `FileLoader` onto its lock-free
         // `model_slot` and `cabinet_slot`, queuing the bundled default `.json` neural model and
         // bundled default `.wav` cabinet IR immediately on startup!
-        let graph = AudioGraph::builder()
+        let mut graph = AudioGraph::builder()
             .sample_rate(48_000.0)
-            .max_block_size(buffer_size as usize)
+            .max_block_size(restored_buffer_size as usize)
             .background_loader(false)
             .build();
 
         let outputs = graph.outputs();
-        let initial_params = graph.params();
+        let mut initial_params = graph.params();
+        if let Some(saved) = persisted.as_ref() {
+            apply_param_map_to_snapshot(&saved.params, &mut initial_params);
+            graph.set_params(&initial_params);
+        }
+
         let drum_bridge = Arc::new(PluginDrumBridge::from_graph(&graph));
         let logger: aidadx_core::pipeline::LogFn = Arc::new(|level, msg| {
             if level == aidadx_core::pipeline::LogLevel::Error {
                 eprintln!("AIDA-X loader error: {msg}");
             }
         });
-        let loader = FileLoader::spawn_with_logger(
+        let loader = FileLoader::spawn_with_outputs(
             graph.engine().model_slot(),
             graph.engine().cabinet_slot(),
+            Arc::clone(&outputs),
             Some(logger),
         );
         loader.request_model(
@@ -135,40 +178,114 @@ impl StandaloneController {
         );
         loader.request_cabinet(FileSource::Default, 48_000.0, false);
         let param_bridge = Arc::new(AtomicParamBridge::from_snapshot(&initial_params));
+        if let Some(bpm) = persisted.as_ref().and_then(|s| s.internal_bpm) {
+            if bpm.is_finite() {
+                param_bridge.set_internal_bpm(bpm);
+            }
+        }
         let cpu_load_bits = Arc::new(AtomicU32::new(0.0_f32.to_bits()));
 
         let devices = audio_backend.enumerate_devices();
         let initial_perm = permission_backend.query();
+        let selected_input_device = persisted
+            .as_ref()
+            .and_then(|s| s.input_device.as_deref())
+            .and_then(|name| devices.input_devices.iter().position(|d| d == name))
+            .unwrap_or(devices.default_input);
+        let selected_output_device = persisted
+            .as_ref()
+            .and_then(|s| s.output_device.as_deref())
+            .and_then(|name| devices.output_devices.iter().position(|d| d == name))
+            .unwrap_or(devices.default_output);
         let initial_channel_count = devices
             .input_channel_counts
-            .get(devices.default_input)
+            .get(selected_input_device)
             .copied()
             .filter(|&c| c > 0)
             .unwrap_or(1);
+        let selected_input_channel = persisted
+            .as_ref()
+            .and_then(|s| s.input_channel)
+            .map(|ch| ch.min(initial_channel_count.saturating_sub(1)))
+            .unwrap_or(0);
+
+        let selected_in_name = devices.input_devices.get(selected_input_device).map(String::as_str);
+        let selected_out_name = devices
+            .output_devices
+            .get(selected_output_device)
+            .map(String::as_str);
+        let feedback_prone = is_builtin_feedback_pair(selected_in_name, selected_out_name);
+
+        let resolved_perm = if !feedback_prone && initial_perm == MicrophonePermissionState::Undetermined {
+            permission_backend.request_on_enable()
+        } else {
+            initial_perm
+        };
+        let initial_input_enabled = resolved_perm.can_request_or_capture() && !feedback_prone;
+        let initial_status = if resolved_perm == MicrophonePermissionState::Denied {
+            "Microphone permission denied — allow AIDA-X in System Settings > Privacy > Microphone"
+                .to_owned()
+        } else if feedback_prone {
+            "Feedback Guard: Built-in Mic + Speakers muted — connect USB interface or headphones"
+                .to_owned()
+        } else {
+            "Initializing audio engine...".to_owned()
+        };
 
         let mut ui_model = UiModel::new(Arc::clone(&outputs));
+        ui_model.params = initial_params;
         ui_model.drums.available_kits = crate::files::discover_bundled_drum_kits();
         let initial_drum_meta = drum_bridge.ui_metadata_snapshot();
         ui_model.drums.kit_name = initial_drum_meta.kit_name;
         ui_model.drums.kit_ram_bytes = initial_drum_meta.kit_ram_bytes;
         ui_model.drums.kit_ram_warning = initial_drum_meta.kit_ram_warning;
         ui_model.sample_rate_hz = 48_000;
-        ui_model.block_size = buffer_size;
+        ui_model.block_size = restored_buffer_size;
         ui_model.cpu_load_norm = 0.0;
         ui_model.standalone_audio = Some(StandaloneAudioUiState {
             input_devices: devices.input_devices,
-            selected_input_device: devices.default_input,
+            selected_input_device,
             output_devices: devices.output_devices,
-            selected_output_device: devices.default_output,
-            selected_input_channel: 0,
+            selected_output_device,
+            selected_input_channel,
             input_channel_count: initial_channel_count,
             input_channel_counts: devices.input_channel_counts,
-            buffer_size_samples: buffer_size,
-            input_enabled: false,
-            mic_permission: initial_perm,
+            buffer_size_samples: restored_buffer_size,
+            input_enabled: initial_input_enabled,
+            mic_permission: resolved_perm,
             settings_open: false,
-            status_message: "Initializing audio engine...".to_owned(),
+            status_message: initial_status,
         });
+
+        let mut last_model_dir = None;
+        let mut last_cabinet_dir = None;
+        if let Some(saved) = persisted.as_ref() {
+            ui_model.recent_model_dirs = saved
+                .recent_model_dirs
+                .iter()
+                .filter(|d| Path::new(d).is_dir())
+                .cloned()
+                .collect();
+            ui_model.default_model_dir = saved
+                .default_model_dir
+                .as_ref()
+                .filter(|d| Path::new(d).is_dir())
+                .cloned();
+            last_model_dir = ui_model.default_model_dir.as_ref().map(PathBuf::from);
+
+            ui_model.recent_cabinet_dirs = saved
+                .recent_cabinet_dirs
+                .iter()
+                .filter(|d| Path::new(d).is_dir())
+                .cloned()
+                .collect();
+            ui_model.default_cabinet_dir = saved
+                .default_cabinet_dir
+                .as_ref()
+                .filter(|d| Path::new(d).is_dir())
+                .cloned();
+            last_cabinet_dir = ui_model.default_cabinet_dir.as_ref().map(PathBuf::from);
+        }
 
         let mut controller = Self {
             ui_model,
@@ -181,19 +298,50 @@ impl StandaloneController {
             audio_backend,
             permission_backend,
             file_dialog_backend,
-            last_mic_permission: initial_perm,
-            last_model_dir: None,
-            last_cabinet_dir: None,
+            last_mic_permission: resolved_perm,
+            last_model_dir,
+            last_cabinet_dir,
+            state_path,
             pre_frame_audio_snapshot: None,
             last_auto_restart: None,
             last_xrun_counts: (0, 0),
+            dwarf_rx: None,
         };
 
         if let Some(model_path) = &options.initial_model_path {
-            controller.apply_picked_file(FileSlotKind::NeuralModel, model_path);
+            controller.apply_file_with_default_flag(FileSlotKind::NeuralModel, model_path, true);
+        } else if let Some(saved_model) = persisted
+            .as_ref()
+            .and_then(|s| s.model_source.as_deref())
+            .filter(|s| *s != STATE_DEFAULT_FILE && Path::new(s).is_file())
+        {
+            controller.apply_file_with_default_flag(
+                FileSlotKind::NeuralModel,
+                Path::new(saved_model),
+                false,
+            );
+        } else if let Some(default_dir) = controller.ui_model.default_model_dir.clone() {
+            controller.ui_model.models =
+                build_preset_entries_for_dir(Path::new(&default_dir), FileSlotKind::NeuralModel);
+            controller.ui_model.selected_model = 0;
         }
+
         if let Some(cab_path) = &options.initial_cabinet_path {
-            controller.apply_picked_file(FileSlotKind::CabinetIr, cab_path);
+            controller.apply_file_with_default_flag(FileSlotKind::CabinetIr, cab_path, true);
+        } else if let Some(saved_cab) = persisted
+            .as_ref()
+            .and_then(|s| s.cabinet_source.as_deref())
+            .filter(|s| *s != STATE_DEFAULT_FILE && Path::new(s).is_file())
+        {
+            controller.apply_file_with_default_flag(
+                FileSlotKind::CabinetIr,
+                Path::new(saved_cab),
+                false,
+            );
+        } else if let Some(default_dir) = controller.ui_model.default_cabinet_dir.clone() {
+            controller.ui_model.cabinets =
+                build_preset_entries_for_dir(Path::new(&default_dir), FileSlotKind::CabinetIr);
+            controller.ui_model.selected_cabinet = 0;
         }
 
         if options.enable_input_on_startup {
@@ -212,6 +360,17 @@ impl StandaloneController {
         self.ui_model.cpu_load_norm = cpu.clamp(0.0, 1.0);
         self.ui_model.delay_host_tempo_active = false;
         self.ui_model.delay_effective_bpm = self.param_bridge.internal_bpm();
+        if let Some(init) = self.loader.take_initial_spatial_coords() {
+            self.ui_model.params.spatial = init;
+            for desc in &SPATIAL_IR_INPUT_PARAMETERS {
+                if let Some(val) = init.get(desc.id) {
+                    self.param_bridge.store_extended_parameter(desc.id, val);
+                    if let Some(graph) = self.offline_graph.as_mut() {
+                        let _ = graph.set_extended_parameter(desc.id, val);
+                    }
+                }
+            }
+        }
         let live_perm = self.permission_backend.query();
         let prev_perm = self.last_mic_permission;
         self.last_mic_permission = live_perm;
@@ -302,6 +461,39 @@ impl StandaloneController {
         self.drum_bridge.collect_garbage();
         self.ui_model.model_error = self.loader.last_model_error();
         self.ui_model.cabinet_error = self.loader.last_cabinet_error();
+        let loader_ref = &self.loader;
+        self.ui_model
+            .sync_model_metadata(loader_ref.model_metadata_generation(), || {
+                loader_ref.active_model_metadata()
+            });
+        if let Some(rx) = &self.dwarf_rx {
+            match rx.try_recv() {
+                Ok(DwarfTransferOutcome::LiveOnDwarf { summary }) => {
+                    self.ui_model.dwarf_transfer.status =
+                        DwarfTransferStatus::Success(summary.clone());
+                    self.ui_model.preset_notice = Some(summary);
+                    self.dwarf_rx = None;
+                }
+                Ok(DwarfTransferOutcome::SavedLocallyOnly { summary }) => {
+                    self.ui_model.dwarf_transfer.status =
+                        DwarfTransferStatus::Success(summary.clone());
+                    self.ui_model.preset_notice = Some(summary);
+                    self.dwarf_rx = None;
+                }
+                Ok(DwarfTransferOutcome::Failed { error }) => {
+                    self.ui_model.dwarf_transfer.status =
+                        DwarfTransferStatus::Error(error.clone());
+                    self.ui_model.preset_notice = Some(error);
+                    self.dwarf_rx = None;
+                }
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    self.ui_model.dwarf_transfer.status =
+                        DwarfTransferStatus::Error("Dwarf transfer worker stopped".to_owned());
+                    self.dwarf_rx = None;
+                }
+                Err(mpsc::TryRecvError::Empty) => {}
+            }
+        }
     }
 
     /// Returns a reference to the shared [`EngineOutputs`] (`ModelInputSize`, `MeterIn`, `MeterOut`).
@@ -346,8 +538,59 @@ impl StandaloneController {
 
     /// Shuts down active streams cleanly before application exit.
     pub fn shutdown(&mut self) {
+        self.persist_state();
         if let Some(graph) = self.audio_backend.stop_and_reclaim_graph() {
             self.offline_graph = Some(graph);
+        }
+    }
+
+    /// Saves the current parameters, active model/cabinet, recent/default folders, and audio
+    /// settings to `self.state_path` when configured.
+    pub fn persist_state(&self) {
+        let Some(path) = self.state_path.as_deref() else {
+            return;
+        };
+        let model_source = self
+            .ui_model
+            .models
+            .get(self.ui_model.selected_model)
+            .map(|e| e.state_value.clone());
+        let cabinet_source = self
+            .ui_model
+            .cabinets
+            .get(self.ui_model.selected_cabinet)
+            .map(|e| e.state_value.clone());
+        let (input_device, output_device, input_channel, buffer_size_samples) = self
+            .ui_model
+            .standalone_audio
+            .as_ref()
+            .map(|a| {
+                (
+                    a.input_devices.get(a.selected_input_device).cloned(),
+                    a.output_devices.get(a.selected_output_device).cloned(),
+                    Some(a.selected_input_channel),
+                    Some(a.buffer_size_samples),
+                )
+            })
+            .unwrap_or((None, None, None, None));
+
+        let state = StandalonePersistedState {
+            version: 1,
+            params: snapshot_to_param_map(&self.ui_model.params),
+            internal_bpm: Some(self.param_bridge.internal_bpm()),
+            model_source,
+            cabinet_source,
+            recent_model_dirs: self.ui_model.recent_model_dirs.clone(),
+            default_model_dir: self.ui_model.default_model_dir.clone(),
+            recent_cabinet_dirs: self.ui_model.recent_cabinet_dirs.clone(),
+            default_cabinet_dir: self.ui_model.default_cabinet_dir.clone(),
+            input_device,
+            output_device,
+            input_channel,
+            buffer_size_samples,
+        };
+        if let Err(err) = save_state(path, &state) {
+            eprintln!("AIDA-X standalone state save error: {err}");
         }
     }
 
@@ -399,6 +642,7 @@ impl StandaloneController {
         if let Some(snapshot) = frame_snapshot {
             self.restore_audio_selection_snapshot(snapshot);
         }
+        let mut should_persist = false;
         for action in actions {
             match action {
                 DeferredStandaloneAction::SetInputEnabled(enabled) => {
@@ -434,6 +678,7 @@ impl StandaloneController {
                     }
                     if self.restart_audio_streams() {
                         frame_snapshot = self.capture_audio_selection_snapshot();
+                        should_persist = true;
                     } else if let (Some(audio), Some((prev_dev, prev_ch, prev_count))) =
                         (&mut self.ui_model.standalone_audio, prev)
                     {
@@ -456,6 +701,7 @@ impl StandaloneController {
                     }
                     if self.restart_audio_streams() {
                         frame_snapshot = self.capture_audio_selection_snapshot();
+                        should_persist = true;
                     } else if let (Some(audio), Some(prev_dev)) =
                         (&mut self.ui_model.standalone_audio, prev_out)
                     {
@@ -475,6 +721,7 @@ impl StandaloneController {
                     }
                     if self.restart_audio_streams() {
                         frame_snapshot = self.capture_audio_selection_snapshot();
+                        should_persist = true;
                     } else if let (Some(audio), Some(ch)) =
                         (&mut self.ui_model.standalone_audio, prev_ch)
                     {
@@ -499,6 +746,7 @@ impl StandaloneController {
                         self.ui_model.block_size = size;
                         if self.restart_audio_streams() {
                             frame_snapshot = self.capture_audio_selection_snapshot();
+                            should_persist = true;
                         } else {
                             if let Some(audio) = &mut self.ui_model.standalone_audio {
                                 audio.buffer_size_samples = prev_buf.0;
@@ -525,7 +773,12 @@ impl StandaloneController {
                     };
                     if let Some(picked) = self.file_dialog_backend.pick_file(slot, initial_dir) {
                         self.apply_picked_file(slot, &picked);
+                        should_persist = true;
                     }
+                }
+                DeferredStandaloneAction::SelectDefaultFolder(slot, dir) => {
+                    self.apply_default_folder(slot, Path::new(&dir));
+                    should_persist = true;
                 }
                 DeferredStandaloneAction::SelectModel(source) => {
                     let p = self.ui_model.params;
@@ -535,11 +788,13 @@ impl StandaloneController {
                         p.param2,
                         true,
                     );
+                    should_persist = true;
                 }
                 DeferredStandaloneAction::SelectCabinet(source) => {
                     let sr = (self.ui_model.sample_rate_hz.max(8_000)) as f64;
                     self.loader
                         .request_cabinet(FileSource::from_state(&source), sr, true);
+                    should_persist = true;
                 }
                 DeferredStandaloneAction::LoadDrumMidi(path) => {
                     let _ = self.drum_bridge.load_midi(&path);
@@ -555,7 +810,25 @@ impl StandaloneController {
                     let _ = self.drum_bridge.load_kit(&path, sr);
                     self.drain_drum_feedback();
                 }
+                DeferredStandaloneAction::SendRigToDwarf { preset, host } => {
+                    let (tx, rx) = mpsc::channel();
+                    self.dwarf_rx = Some(rx);
+                    self.ui_model.dwarf_transfer.status = DwarfTransferStatus::Sending;
+                    std::thread::Builder::new()
+                        .name("aida-dwarf-transfer".to_owned())
+                        .spawn(move || {
+                            let outcome = send_rig_to_dwarf_blocking(preset, host);
+                            let _ = tx.send(outcome);
+                        })
+                        .ok();
+                }
+                DeferredStandaloneAction::PersistState => {
+                    should_persist = true;
+                }
             }
+        }
+        if should_persist {
+            self.persist_state();
         }
     }
 
@@ -654,14 +927,100 @@ impl StandaloneController {
             audio.selected_output_device = prev_out
                 .and_then(|name| audio.output_devices.iter().position(|d| d == &name))
                 .unwrap_or(devs.default_output);
+
+            // Feedback Guard: if a USB interface/headphones was unplugged and we fell back
+            // to built-in mic + built-in speakers, immediately mute input.
+            let cur_in = audio.input_devices.get(audio.selected_input_device).map(String::as_str);
+            let cur_out = audio.output_devices.get(audio.selected_output_device).map(String::as_str);
+            if audio.input_enabled && is_builtin_feedback_pair(cur_in, cur_out) {
+                audio.input_enabled = false;
+                audio.status_message =
+                    "Feedback Guard: Built-in Mic + Speakers muted — connect USB interface or headphones"
+                        .to_owned();
+            }
+        }
+    }
+
+    pub fn apply_default_folder(&mut self, slot: FileSlotKind, dir: &Path) {
+        match slot {
+            FileSlotKind::NeuralModel => {
+                self.last_model_dir = Some(dir.to_path_buf());
+                record_recent_dir(
+                    &mut self.ui_model.recent_model_dirs,
+                    &mut self.ui_model.default_model_dir,
+                    dir,
+                    true,
+                );
+                let active_source = self
+                    .ui_model
+                    .models
+                    .get(self.ui_model.selected_model)
+                    .map(|e| e.state_value.clone())
+                    .unwrap_or_else(|| STATE_DEFAULT_FILE.to_owned());
+                let entries = build_preset_entries_for_dir(dir, slot);
+                let selected_idx = entries
+                    .iter()
+                    .position(|e| e.state_value == active_source)
+                    .unwrap_or(0);
+                self.ui_model.models = entries;
+                self.ui_model.selected_model = selected_idx;
+            }
+            FileSlotKind::CabinetIr => {
+                self.last_cabinet_dir = Some(dir.to_path_buf());
+                record_recent_dir(
+                    &mut self.ui_model.recent_cabinet_dirs,
+                    &mut self.ui_model.default_cabinet_dir,
+                    dir,
+                    true,
+                );
+                let active_source = self
+                    .ui_model
+                    .cabinets
+                    .get(self.ui_model.selected_cabinet)
+                    .map(|e| e.state_value.clone())
+                    .unwrap_or_else(|| STATE_DEFAULT_FILE.to_owned());
+                let entries = build_preset_entries_for_dir(dir, slot);
+                let selected_idx = entries
+                    .iter()
+                    .position(|e| e.state_value == active_source)
+                    .unwrap_or(0);
+                self.ui_model.cabinets = entries;
+                self.ui_model.selected_cabinet = selected_idx;
+            }
+            FileSlotKind::DrumMidi | FileSlotKind::DrumSample(_) | FileSlotKind::DrumKit => {}
         }
     }
 
     pub fn apply_picked_file(&mut self, slot: FileSlotKind, path: &Path) {
+        self.apply_file_with_default_flag(slot, path, true);
+    }
+
+    fn apply_file_with_default_flag(
+        &mut self,
+        slot: FileSlotKind,
+        path: &Path,
+        set_as_default: bool,
+    ) {
         if let Some(parent) = path.parent() {
             match slot {
-                FileSlotKind::NeuralModel => self.last_model_dir = Some(parent.to_path_buf()),
-                FileSlotKind::CabinetIr => self.last_cabinet_dir = Some(parent.to_path_buf()),
+                FileSlotKind::NeuralModel => {
+                    self.last_model_dir = Some(parent.to_path_buf());
+                    record_recent_dir(
+                        &mut self.ui_model.recent_model_dirs,
+                        &mut self.ui_model.default_model_dir,
+                        parent,
+                        set_as_default,
+                    );
+                }
+                FileSlotKind::CabinetIr => {
+                    self.last_cabinet_dir = Some(parent.to_path_buf());
+                    record_recent_dir(
+                        &mut self.ui_model.recent_cabinet_dirs,
+                        &mut self.ui_model.default_cabinet_dir,
+                        parent,
+                        set_as_default,
+                    );
+                }
                 FileSlotKind::DrumMidi | FileSlotKind::DrumSample(_) | FileSlotKind::DrumKit => {}
             }
         }
@@ -837,6 +1196,64 @@ impl StandaloneController {
     }
 }
 
+/// Returns `true` when the selected input and output are a built-in laptop/desktop microphone
+/// paired with built-in speakers (high risk of instant howling feedback through a guitar amp).
+pub fn is_builtin_feedback_pair(input_name: Option<&str>, output_name: Option<&str>) -> bool {
+    let (Some(in_raw), Some(out_raw)) = (input_name, output_name) else {
+        return false;
+    };
+    let in_l = in_raw.to_ascii_lowercase();
+    let out_l = out_raw.to_ascii_lowercase();
+
+    let is_external_in = [
+        "usb",
+        "scarlett",
+        "focusrite",
+        "volt",
+        "audient",
+        "steinberg",
+        "motu",
+        "presonus",
+        "rme",
+        "universal audio",
+        "apollo",
+        "behringer",
+        "line 6",
+        "helix",
+        "axe-fx",
+        "kemper",
+        "neural",
+        "quad cortex",
+        "tonex",
+        "irig",
+        "headset",
+        "airpods",
+    ]
+    .iter()
+    .any(|kw| in_l.contains(kw));
+    if is_external_in {
+        return false;
+    }
+
+    let in_is_builtin_host = in_l.contains("built-in")
+        || in_l.contains("macbook")
+        || in_l.contains("imac")
+        || in_l.contains("mac mini")
+        || in_l.contains("mac studio")
+        || in_l.contains("studio display");
+    let in_is_mic = in_l.contains("microphone") || in_l.contains("mikrofon") || in_l.contains("mic");
+
+    let out_is_builtin_host = out_l.contains("built-in")
+        || out_l.contains("macbook")
+        || out_l.contains("imac")
+        || out_l.contains("mac mini")
+        || out_l.contains("mac studio")
+        || out_l.contains("studio display");
+    let out_is_speaker = out_l.contains("speaker") || out_l.contains("lautsprecher");
+
+    in_is_builtin_host && in_is_mic && out_is_builtin_host && out_is_speaker
+}
+
 impl Drop for StandaloneController {
     fn drop(&mut self) {
         self.shutdown();
@@ -853,11 +1270,17 @@ pub enum DeferredStandaloneAction {
     SelectBufferSize(u32),
     RefreshDevices,
     OpenFileDialog(FileSlotKind),
+    SelectDefaultFolder(FileSlotKind, String),
     SelectModel(String),
     SelectCabinet(String),
     LoadDrumMidi(String),
     LoadDrumSample { pad: usize, path: String },
     LoadDrumKit(String),
+    SendRigToDwarf {
+        preset: RigPresetEntry,
+        host: String,
+    },
+    PersistState,
 }
 
 /// [`ParamEditSink`] borrow returned by [`StandaloneController::split_ui_and_sink`].
@@ -898,7 +1321,10 @@ impl ParamEditSink for StandaloneSinkBorrow<'_> {
         }
     }
 
-    fn end_edit(&mut self, _index: ParameterIndex) {}
+    fn end_edit(&mut self, _index: ParameterIndex) {
+        self.pending_actions
+            .push(DeferredStandaloneAction::PersistState);
+    }
 
     fn begin_extended_edit(&mut self, _id: u32) {}
 
@@ -910,9 +1336,16 @@ impl ParamEditSink for StandaloneSinkBorrow<'_> {
         if let Some(graph) = self.offline_graph.as_mut() {
             let _ = graph.set_extended_parameter(id, plain_value);
         }
+        if (IR1_DIST_ID..=IR_BLEND_ID).contains(&id) {
+            self.loader
+                .update_spatial_coords(self.param_bridge.spatial_params());
+        }
     }
 
-    fn end_extended_edit(&mut self, _id: u32) {}
+    fn end_extended_edit(&mut self, _id: u32) {
+        self.pending_actions
+            .push(DeferredStandaloneAction::PersistState);
+    }
 
     fn set_internal_bpm(&mut self, bpm: f64) {
         if !bpm.is_finite() {
@@ -927,6 +1360,8 @@ impl ParamEditSink for StandaloneSinkBorrow<'_> {
                 pos_beats: None,
             });
         }
+        self.pending_actions
+            .push(DeferredStandaloneAction::PersistState);
     }
 
     fn select_model(&mut self, source: &str) {
@@ -942,6 +1377,14 @@ impl ParamEditSink for StandaloneSinkBorrow<'_> {
     fn open_file_dialog(&mut self, slot: FileSlotKind) {
         self.pending_actions
             .push(DeferredStandaloneAction::OpenFileDialog(slot));
+    }
+
+    fn select_default_folder(&mut self, slot: FileSlotKind, dir: &str) {
+        self.pending_actions
+            .push(DeferredStandaloneAction::SelectDefaultFolder(
+                slot,
+                dir.to_owned(),
+            ));
     }
 
     fn set_audio_input_enabled(&mut self, enabled: bool) {
@@ -978,6 +1421,10 @@ impl ParamEditSink for StandaloneSinkBorrow<'_> {
             .push(DeferredStandaloneAction::RefreshDevices);
     }
 
+    fn capture_load_trained_model(&mut self, path: &str) {
+        self.select_model(path);
+    }
+
     fn load_drum_midi(&mut self, path: &str) {
         self.pending_actions
             .push(DeferredStandaloneAction::LoadDrumMidi(path.to_owned()));
@@ -1006,5 +1453,13 @@ impl ParamEditSink for StandaloneSinkBorrow<'_> {
 
     fn set_drum_config(&mut self, config: &DrumRuntimeConfig) {
         self.drum_bridge.set_config(config.clone());
+    }
+
+    fn send_rig_to_dwarf(&mut self, preset: &RigPresetEntry, host: &str) {
+        self.pending_actions
+            .push(DeferredStandaloneAction::SendRigToDwarf {
+                preset: preset.clone(),
+                host: host.to_owned(),
+            });
     }
 }

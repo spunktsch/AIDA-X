@@ -43,6 +43,7 @@ use super::outputs::EngineOutputs;
 use super::oversampling::{sanitize_audio_buffer, NeuralOversampler, OversamplingFactor};
 use super::params::{EqPosition, MidType, ParamSnapshot};
 use super::reverb::VintageReverb;
+use super::reverb2::Reverb2Engine;
 use super::tuner::{
     create_tuner_ring, TunerConsumer, TunerMuteRamp, TunerProcessor, TunerTap,
     TunerTelemetrySnapshot, DEFAULT_TUNER_RING_CAPACITY,
@@ -142,8 +143,10 @@ pub struct AidaEngine {
     gate: NoiseGate,
     /// 5-mode Stereo Delay post-master (`TICKET-029`).
     delay: StereoDelay,
-    /// Algorithmic stereo reverb post-master (`TICKET-030`).
+    /// Algorithmic stereo reverb 1 post-master (Aether, `TICKET-030`).
     reverb: VintageReverb,
+    /// Dedicated stereo reverb 2 post-reverb-1 (Kiwooky/NHE-Taj-Mahal).
+    reverb2: Reverb2Engine,
     /// Parallel post-amp/cab/FX Rock & Metal Drum Machine (`TICKET-031`).
     drums: DrumEngine,
 
@@ -218,6 +221,7 @@ impl AidaEngine {
             gate: NoiseGate::new(48_000.0),
             delay: StereoDelay::new(48_000.0),
             reverb: VintageReverb::new(48_000.0),
+            reverb2: Reverb2Engine::new(48_000.0),
             drums: DrumEngine::new(48_000.0),
             tuner_tap,
             tuner_consumer,
@@ -440,6 +444,8 @@ impl AidaEngine {
         self.delay.set_params(&p.delay);
         self.reverb.prepare(sr, cap);
         self.reverb.set_params(&p.reverb);
+        self.reverb2.prepare(sr, cap);
+        self.reverb2.set_params(&p.reverb2);
         self.drums.set_params(p.drums);
         self.drums.prepare(sr, cap);
         self.tuner_processor.prepare(sr);
@@ -620,6 +626,7 @@ impl AidaEngine {
         self.gate.reset();
         self.delay.reset();
         self.reverb.reset();
+        self.reverb2.reset();
         self.drums.reset();
         self.oversampler.reset();
         self.tuner_consumer.discard_all();
@@ -735,6 +742,9 @@ impl AidaEngine {
         }
         if p.reverb != old.reverb {
             self.reverb.set_params(&p.reverb);
+        }
+        if p.reverb2 != old.reverb2 {
+            self.reverb2.set_params(&p.reverb2);
         }
         if p.drums != old.drums {
             self.drums.set_params(p.drums);
@@ -1018,6 +1028,8 @@ impl AidaEngine {
             self.delay.mark_audio_processed();
             self.reverb.reset();
             self.reverb.mark_audio_processed();
+            self.reverb2.reset();
+            self.reverb2.mark_audio_processed();
             out.fill(0.0);
             if !self.tuner_mute.is_unity_settled() {
                 self.tuner_mute.process_mono(out);
@@ -1030,17 +1042,19 @@ impl AidaEngine {
             outputs.gate().reset();
             outputs.set_delay_tail_level(0.0);
             outputs.set_reverb_tail_level(0.0);
+            outputs.set_reverb2_tail_level(0.0);
             self.publish_meters(meter_in, meter_out, outputs);
             return;
         }
 
         self.process_mono_chain(out, outputs);
 
-        // Post-master stereo FX (Delay -> Reverb) -> single mono downmix
-        // (skipped when both are idle for bit-exact legacy parity).
+        // Post-master stereo FX (Delay -> Reverb 1 -> Reverb 2) -> single mono downmix
+        // (skipped when all are idle for bit-exact legacy parity).
         let delay_active = !self.delay.is_idle();
         let reverb_active = !self.reverb.is_idle();
-        if delay_active || reverb_active {
+        let reverb2_active = !self.reverb2.is_idle();
+        if delay_active || reverb_active || reverb2_active {
             self.reverb_r[..n].copy_from_slice(out);
             if delay_active {
                 self.delay.process_stereo(out, &mut self.reverb_r[..n]);
@@ -1056,6 +1070,13 @@ impl AidaEngine {
                 self.reverb.mark_audio_processed();
                 outputs.set_reverb_tail_level(0.0);
             }
+            if reverb2_active {
+                self.reverb2.process_stereo(out, &mut self.reverb_r[..n]);
+                outputs.set_reverb2_tail_level(self.reverb2.tail_level());
+            } else {
+                self.reverb2.mark_audio_processed();
+                outputs.set_reverb2_tail_level(0.0);
+            }
             for (l, &r) in out.iter_mut().zip(&self.reverb_r[..n]) {
                 *l = 0.5 * (*l + r);
             }
@@ -1064,6 +1085,8 @@ impl AidaEngine {
             outputs.set_delay_tail_level(0.0);
             self.reverb.mark_audio_processed();
             outputs.set_reverb_tail_level(0.0);
+            self.reverb2.mark_audio_processed();
+            outputs.set_reverb2_tail_level(0.0);
         }
 
         // Global bypass
@@ -1112,6 +1135,7 @@ impl AidaEngine {
         // Bit-exact v1.2.x bypass fast path when delay, reverb & drums are idle and tuner mute is settled at 1.0.
         if self.delay.is_idle()
             && self.reverb.is_idle()
+            && self.reverb2.is_idle()
             && self.drums.is_idle()
             && self.tuner_mute.is_unity_settled()
         {
@@ -1136,6 +1160,8 @@ impl AidaEngine {
             self.delay.mark_audio_processed();
             self.reverb.reset();
             self.reverb.mark_audio_processed();
+            self.reverb2.reset();
+            self.reverb2.mark_audio_processed();
             left.fill(0.0);
             right.fill(0.0);
             if !self.tuner_mute.is_unity_settled() {
@@ -1149,6 +1175,7 @@ impl AidaEngine {
             outputs.gate().reset();
             outputs.set_delay_tail_level(0.0);
             outputs.set_reverb_tail_level(0.0);
+            outputs.set_reverb2_tail_level(0.0);
             self.publish_meters(meter_in, meter_out, outputs);
             return;
         }
@@ -1172,6 +1199,14 @@ impl AidaEngine {
         } else {
             self.reverb.mark_audio_processed();
             outputs.set_reverb_tail_level(0.0);
+        }
+
+        if !self.reverb2.is_idle() {
+            self.reverb2.process_stereo(left, right);
+            outputs.set_reverb2_tail_level(self.reverb2.tail_level());
+        } else {
+            self.reverb2.mark_audio_processed();
+            outputs.set_reverb2_tail_level(0.0);
         }
 
         // Stereo Global Bypass: advance `bypass_gain` ONCE per frame, apply to both L and R.

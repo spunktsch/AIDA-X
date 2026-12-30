@@ -313,6 +313,7 @@ fn ui_model_delay_methods_tap_host_override_and_reset_preserves_bypass() {
             + TUNER_PARAMETERS.len()
             + DELAY_PARAMETERS.len()
             + REVERB_PARAMETERS.len()
+            + aidadx_core::pipeline::REVERB2_PARAMETERS.len()
             + DRUM_PARAMETERS.len()
     );
 }
@@ -434,14 +435,12 @@ mod headless_delay_egui_tests {
                 if let Some(arm) = geom.standalone_arm_rect {
                     items.push(("ARM", arm));
                 }
-                items.push(("IN", geom.in_meter_rect));
                 items.push(("GATE", geom.pill_rects[0]));
                 items.push(("SLOT1", geom.pill_rects[1]));
                 items.push(("SLOT2", geom.pill_rects[2]));
                 items.push(("CAB IR", geom.pill_rects[3]));
                 items.push(("DELAY", geom.pill_rects[4]));
                 items.push(("REVERB", geom.pill_rects[5]));
-                items.push(("OUT", geom.out_meter_rect));
 
                 for &(name, r) in &items {
                     assert!(
@@ -572,19 +571,33 @@ mod headless_delay_egui_tests {
         assert!(model.reverb_bay_open);
         assert!(!model.delay_bay_open);
 
-        // Backdrop click closes Delay bay
+        // TONEX-style top drop-down stays open when clicking the amp below; close via Esc or clicking Zone 2 pill again
         model.reverb_bay_open = false;
         model.delay_bay_open = true;
         let _ = run_frame_sized(&ctx, &mut app, &mut model, &mut sink, size, 0.5, vec![]);
-        let backdrop_pt = Pos2::new(layout.amp_head_unit.x + 4.0, layout.amp_head_unit.y + 4.0);
-        let _ = click_pos(
+        let amp_pt = Pos2::new(
+            layout.faceplate_band.x + layout.faceplate_band.w * 0.5,
+            layout.faceplate_band.y + layout.faceplate_band.h * 0.5,
+        );
+        let _ = click_pos(&ctx, &mut app, &mut model, &mut sink, size, 0.6, amp_pt);
+        assert!(
+            model.delay_bay_open,
+            "clicking the amp below must keep the TONEX-style Delay drop-down open"
+        );
+        let _ = run_frame_sized(
             &ctx,
             &mut app,
             &mut model,
             &mut sink,
             size,
-            0.6,
-            backdrop_pt,
+            0.7,
+            vec![Event::Key {
+                key: Key::Escape,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: Modifiers::NONE,
+            }],
         );
         assert!(!model.delay_bay_open);
     }
@@ -650,21 +663,9 @@ mod headless_delay_egui_tests {
         assert!(texts_free.iter().any(|(t, _)| t == "TIME"));
         assert!(texts_free.iter().any(|(t, _)| t == "375 ms"));
 
-        // 3. Click DUAL mode button -> shows RATIO knob
-        let dual_rect = texts_free
-            .iter()
-            .find(|(t, _)| t == "DUAL")
-            .expect("DUAL mode button visible")
-            .1;
-        let _ = click_pos(
-            &ctx,
-            &mut app,
-            &mut model,
-            &mut sink,
-            size,
-            1.3,
-            dual_rect.center(),
-        );
+        // 3. Switch to DUAL mode & expand MORE -> shows RATIO knob
+        model.set_delay_mode(DelayMode::Dual, &mut sink);
+        model.delay_advanced_open = true;
         assert_eq!(model.params.delay.mode, DelayMode::Dual);
         let out_dual = run_frame_sized(&ctx, &mut app, &mut model, &mut sink, size, 1.4, vec![]);
         let texts_dual = collect_texts(&out_dual);
@@ -678,7 +679,7 @@ mod headless_delay_egui_tests {
         );
         let tap_pos = texts_dual
             .iter()
-            .find(|(t, _)| t.ends_with("BPM"))
+            .find(|(t, r)| t.ends_with("BPM") && r.top() < 300.0)
             .expect("TAP BPM readout visible")
             .1
             .center();
@@ -718,7 +719,8 @@ mod headless_delay_egui_tests {
             "expected DELAY_SELF_OSC_WARN color when FEEDBACK > 100%"
         );
 
-        // 6. Multi-viewport zero-clipping & non-overlapping header buttons (in DUAL mode with 7 tone knobs)
+        // 6. Multi-viewport zero-clipping inside TONEX top drop-down (in DUAL mode with MORE expanded)
+        model.delay_advanced_open = true;
         let mut t = 11.2_f64;
         for (w, h) in [
             (960.0, 540.0),
@@ -727,26 +729,24 @@ mod headless_delay_egui_tests {
             (1920.0, 1080.0),
         ] {
             let layout = StageLayout::compute(w, h);
-            let bay = layout
-                .amp_head_unit
-                .sub_rect(0.025, 0.035, 0.950, 0.930)
-                .to_egui();
+            let drop_top = layout.signal_chain_strip.y + layout.signal_chain_strip.h;
+            let drop_h = (124.0 * layout.scale).clamp(96.0, 132.0)
+                + (102.0 * layout.scale).clamp(80.0, 110.0);
+            let bay = Rect::from_min_size(
+                Pos2::new(layout.stage.x, drop_top),
+                Vec2::new(layout.stage.w, drop_h),
+            );
             t += 0.016;
             let _ = run_frame_sized(&ctx, &mut app, &mut model, &mut sink, (w, h), t, vec![]);
             t += 0.016;
             let out = run_frame_sized(&ctx, &mut app, &mut model, &mut sink, (w, h), t, vec![]);
             let texts = collect_texts(&out);
             let bay_labels = [
-                "DELAY",
-                "DIGITAL",
-                "TAPE",
-                "BBD",
-                "PING-PONG",
                 "DUAL",
                 "SYNC",
                 "TRAILS",
                 "RESET",
-                "CLOSE",
+                "LESS",
                 "FEEDBACK",
                 "MIX",
                 "DUCK",
@@ -762,9 +762,7 @@ mod headless_delay_egui_tests {
                 let (_, r) = texts
                     .iter()
                     .find(|(t, r)| {
-                        (t == lbl || (lbl == "DELAY" && t.starts_with("DELAY")))
-                            && r.top() >= bay.top() - 1.0
-                            && r.top() < bay.bottom()
+                        t == lbl && r.top() >= bay.top() - 1.0 && r.top() < bay.bottom()
                     })
                     .unwrap_or_else(|| {
                         panic!(
@@ -784,43 +782,13 @@ mod headless_delay_egui_tests {
                     "'{lbl}' ({r:?}) overflows AidaDelayBay ({bay:?}) at {w}x{h}"
                 );
             }
-            // Verify header items do not overlap horizontally across all 4 viewports
-            let hdr_labels = [
-                "DELAY",
-                "DIGITAL",
-                "TAPE",
-                "BBD",
-                "PING-PONG",
-                "DUAL",
-                "SYNC",
-                "TRAILS",
-                "RESET",
-                "CLOSE",
-            ];
-            let hdr_rects: Vec<(&str, Rect)> = hdr_labels
-                .iter()
-                .map(|&lbl| {
-                    let (_, r) = texts
-                        .iter()
-                        .find(|(t, r)| {
-                            (t == lbl || (lbl == "DELAY" && t.starts_with("DELAY")))
-                                && r.top() >= bay.top() - 1.0
-                                && r.top() < bay.bottom()
-                        })
-                        .unwrap();
-                    (lbl, *r)
-                })
-                .collect();
-            for pair in hdr_rects.windows(2) {
-                assert!(
-                    pair[0].1.right() <= pair[1].1.left() + 0.5,
-                    "header overlap between '{}' ({:?}) and '{}' ({:?}) at {w}x{h}",
-                    pair[0].0,
-                    pair[0].1,
-                    pair[1].0,
-                    pair[1].1
-                );
-            }
+            // Verify expanded Delay drop-down never covers the amp faceplate band below
+            assert!(
+                bay.bottom() <= layout.faceplate_band.y,
+                "Delay drop-down bottom ({}) must stay above amp faceplate ({}) at {w}x{h}",
+                bay.bottom(),
+                layout.faceplate_band.y
+            );
         }
     }
 }

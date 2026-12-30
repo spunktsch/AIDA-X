@@ -183,6 +183,8 @@ class AidaXWorkletProcessor extends AudioWorkletProcessor {
     if (!this.ready) {
       if (
         msg.type === "param" ||
+        msg.type === "extended_param" ||
+        msg.type === "internal_bpm" ||
         msg.type === "bypass" ||
         msg.type === "model" ||
         msg.type === "cabinet" ||
@@ -195,6 +197,16 @@ class AidaXWorkletProcessor extends AudioWorkletProcessor {
     switch (msg.type) {
       case "param":
         this.exports.aidax_web_dsp_set_param(this.handle, msg.index | 0, msg.value);
+        break;
+      case "extended_param":
+        if (typeof this.exports.aidax_web_dsp_set_extended_param === "function") {
+          this.exports.aidax_web_dsp_set_extended_param(this.handle, msg.id >>> 0, msg.value);
+        }
+        break;
+      case "internal_bpm":
+        if (typeof this.exports.aidax_web_dsp_set_internal_bpm === "function") {
+          this.exports.aidax_web_dsp_set_internal_bpm(this.handle, Number(msg.bpm) || 120.0);
+        }
         break;
       case "bypass":
         this.exports.aidax_web_dsp_set_bypass(this.handle, !!msg.bypassed);
@@ -283,6 +295,26 @@ class AidaXWorkletProcessor extends AudioWorkletProcessor {
         type: "meters",
         in: this.exports.aidax_web_dsp_meter_in(this.handle),
         out: this.exports.aidax_web_dsp_meter_out(this.handle),
+        delayTail:
+          typeof this.exports.aidax_web_dsp_delay_tail_level === "function"
+            ? this.exports.aidax_web_dsp_delay_tail_level(this.handle)
+            : 0,
+        reverbTail:
+          typeof this.exports.aidax_web_dsp_reverb_tail_level === "function"
+            ? this.exports.aidax_web_dsp_reverb_tail_level(this.handle)
+            : 0,
+        reverb2Tail:
+          typeof this.exports.aidax_web_dsp_reverb2_tail_level === "function"
+            ? this.exports.aidax_web_dsp_reverb2_tail_level(this.handle)
+            : 0,
+        gateGrDb:
+          typeof this.exports.aidax_web_dsp_gate_gr_db === "function"
+            ? this.exports.aidax_web_dsp_gate_gr_db(this.handle)
+            : 0,
+        gateState:
+          typeof this.exports.aidax_web_dsp_gate_state === "function"
+            ? this.exports.aidax_web_dsp_gate_state(this.handle)
+            : 2,
       });
     }
     return true;

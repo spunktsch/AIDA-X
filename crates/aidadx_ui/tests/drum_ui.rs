@@ -144,6 +144,7 @@ fn drum_parameters_77_to_86_slot_76_unassigned_formatters_and_reset_all() {
             + TUNER_PARAMETERS.len()
             + DELAY_PARAMETERS.len()
             + REVERB_PARAMETERS.len()
+            + aidadx_core::pipeline::REVERB2_PARAMETERS.len()
             + DRUM_PARAMETERS.len()
     );
 }
@@ -445,15 +446,9 @@ fn zone1_top_bar_drum_geometry_non_overlapping_at_960_1120_1280() {
 
         assert_eq!(g.show_drums_bpm, expect_bpm, "viewport {vw}x{vh}");
         // Strict left-to-right non-overlap chain:
-        // AMP < CAB < TUNER < DRUMS (Play | Bay) < host_status < CPU < cpu_bar < gear
+        // AMP < CAB < PRESETS < host_status < OS < CPU < cpu_bar < gear
         assert!(g.model_slot.right() + 30.0 < g.cab_slot.x, "CAB label room at {vw}");
-        assert!(g.cab_slot.right() < g.tuner_rect.x, "CAB->TUNER at {vw}");
-        assert!(g.tuner_rect.right() < g.drums_rect.x, "TUNER->DRUMS at {vw}");
-        assert!((g.drums_play_rect.right() - g.drums_bay_rect.x).abs() < 1e-3);
-        assert!(
-            g.drums_play_rect.w >= 24.0 && g.drums_bay_rect.w >= 56.0,
-            "DRUMS hit targets at {vw}"
-        );
+        assert!(g.cab_slot.right() < g.preset_manager_rect.x, "CAB->PRESETS at {vw}");
 
         let host_w = if g.use_full_host_status {
             worst_full_w
@@ -462,9 +457,9 @@ fn zone1_top_bar_drum_geometry_non_overlapping_at_960_1120_1280() {
         };
         let host_left = g.host_right - host_w;
         assert!(
-            host_left >= g.drums_rect.right() + 8.0,
-            "DRUMS ({}) overlaps host status ({host_left}) at {vw}x{vh}",
-            g.drums_rect.right()
+            host_left >= g.preset_manager_rect.right() + 8.0,
+            "PRESETS ({}) overlaps host status ({host_left}) at {vw}x{vh}",
+            g.preset_manager_rect.right()
         );
         assert!(g.host_right < g.cpu_label_left);
         assert!(g.cpu_label_left + cpu_w < g.cpu_bar_rect.x);
@@ -783,7 +778,7 @@ mod gpu_drum_bay_smoke_tests {
     fn zone2_stays_strictly_6_pills_and_drum_bay_renders_all_views_and_esc_keeps_playing() {
         let layout_960 = StageLayout::compute(MIN_STAGE_WIDTH, MIN_STAGE_HEIGHT);
         let chain_geom = compute_signal_chain_geometry(&layout_960, false);
-        assert_eq!(chain_geom.pill_rects.len(), 6, "Zone 2 must remain strictly 6 guitar pills");
+        assert_eq!(chain_geom.pill_rects.len(), 7, "Zone 2 must remain strictly 7 guitar pills (incl. Reverb 1 & Reverb 2)");
 
         let ctx = egui::Context::default();
         let mut app = AidaUiApp::new();
@@ -1236,7 +1231,7 @@ mod gpu_drum_bay_smoke_tests {
         ] {
             let layout = StageLayout::compute(vw, vh);
             let chain_geom = compute_signal_chain_geometry(&layout, false);
-            assert_eq!(chain_geom.pill_rects.len(), 6, "Zone 2 must stay strictly 6 pills at {vw}x{vh}");
+            assert_eq!(chain_geom.pill_rects.len(), 7, "Zone 2 must stay strictly 7 pills at {vw}x{vh}");
 
             for (view, scope) in [
                 (DrumBayView::Grid, DrumPadScope::Core8),

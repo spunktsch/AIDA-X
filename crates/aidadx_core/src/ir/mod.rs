@@ -37,7 +37,10 @@ use crate::convolver::{
 
 pub use decode::{decode_ir_bytes, DecodedIr, IrFormat};
 pub use resample::{resample, resampled_len};
-pub use spatial::{blend_irs, IrMicType, SpatialIrCoords, SpatialIrGrid};
+pub use spatial::{
+    blend_irs, IrMicType, SpatialIrCoords, SpatialIrGrid, MAX_SPATIAL_GRID_BYTES,
+    SPATIAL_AXIS_ANGLE, SPATIAL_AXIS_DISTANCE, SPATIAL_AXIS_POSITION,
+};
 
 /// Error returned by the IR loader.
 #[derive(Debug)]

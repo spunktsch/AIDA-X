@@ -160,10 +160,13 @@ mod net {
 
     pub const BACKEND: &str = "rtneural";
 
-    pub struct Net {
-        model: aidadx_rtneural::Model,
-        /// Canonical JSON the model was built from (used by `Clone`).
-        json: Arc<str>,
+    pub enum Net {
+        RtNeural {
+            model: aidadx_rtneural::Model,
+            /// Canonical JSON the model was built from (used by `Clone`).
+            json: Arc<str>,
+        },
+        Nam(Box<crate::model::nam::NamModel>),
     }
 
     fn weights_to_value(shape: &[usize], data: &[f32]) -> Value {
@@ -219,7 +222,11 @@ mod net {
                     model.variant_index()
                 )));
             }
-            Ok(Net { model, json })
+            Ok(Net::RtNeural { model, json })
+        }
+
+        pub fn from_nam(nam: crate::model::nam::NamModel) -> Self {
+            Net::Nam(Box::new(nam))
         }
 
         pub fn new(config: &ModelConfig, arch: ModelArch) -> ModelResult<Self> {
@@ -227,25 +234,39 @@ mod net {
         }
 
         pub fn warmup_samples(&self) -> usize {
-            self.model.warmup_samples()
+            match self {
+                Net::RtNeural { model, .. } => model.warmup_samples(),
+                Net::Nam(nam) => nam.warmup_samples(),
+            }
         }
 
         pub fn prepare_sample_rate(&mut self, host_sr: f64, model_sr: f64) {
-            self.model.prepare_sample_rate(host_sr, model_sr);
+            if let Net::RtNeural { model, .. } = self {
+                model.prepare_sample_rate(host_sr, model_sr);
+            }
         }
 
         pub fn reset(&mut self) -> ModelResult<()> {
-            self.model.reset();
+            match self {
+                Net::RtNeural { model, .. } => model.reset(),
+                Net::Nam(nam) => nam.reset(),
+            }
             Ok(())
         }
 
         pub fn run(&mut self, input: &[f32], output: &mut [f32], p1: f32, p2: f32) -> ModelResult<()> {
-            self.model.process(input, output, p1, p2);
+            match self {
+                Net::RtNeural { model, .. } => model.process(input, output, p1, p2),
+                Net::Nam(nam) => nam.process(input, output),
+            }
             Ok(())
         }
 
         pub fn run_in_place(&mut self, buf: &mut [f32], p1: f32, p2: f32) -> ModelResult<()> {
-            self.model.process_in_place(buf, p1, p2);
+            match self {
+                Net::RtNeural { model, .. } => model.process_in_place(buf, p1, p2),
+                Net::Nam(nam) => nam.process_in_place(buf),
+            }
             Ok(())
         }
     }
@@ -254,21 +275,38 @@ mod net {
     /// is **not** copied (RTNeural's `ModelT` is not safely copyable); the clone starts reset.
     impl Clone for Net {
         fn clone(&self) -> Self {
-            let model = aidadx_rtneural::Model::from_json(&self.json)
-                .expect("re-creating an already validated RTNeural model cannot fail");
-            Net {
-                model,
-                json: Arc::clone(&self.json),
+            match self {
+                Net::RtNeural { json, .. } => {
+                    let model = aidadx_rtneural::Model::from_json(json)
+                        .expect("re-creating an already validated RTNeural model cannot fail");
+                    Net::RtNeural {
+                        model,
+                        json: Arc::clone(json),
+                    }
+                }
+                Net::Nam(nam) => {
+                    let mut cloned = nam.clone();
+                    cloned.reset();
+                    Net::Nam(cloned)
+                }
             }
         }
     }
 
     impl std::fmt::Debug for Net {
         fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-            f.debug_struct("Net")
-                .field("backend", &BACKEND)
-                .field("model", &self.model)
-                .finish()
+            match self {
+                Net::RtNeural { model, .. } => f
+                    .debug_struct("Net")
+                    .field("backend", &BACKEND)
+                    .field("model", model)
+                    .finish(),
+                Net::Nam(nam) => f
+                    .debug_struct("Net")
+                    .field("backend", &"nam")
+                    .field("arch", &nam.arch)
+                    .finish(),
+            }
         }
     }
 }
@@ -281,42 +319,74 @@ mod net {
     pub const BACKEND: &str = "candle";
 
     #[derive(Clone, Debug)]
-    pub struct Net(ModelInference);
+    pub enum Net {
+        Candle(ModelInference),
+        Nam(Box<crate::model::nam::NamModel>),
+    }
 
     impl Net {
+        pub fn from_nam(nam: crate::model::nam::NamModel) -> Self {
+            Net::Nam(Box::new(nam))
+        }
+
         pub fn new(config: &ModelConfig, arch: ModelArch) -> ModelResult<Self> {
             if arch.num_layers() != 1 {
                 return Err(ModelError::Unsupported(format!(
                     "{arch} requires the `rtneural` backend"
                 )));
             }
-            Ok(Net(ModelInference::from_config(config, arch)?))
+            Ok(Net::Candle(ModelInference::from_config(config, arch)?))
         }
 
         pub fn warmup_samples(&self) -> usize {
-            2048
+            match self {
+                Net::Candle(_) => 2048,
+                Net::Nam(nam) => nam.warmup_samples(),
+            }
         }
 
         pub fn prepare_sample_rate(&mut self, _host_sr: f64, _model_sr: f64) {}
 
         pub fn reset(&mut self) -> ModelResult<()> {
-            self.0.reset()
+            match self {
+                Net::Candle(m) => m.reset(),
+                Net::Nam(nam) => {
+                    nam.reset();
+                    Ok(())
+                }
+            }
         }
 
         pub fn run(&mut self, input: &[f32], output: &mut [f32], p1: f32, p2: f32) -> ModelResult<()> {
-            let n = self.0.input_size();
-            for (x, y) in input.iter().zip(output.iter_mut()) {
-                *y = self.0.forward(&[*x, p1, p2][..n])?;
+            match self {
+                Net::Candle(m) => {
+                    let n = m.input_size();
+                    for (x, y) in input.iter().zip(output.iter_mut()) {
+                        *y = m.forward(&[*x, p1, p2][..n])?;
+                    }
+                    Ok(())
+                }
+                Net::Nam(nam) => {
+                    nam.process(input, output);
+                    Ok(())
+                }
             }
-            Ok(())
         }
 
         pub fn run_in_place(&mut self, buf: &mut [f32], p1: f32, p2: f32) -> ModelResult<()> {
-            let n = self.0.input_size();
-            for s in buf.iter_mut() {
-                *s = self.0.forward(&[*s, p1, p2][..n])?;
+            match self {
+                Net::Candle(m) => {
+                    let n = m.input_size();
+                    for s in buf.iter_mut() {
+                        *s = m.forward(&[*s, p1, p2][..n])?;
+                    }
+                    Ok(())
+                }
+                Net::Nam(nam) => {
+                    nam.process_in_place(buf);
+                    Ok(())
+                }
             }
-            Ok(())
         }
     }
 }
@@ -327,77 +397,15 @@ mod runtime {
     use super::{detect_arch_from_config, validate_network};
     use crate::handoff::Handoff;
     use crate::model::parser::parse_model;
+    #[cfg(not(feature = "rtneural"))]
+    use crate::model::types::ModelError;
     use crate::model::types::{
-        db_to_coef, ModelArch, ModelConfig, ModelError, ModelResult, STANDARD_REF_DBU,
+        db_to_coef, ActiveModelMetadata, ModelArch, ModelConfig, ModelMetadata, ModelResult,
     };
 
     /// Name of the inference backend `DynamicModel` uses in this build
     /// (`"rtneural"` or `"candle"`).
     pub use super::net::BACKEND;
-
-    #[cfg(feature = "rtneural")]
-    fn wavenet_arch(
-        topology: crate::model::wavenet::WaveNetTopology,
-        input_size: usize,
-    ) -> ModelResult<ModelArch> {
-        use crate::model::wavenet::WaveNetTopology;
-        match (topology, input_size) {
-            (WaveNetTopology::A1, 1) => Ok(ModelArch::WaveNetA1_1),
-            (WaveNetTopology::A1, 2) => Ok(ModelArch::WaveNetA1_2),
-            (WaveNetTopology::A1, 3) => Ok(ModelArch::WaveNetA1_3),
-            (WaveNetTopology::A2, 1) => Ok(ModelArch::WaveNetA2_1),
-            (WaveNetTopology::A2, 2) => Ok(ModelArch::WaveNetA2_2),
-            (WaveNetTopology::A2, 3) => Ok(ModelArch::WaveNetA2_3),
-            (WaveNetTopology::A2Nano, 1) => Ok(ModelArch::WaveNetA2Nano_1),
-            (WaveNetTopology::A2Nano, 2) => Ok(ModelArch::WaveNetA2Nano_2),
-            (WaveNetTopology::A2Nano, 3) => Ok(ModelArch::WaveNetA2Nano_3),
-            _ => Err(ModelError::Unsupported(format!(
-                "unsupported WaveNet input size {input_size}"
-            ))),
-        }
-    }
-
-    #[cfg(feature = "rtneural")]
-    fn parse_wavenet_meta(root: &serde_json::Value) -> (bool, f32, f32, f64) {
-        use serde_json::Value;
-        let in_skip = match root.get("in_skip") {
-            Some(Value::Number(n)) => n.as_f64().unwrap_or(0.0) as i64 != 0,
-            _ => false,
-        };
-        let gain_db = |key: &str| match root.get(key) {
-            Some(Value::Number(n)) => {
-                let v = n.as_f64().unwrap_or(0.0) as f32;
-                if v.is_finite() {
-                    v
-                } else {
-                    0.0
-                }
-            }
-            _ => 0.0,
-        };
-        let metadata = root.get("metadata").and_then(Value::as_object);
-        let level_dbu = |key: &str| -> Option<f32> {
-            let parse_finite = |v: &Value| v.as_f64().map(|x| x as f32).filter(|x| x.is_finite());
-            metadata
-                .and_then(|m| m.get(key))
-                .and_then(parse_finite)
-                .or_else(|| root.get(key).and_then(parse_finite))
-        };
-        let in_gain_db = gain_db("in_gain")
-            + level_dbu("input_level_dbu")
-                .map_or(0.0, |dbu| STANDARD_REF_DBU - dbu);
-        let out_gain_db = gain_db("out_gain")
-            + level_dbu("output_level_dbu")
-                .map_or(0.0, |dbu| dbu - STANDARD_REF_DBU);
-        let parse_positive_sr = |v: &Value| v.as_f64().filter(|&sr| sr.is_finite() && sr > 0.0);
-        let sample_rate = root
-            .get("samplerate")
-            .and_then(parse_positive_sr)
-            .or_else(|| root.get("sample_rate").and_then(parse_positive_sr))
-            .or_else(|| metadata.and_then(|m| m.get("samplerate")).and_then(parse_positive_sr))
-            .unwrap_or(48_000.0);
-        (in_skip, db_to_coef(in_gain_db), db_to_coef(out_gain_db), sample_rate)
-    }
 
     /// Parses a JSON model and builds a ready-to-run [`DynamicModel`]
     /// (supporting all 54 single-layer RNNs, plus 36 stacked RNNs and 9 WaveNet
@@ -405,23 +413,48 @@ mod runtime {
     pub fn custom_model_creator(json_str: &str) -> ModelResult<DynamicModel> {
         let trimmed = json_str.strip_prefix('\u{FEFF}').unwrap_or(json_str);
         if let Ok(root) = serde_json::from_str::<serde_json::Value>(trimmed) {
+            if crate::model::nam::is_nam_model(&root) {
+                let nam = crate::model::nam::NamModel::from_value(&root)?;
+                let arch = nam.arch;
+                let input_gain = nam.input_gain;
+                let output_gain = nam.output_gain;
+                let input_level_dbu = nam.input_level_dbu;
+                let output_level_dbu = nam.output_level_dbu;
+                let model_sample_rate = nam.sample_rate;
+                let metadata = nam.metadata.clone();
+                let warmup_samples = nam.warmup_samples();
+                let net = Net::from_nam(nam);
+                return Ok(DynamicModel {
+                    arch,
+                    net,
+                    input_skip: false,
+                    input_gain,
+                    output_gain,
+                    input_level_dbu,
+                    output_level_dbu,
+                    model_sample_rate,
+                    metadata,
+                    delay_samples: 1.0,
+                    prepared_host_sample_rate: None,
+                    warmup_samples,
+                });
+            }
             if crate::model::wavenet::model_is_wavenet(&root) {
                 #[cfg(feature = "rtneural")]
                 {
-                    let (topology, input_size) =
-                        crate::model::wavenet::detect_wavenet_topology(&root)?;
-                    let arch = wavenet_arch(topology, input_size)?;
-                    let (input_skip, input_gain, output_gain, model_sample_rate) =
-                        parse_wavenet_meta(&root);
-                    let net = Net::from_raw_json(trimmed.into(), arch)?;
+                    let wn = crate::model::wavenet::validate_wavenet(&root)?;
+                    let net = Net::from_raw_json(trimmed.into(), wn.arch)?;
                     let warmup_samples = net.warmup_samples();
                     return Ok(DynamicModel {
-                        arch,
+                        arch: wn.arch,
                         net,
-                        input_skip,
-                        input_gain,
-                        output_gain,
-                        model_sample_rate,
+                        input_skip: wn.in_skip != 0,
+                        input_gain: db_to_coef(wn.effective_in_gain_db()),
+                        output_gain: db_to_coef(wn.effective_out_gain_db()),
+                        input_level_dbu: wn.input_level_dbu,
+                        output_level_dbu: wn.output_level_dbu,
+                        model_sample_rate: wn.sample_rate,
+                        metadata: wn.metadata,
                         delay_samples: 1.0,
                         prepared_host_sample_rate: None,
                         warmup_samples,
@@ -456,7 +489,10 @@ mod runtime {
             input_skip: config.in_skip != 0,
             input_gain: db_to_coef(config.effective_in_gain_db()),
             output_gain: db_to_coef(config.effective_out_gain_db()),
+            input_level_dbu: config.input_level_dbu,
+            output_level_dbu: config.output_level_dbu,
             model_sample_rate: config.sample_rate,
+            metadata: config.metadata,
             delay_samples: 1.0,
             prepared_host_sample_rate: Some(48_000.0),
             warmup_samples,
@@ -474,7 +510,10 @@ mod runtime {
             input_skip: config.in_skip != 0,
             input_gain: db_to_coef(config.effective_in_gain_db()),
             output_gain: db_to_coef(config.effective_out_gain_db()),
+            input_level_dbu: config.input_level_dbu,
+            output_level_dbu: config.output_level_dbu,
             model_sample_rate: config.sample_rate,
+            metadata: config.metadata.clone(),
             delay_samples: 1.0,
             prepared_host_sample_rate: Some(48_000.0),
             warmup_samples,
@@ -498,8 +537,14 @@ mod runtime {
         pub input_gain: f32,
         /// Linear output gain (from `out_gain` dB).
         pub output_gain: f32,
+        /// Optional capture input calibration level in dBu.
+        pub input_level_dbu: Option<f32>,
+        /// Optional capture output calibration level in dBu.
+        pub output_level_dbu: Option<f32>,
         /// Native training sample rate in Hz (`48_000.0` when omitted).
         pub model_sample_rate: f64,
+        /// Descriptive, evaluation, and parameter-label metadata.
+        pub metadata: ModelMetadata,
         /// Active `CubicInterp` delay ratio (`host_sr / model_sr` when `host_sr > model_sr`, else `1.0`).
         delay_samples: f32,
         /// Last host sample rate passed to `net.prepare_sample_rate()` (prevents
@@ -517,7 +562,10 @@ mod runtime {
                 input_skip: self.input_skip,
                 input_gain: self.input_gain,
                 output_gain: self.output_gain,
+                input_level_dbu: self.input_level_dbu,
+                output_level_dbu: self.output_level_dbu,
                 model_sample_rate: self.model_sample_rate,
+                metadata: self.metadata.clone(),
                 delay_samples: 1.0,
                 prepared_host_sample_rate: None,
                 warmup_samples: self.warmup_samples,
@@ -532,6 +580,38 @@ mod runtime {
 
         pub fn input_size(&self) -> usize {
             self.arch.input_size()
+        }
+
+        /// Descriptive, evaluation, and parameter-label metadata parsed from the model file.
+        pub fn metadata(&self) -> &ModelMetadata {
+            &self.metadata
+        }
+
+        /// Optional capture input calibration level in dBu.
+        pub fn input_level_dbu(&self) -> Option<f32> {
+            self.input_level_dbu
+        }
+
+        /// Optional capture output calibration level in dBu.
+        pub fn output_level_dbu(&self) -> Option<f32> {
+            self.output_level_dbu
+        }
+
+        /// Native training sample rate in Hz (`48_000.0` when omitted).
+        pub fn model_sample_rate(&self) -> f64 {
+            self.model_sample_rate
+        }
+
+        /// Produces an off-RT [`ActiveModelMetadata`] snapshot for UI / CLI / iOS consumers.
+        pub fn active_metadata(&self) -> ActiveModelMetadata {
+            ActiveModelMetadata {
+                architecture: self.arch.arch_name().to_owned(),
+                input_size: self.input_size(),
+                sample_rate: self.model_sample_rate,
+                input_level_dbu: self.input_level_dbu,
+                output_level_dbu: self.output_level_dbu,
+                metadata: self.metadata.clone(),
+            }
         }
 
         /// Active fractional sample-rate correction delay (`1.0` when uncompensated).

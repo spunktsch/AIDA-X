@@ -16,13 +16,17 @@ use aidadx_core::pipeline::{
     DELAY_MOD_DEPTH_ID, DELAY_MOD_RATE_ID, DELAY_PARAMETERS, DELAY_RATIO_ID, DELAY_SUBDIV_ID,
     DELAY_SYNC_ID, DELAY_TIME_MS_ID, DELAY_TRAILS_ID, DELAY_WIDTH_ID, GATE_ATTACK_ID,
     GATE_BYPASS_ID, GATE_HOLD_ID, GATE_HYST_ID, GATE_LOOKAHEAD_ID, GATE_MODE_ID, GATE_PARAMETERS,
-    GATE_POS_ID, GATE_RANGE_ID, GATE_RELEASE_ID, GATE_SC_HPF_ID, GATE_THRESH_ID, REVERB_ATTACK_ID,
+    GATE_POS_ID, GATE_RANGE_ID, GATE_RELEASE_ID, GATE_SC_HPF_ID, GATE_THRESH_ID, IR1_ANGLE_ID,
+    IR1_DIST_ID, IR1_POS_ID, IR2_ANGLE_ID, IR2_DIST_ID, IR2_POS_ID, IR_BLEND_ID,
+    REVERB2_BYPASS_ID, REVERB2_CHORUS_DEPTH_ID, REVERB2_CHORUS_FEEDBACK_ID,
+    REVERB2_CHORUS_SPEED_ID, REVERB2_DECAY_ID, REVERB2_DIFFUSION_ID, REVERB2_MIX_ID,
+    REVERB2_PARAMETERS, REVERB2_PREDELAY_ID, REVERB2_TRAILS_ID, REVERB2_VINTAGE_ID, REVERB_ATTACK_ID,
     REVERB_BYPASS_ID, REVERB_COLOR_ID, REVERB_DAMP_BF_ID, REVERB_DAMP_BM_ID, REVERB_DAMP_HF_ID,
     REVERB_DAMP_HS_ID, REVERB_DECAY_ID, REVERB_DIFF_EARLY_ID, REVERB_DIFF_LATE_ID,
     REVERB_FREEZE_ID, REVERB_HICUT_ID, REVERB_LOCUT_ID, REVERB_MIX_ID, REVERB_MODE_ID,
     REVERB_MOD_DEPTH_ID, REVERB_MOD_RATE_ID, REVERB_PARAMETERS, REVERB_PREDELAY_ID, REVERB_SIZE_ID,
-    REVERB_TRAILS_ID, TUNER_ACCIDENTALS_ID, TUNER_ACTIVE_ID, TUNER_DISPLAY_ID, TUNER_MUTE_ID,
-    TUNER_PARAMETERS, TUNER_REF_A4_ID,
+    REVERB_TRAILS_ID, SPATIAL_IR_INPUT_PARAMETERS, TUNER_ACCIDENTALS_ID, TUNER_ACTIVE_ID,
+    TUNER_DISPLAY_ID, TUNER_MUTE_ID, TUNER_PARAMETERS, TUNER_REF_A4_ID,
 };
 use aidadx_ui::model::{FileSlotKind, ParamEditSink, UiModel};
 use nih_plug::prelude::*;
@@ -46,6 +50,10 @@ fn extended_descriptor(id: u32) -> Option<&'static ExtendedParamDescriptor> {
         Some(&REVERB_PARAMETERS[(id - REVERB_BYPASS_ID) as usize])
     } else if (DRUM_PLAY_ID..=DRUM_PATTERN_IDX_ID).contains(&id) {
         Some(&DRUM_PARAMETERS[(id - DRUM_PLAY_ID) as usize])
+    } else if (IR1_DIST_ID..=IR_BLEND_ID).contains(&id) {
+        Some(&SPATIAL_IR_INPUT_PARAMETERS[(id - IR1_DIST_ID) as usize])
+    } else if (REVERB2_BYPASS_ID..=REVERB2_TRAILS_ID).contains(&id) {
+        Some(&REVERB2_PARAMETERS[(id - REVERB2_BYPASS_ID) as usize])
     } else {
         None
     }
@@ -54,6 +62,10 @@ fn extended_descriptor(id: u32) -> Option<&'static ExtendedParamDescriptor> {
 /// Optional callback invoked when the user clicks the folder `LOAD` icon in one of the
 /// top-bar file slots (`NeuralModel`, `CabinetIr`, `DrumMidi`, `DrumSample`, or `DrumKit`).
 pub type FileDialogTrigger<'a> = &'a mut dyn FnMut(FileSlotKind);
+
+/// Optional callback invoked when the user selects a recent folder as the new default folder
+/// in one of the top-bar file dropdowns.
+pub type DefaultFolderTrigger<'a> = &'a mut dyn FnMut(FileSlotKind, &str);
 
 /// Forwards `aidadx_ui` widget edit gestures (`begin_edit`, `set_parameter`, `end_edit`)
 /// directly to `nih-plug` host automation (`ParamSetter`) and dispatches `.json` / `.wav` /
@@ -65,6 +77,7 @@ pub struct NihPlugEditSink<'a, 'cx> {
     telemetry: Option<&'a PluginHostTelemetry>,
     drum_bridge: Option<&'a PluginDrumBridge>,
     on_open_dialog: Option<FileDialogTrigger<'a>>,
+    on_select_default_folder: Option<DefaultFolderTrigger<'a>>,
 }
 
 impl<'a, 'cx> NihPlugEditSink<'a, 'cx> {
@@ -81,6 +94,7 @@ impl<'a, 'cx> NihPlugEditSink<'a, 'cx> {
             telemetry: None,
             drum_bridge: None,
             on_open_dialog: None,
+            on_select_default_folder: None,
         }
     }
 
@@ -101,6 +115,12 @@ impl<'a, 'cx> NihPlugEditSink<'a, 'cx> {
     /// Attaches an optional host file-picker callback triggered by [`ParamEditSink::open_file_dialog`].
     pub fn with_file_dialog(mut self, callback: FileDialogTrigger<'a>) -> Self {
         self.on_open_dialog = Some(callback);
+        self
+    }
+
+    /// Attaches an optional callback triggered by [`ParamEditSink::select_default_folder`].
+    pub fn with_default_folder(mut self, callback: DefaultFolderTrigger<'a>) -> Self {
+        self.on_select_default_folder = Some(callback);
         self
     }
 
@@ -289,6 +309,26 @@ impl ParamEditSink for NihPlugEditSink<'_, '_> {
             REVERB_HICUT_ID => self.setter.begin_set_parameter(&self.params.reverb_hicut),
             REVERB_FREEZE_ID => self.setter.begin_set_parameter(&self.params.reverb_freeze),
             REVERB_TRAILS_ID => self.setter.begin_set_parameter(&self.params.reverb_trails),
+            REVERB2_BYPASS_ID => self.setter.begin_set_parameter(&self.params.reverb2_bypass),
+            REVERB2_MIX_ID => self.setter.begin_set_parameter(&self.params.reverb2_mix),
+            REVERB2_PREDELAY_ID => self
+                .setter
+                .begin_set_parameter(&self.params.reverb2_predelay),
+            REVERB2_DECAY_ID => self.setter.begin_set_parameter(&self.params.reverb2_decay),
+            REVERB2_DIFFUSION_ID => self
+                .setter
+                .begin_set_parameter(&self.params.reverb2_diffusion),
+            REVERB2_CHORUS_SPEED_ID => self
+                .setter
+                .begin_set_parameter(&self.params.reverb2_chorus_speed),
+            REVERB2_CHORUS_DEPTH_ID => self
+                .setter
+                .begin_set_parameter(&self.params.reverb2_chorus_depth),
+            REVERB2_CHORUS_FEEDBACK_ID => self
+                .setter
+                .begin_set_parameter(&self.params.reverb2_chorus_feedback),
+            REVERB2_VINTAGE_ID => self.setter.begin_set_parameter(&self.params.reverb2_vintage),
+            REVERB2_TRAILS_ID => self.setter.begin_set_parameter(&self.params.reverb2_trails),
             DRUM_PLAY_ID => self.setter.begin_set_parameter(&self.params.drum_play),
             DRUM_HOST_SYNC_ID => self.setter.begin_set_parameter(&self.params.drum_host_sync),
             DRUM_BPM_ID => self.setter.begin_set_parameter(&self.params.drum_bpm),
@@ -301,6 +341,13 @@ impl ParamEditSink for NihPlugEditSink<'_, '_> {
             DRUM_PATTERN_IDX_ID => self
                 .setter
                 .begin_set_parameter(&self.params.drum_pattern_idx),
+            IR1_DIST_ID => self.setter.begin_set_parameter(&self.params.ir1_dist),
+            IR1_POS_ID => self.setter.begin_set_parameter(&self.params.ir1_pos),
+            IR1_ANGLE_ID => self.setter.begin_set_parameter(&self.params.ir1_angle),
+            IR2_DIST_ID => self.setter.begin_set_parameter(&self.params.ir2_dist),
+            IR2_POS_ID => self.setter.begin_set_parameter(&self.params.ir2_pos),
+            IR2_ANGLE_ID => self.setter.begin_set_parameter(&self.params.ir2_angle),
+            IR_BLEND_ID => self.setter.begin_set_parameter(&self.params.ir_blend),
             _ => {}
         }
     }
@@ -414,6 +461,28 @@ impl ParamEditSink for NihPlugEditSink<'_, '_> {
             REVERB_TRAILS_ID => self
                 .setter
                 .set_parameter(&self.params.reverb_trails, v > 0.5),
+            REVERB2_BYPASS_ID => self
+                .setter
+                .set_parameter(&self.params.reverb2_bypass, v > 0.5),
+            REVERB2_MIX_ID => self.setter.set_parameter(&self.params.reverb2_mix, v),
+            REVERB2_PREDELAY_ID => self.setter.set_parameter(&self.params.reverb2_predelay, v),
+            REVERB2_DECAY_ID => self.setter.set_parameter(&self.params.reverb2_decay, v),
+            REVERB2_DIFFUSION_ID => self.setter.set_parameter(&self.params.reverb2_diffusion, v),
+            REVERB2_CHORUS_SPEED_ID => self
+                .setter
+                .set_parameter(&self.params.reverb2_chorus_speed, v),
+            REVERB2_CHORUS_DEPTH_ID => self
+                .setter
+                .set_parameter(&self.params.reverb2_chorus_depth, v),
+            REVERB2_CHORUS_FEEDBACK_ID => self
+                .setter
+                .set_parameter(&self.params.reverb2_chorus_feedback, v),
+            REVERB2_VINTAGE_ID => self
+                .setter
+                .set_parameter(&self.params.reverb2_vintage, v > 0.5),
+            REVERB2_TRAILS_ID => self
+                .setter
+                .set_parameter(&self.params.reverb2_trails, v > 0.5),
             DRUM_PLAY_ID => self.setter.set_parameter(&self.params.drum_play, v > 0.5),
             DRUM_HOST_SYNC_ID => self
                 .setter
@@ -432,6 +501,41 @@ impl ParamEditSink for NihPlugEditSink<'_, '_> {
                 &self.params.drum_pattern_idx,
                 DrumPatternParam::from_index((v.round() as i32).clamp(0, 10) as u8),
             ),
+            IR1_DIST_ID => {
+                self.setter.set_parameter(&self.params.ir1_dist, v);
+                self.loader
+                    .notify_spatial_coords_rt(self.params.snapshot().spatial);
+            }
+            IR1_POS_ID => {
+                self.setter.set_parameter(&self.params.ir1_pos, v);
+                self.loader
+                    .notify_spatial_coords_rt(self.params.snapshot().spatial);
+            }
+            IR1_ANGLE_ID => {
+                self.setter.set_parameter(&self.params.ir1_angle, v);
+                self.loader
+                    .notify_spatial_coords_rt(self.params.snapshot().spatial);
+            }
+            IR2_DIST_ID => {
+                self.setter.set_parameter(&self.params.ir2_dist, v);
+                self.loader
+                    .notify_spatial_coords_rt(self.params.snapshot().spatial);
+            }
+            IR2_POS_ID => {
+                self.setter.set_parameter(&self.params.ir2_pos, v);
+                self.loader
+                    .notify_spatial_coords_rt(self.params.snapshot().spatial);
+            }
+            IR2_ANGLE_ID => {
+                self.setter.set_parameter(&self.params.ir2_angle, v);
+                self.loader
+                    .notify_spatial_coords_rt(self.params.snapshot().spatial);
+            }
+            IR_BLEND_ID => {
+                self.setter.set_parameter(&self.params.ir_blend, v);
+                self.loader
+                    .notify_spatial_coords_rt(self.params.snapshot().spatial);
+            }
             _ => {}
         }
     }
@@ -494,6 +598,22 @@ impl ParamEditSink for NihPlugEditSink<'_, '_> {
             REVERB_HICUT_ID => self.setter.end_set_parameter(&self.params.reverb_hicut),
             REVERB_FREEZE_ID => self.setter.end_set_parameter(&self.params.reverb_freeze),
             REVERB_TRAILS_ID => self.setter.end_set_parameter(&self.params.reverb_trails),
+            REVERB2_BYPASS_ID => self.setter.end_set_parameter(&self.params.reverb2_bypass),
+            REVERB2_MIX_ID => self.setter.end_set_parameter(&self.params.reverb2_mix),
+            REVERB2_PREDELAY_ID => self.setter.end_set_parameter(&self.params.reverb2_predelay),
+            REVERB2_DECAY_ID => self.setter.end_set_parameter(&self.params.reverb2_decay),
+            REVERB2_DIFFUSION_ID => self.setter.end_set_parameter(&self.params.reverb2_diffusion),
+            REVERB2_CHORUS_SPEED_ID => self
+                .setter
+                .end_set_parameter(&self.params.reverb2_chorus_speed),
+            REVERB2_CHORUS_DEPTH_ID => self
+                .setter
+                .end_set_parameter(&self.params.reverb2_chorus_depth),
+            REVERB2_CHORUS_FEEDBACK_ID => self
+                .setter
+                .end_set_parameter(&self.params.reverb2_chorus_feedback),
+            REVERB2_VINTAGE_ID => self.setter.end_set_parameter(&self.params.reverb2_vintage),
+            REVERB2_TRAILS_ID => self.setter.end_set_parameter(&self.params.reverb2_trails),
             DRUM_PLAY_ID => self.setter.end_set_parameter(&self.params.drum_play),
             DRUM_HOST_SYNC_ID => self.setter.end_set_parameter(&self.params.drum_host_sync),
             DRUM_BPM_ID => self.setter.end_set_parameter(&self.params.drum_bpm),
@@ -506,6 +626,13 @@ impl ParamEditSink for NihPlugEditSink<'_, '_> {
             DRUM_PATTERN_IDX_ID => self
                 .setter
                 .end_set_parameter(&self.params.drum_pattern_idx),
+            IR1_DIST_ID => self.setter.end_set_parameter(&self.params.ir1_dist),
+            IR1_POS_ID => self.setter.end_set_parameter(&self.params.ir1_pos),
+            IR1_ANGLE_ID => self.setter.end_set_parameter(&self.params.ir1_angle),
+            IR2_DIST_ID => self.setter.end_set_parameter(&self.params.ir2_dist),
+            IR2_POS_ID => self.setter.end_set_parameter(&self.params.ir2_pos),
+            IR2_ANGLE_ID => self.setter.end_set_parameter(&self.params.ir2_angle),
+            IR_BLEND_ID => self.setter.end_set_parameter(&self.params.ir_blend),
             _ => {}
         }
     }
@@ -542,6 +669,16 @@ impl ParamEditSink for NihPlugEditSink<'_, '_> {
     fn open_file_dialog(&mut self, slot: FileSlotKind) {
         if let Some(cb) = self.on_open_dialog.as_mut() {
             cb(slot);
+        }
+    }
+
+    fn capture_load_trained_model(&mut self, path: &str) {
+        self.select_model(path);
+    }
+
+    fn select_default_folder(&mut self, slot: FileSlotKind, dir: &str) {
+        if let Some(cb) = self.on_select_default_folder.as_mut() {
+            cb(slot, dir);
         }
     }
 
@@ -644,7 +781,7 @@ mod tests {
         let mut ui = UiModel::new(outputs);
 
         sync_ui_model_from_plugin(&mut ui, &params);
-        assert_eq!(ui.format_trim_readout(ParameterIndex::INLPF), "66%");
+        assert_eq!(ui.format_trim_readout(ParameterIndex::INLPF), "66.22%");
         assert_eq!(ui.format_knob_readout(ParameterIndex::INLEVEL), "0.0 dB");
         assert!(ui.params.gate.bypass);
         assert!(!ui.params.tuner.active);
@@ -701,7 +838,7 @@ mod tests {
     }
 
     #[test]
-    fn nih_plug_edit_sink_round_trips_all_62_extended_params_and_rejects_nan() {
+    fn nih_plug_edit_sink_round_trips_all_69_extended_params_and_rejects_nan() {
         let engine = crate::AidaEngine::new();
         let loader = crate::loader::spawn_loader(&engine);
         let params = AidaParams::new(ParamIdScheme::Clap);
@@ -716,6 +853,8 @@ mod tests {
             .chain(DELAY_PARAMETERS.iter())
             .chain(REVERB_PARAMETERS.iter())
             .chain(DRUM_PARAMETERS.iter())
+            .chain(SPATIAL_IR_INPUT_PARAMETERS.iter())
+            .chain(REVERB2_PARAMETERS.iter())
         {
             let target = if desc.is_bool {
                 if desc.default > 0.5 {
@@ -749,9 +888,9 @@ mod tests {
             assert_eq!(ctx.sets.lock().unwrap().len(), sets_before);
         }
 
-        assert_eq!(ctx.begins.lock().unwrap().len(), 62);
-        assert_eq!(ctx.sets.lock().unwrap().len(), 62);
-        assert_eq!(ctx.ends.lock().unwrap().len(), 62);
+        assert_eq!(ctx.begins.lock().unwrap().len(), 79);
+        assert_eq!(ctx.sets.lock().unwrap().len(), 79);
+        assert_eq!(ctx.ends.lock().unwrap().len(), 79);
 
         // Clamping check: out-of-range values clamp to [min, max].
         sink.set_extended_parameter(GATE_THRESH_ID, -999.0);
@@ -774,12 +913,15 @@ mod tests {
         let (ptr, norm) = *ctx.sets.lock().unwrap().last().unwrap();
         assert!((unsafe { ptr.preview_plain(norm) } - 260.0).abs() < 1e-3);
 
-        // Unknown / gap IDs (slot 76 reserved for OVERSAMPLING_ID, 87 unassigned) must be ignored.
+        sink.set_extended_parameter(IR_BLEND_ID, 2.5);
+        let (ptr, norm) = *ctx.sets.lock().unwrap().last().unwrap();
+        assert!((unsafe { ptr.preview_plain(norm) } - 1.0).abs() < 1e-3);
+
+        // Unknown / gap / read-only output IDs must be ignored cleanly.
         let sets_before = ctx.sets.lock().unwrap().len();
-        sink.set_extended_parameter(23, 0.5);
-        sink.set_extended_parameter(76, 0.5);
-        sink.set_extended_parameter(87, 0.5);
-        sink.set_extended_parameter(999, 0.5);
+        for gap_id in [23u32, 76, 94, 97, 999] {
+            sink.set_extended_parameter(gap_id, 0.5);
+        }
         assert_eq!(ctx.sets.lock().unwrap().len(), sets_before);
 
         // Tap tempo / manual BPM updates forward to PluginHostTelemetry with clamping & NaN guard.

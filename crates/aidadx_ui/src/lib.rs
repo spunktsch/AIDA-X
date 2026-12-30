@@ -18,6 +18,7 @@
 //!     with trilinear-mipmapped `Rgba8UnormSrgb` plate textures.
 
 pub mod assets;
+pub mod capture;
 pub mod model;
 pub mod theme;
 
@@ -25,5 +26,7 @@ pub mod theme;
 pub mod app;
 #[cfg(feature = "gpu")]
 pub mod backend;
+#[cfg(feature = "gpu")]
+pub mod capture_ui;
 #[cfg(feature = "gpu")]
 pub mod widgets;

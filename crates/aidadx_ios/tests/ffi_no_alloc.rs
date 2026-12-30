@@ -7,12 +7,16 @@
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
+use std::ffi::CString;
 use std::time::{Duration, Instant};
 
 use aidadx_core::pipeline::{ModelInputSize, ParameterIndex};
 use aidadx_ios::{
     aidadx_ios_graph_create, aidadx_ios_graph_destroy, aidadx_ios_graph_get_param,
-    aidadx_ios_graph_model_input_size, aidadx_ios_graph_process_stereo, aidadx_ios_graph_set_param,
+    aidadx_ios_graph_model_input_size, aidadx_ios_graph_preload_cabinet_slot,
+    aidadx_ios_graph_preload_model_slot, aidadx_ios_graph_process_stereo,
+    aidadx_ios_graph_select_cabinet_slot, aidadx_ios_graph_select_model_slot,
+    aidadx_ios_graph_set_param,
 };
 
 struct CountingAllocator;
@@ -141,6 +145,75 @@ fn ios_auv3_render_block_and_atomic_param_ffi_never_allocate_or_free() {
 
     assert_eq!(allocs, 0, "AUv3 FFI render path allocated {allocs} times");
     assert_eq!(frees, 0, "AUv3 FFI render path freed {frees} times");
+
+    unsafe {
+        aidadx_ios_graph_destroy(graph);
+    }
+}
+
+#[test]
+fn preloaded_slot_switching_publishes_lock_free_with_zero_rt_allocations() {
+    let graph = aidadx_ios_graph_create(48_000.0, 256);
+    assert!(!graph.is_null());
+
+    let default_c = CString::new("default").unwrap();
+    // Preload slots 0 and 1 off the RT thread.
+    assert!(unsafe { aidadx_ios_graph_preload_model_slot(graph, 0, default_c.as_ptr()) });
+    assert!(unsafe { aidadx_ios_graph_preload_model_slot(graph, 1, default_c.as_ptr()) });
+    assert!(unsafe { aidadx_ios_graph_preload_cabinet_slot(graph, 0, default_c.as_ptr()) });
+    assert!(unsafe { aidadx_ios_graph_preload_cabinet_slot(graph, 1, default_c.as_ptr()) });
+    // Bounds & empty-slot checks.
+    assert!(!unsafe { aidadx_ios_graph_preload_model_slot(graph, 8, default_c.as_ptr()) });
+    assert!(!unsafe { aidadx_ios_graph_select_model_slot(graph, 5) });
+    assert!(!unsafe { aidadx_ios_graph_select_cabinet_slot(graph, 5) });
+
+    // Switch slots (off-RT UI thread) -> publishes into lock-free Handoff slots.
+    assert!(unsafe { aidadx_ios_graph_select_model_slot(graph, 0) });
+    assert!(unsafe { aidadx_ios_graph_select_cabinet_slot(graph, 0) });
+
+    let in_buf = [0.12_f32; 128];
+    let mut out_l = [0.0_f32; 128];
+    let mut out_r = [0.0_f32; 128];
+
+    // Consuming the freshly published Handoff slots in the RT callback must perform 0 allocs & 0 frees!
+    let (allocs1, frees1, ()) = count_allocs(|| {
+        for _ in 0..8 {
+            unsafe {
+                aidadx_ios_graph_process_stereo(
+                    graph,
+                    in_buf.as_ptr(),
+                    out_l.as_mut_ptr(),
+                    out_r.as_mut_ptr(),
+                    128,
+                );
+            }
+        }
+    });
+    assert_eq!(allocs1, 0, "RT consume of preloaded slot 0 must not allocate");
+    assert_eq!(frees1, 0, "RT consume of preloaded slot 0 must not free");
+
+    // Switch to slot 1 and back to slot 0 (reusing RAM-cached data, zero disk I/O).
+    assert!(unsafe { aidadx_ios_graph_select_model_slot(graph, 1) });
+    assert!(unsafe { aidadx_ios_graph_select_cabinet_slot(graph, 1) });
+    let (allocs2, frees2, ()) = count_allocs(|| {
+        for _ in 0..8 {
+            unsafe {
+                aidadx_ios_graph_process_stereo(
+                    graph,
+                    in_buf.as_ptr(),
+                    out_l.as_mut_ptr(),
+                    out_r.as_mut_ptr(),
+                    128,
+                );
+            }
+        }
+    });
+    assert_eq!(allocs2, 0, "RT consume of preloaded slot 1 must not allocate");
+    assert_eq!(frees2, 0, "RT consume of preloaded slot 1 must not free");
+    assert!(out_l.iter().all(|s| s.is_finite()) && out_r.iter().all(|s| s.is_finite()));
+
+    assert!(unsafe { aidadx_ios_graph_select_model_slot(graph, 0) });
+    assert!(unsafe { aidadx_ios_graph_select_cabinet_slot(graph, 0) });
 
     unsafe {
         aidadx_ios_graph_destroy(graph);

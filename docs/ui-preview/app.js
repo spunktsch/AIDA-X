@@ -143,24 +143,15 @@
     }
     stage.appendChild(scaleSvg);
 
-    // 2. Photorealistic 2-tier cream-ivory Bakelite HiDPI plate + stationary world-space lighting overlay
+    // 2. Photorealistic 64-frame world-space-lit 7-fluted cream Bakelite filmstrip sprite
     const wrap = document.createElement("div");
     wrap.className = "knob-body-wrap";
 
-    const knobImg = document.createElement("img");
-    knobImg.className = "knob-plate-img";
-    knobImg.src = "plates/knob-cream.png";
-    knobImg.alt = "";
-    knobImg.width = 256;
-    knobImg.height = 256;
-    knobImg.draggable = false;
+    const knobSprite = document.createElement("span");
+    knobSprite.className = "knob-plate-sprite";
+    knobSprite.setAttribute("aria-hidden", "true");
 
-    const lightOverlay = document.createElement("span");
-    lightOverlay.className = "knob-light-overlay";
-    lightOverlay.setAttribute("aria-hidden", "true");
-
-    wrap.appendChild(knobImg);
-    wrap.appendChild(lightOverlay);
+    wrap.appendChild(knobSprite);
     stage.appendChild(wrap);
   }
 
@@ -226,8 +217,14 @@
       const textVal = formatKnobValue(id, val, locked);
       el.setAttribute("aria-valuetext", textVal);
 
-      const rotor = el.querySelector(".knob-plate-img");
-      if (rotor) rotor.style.setProperty("--angle", `${angle.toFixed(1)}deg`);
+      const sprite = el.querySelector(".knob-plate-sprite");
+      if (sprite) {
+        const frameIdx = Math.round(clamp(norm, 0, 1) * 80);
+        const col = frameIdx % 9;
+        const row = Math.floor(frameIdx / 9);
+        sprite.style.setProperty("--fx", `${((col / 8) * 100).toFixed(4)}%`);
+        sprite.style.setProperty("--fy", `${((row / 8) * 100).toFixed(4)}%`);
+      }
 
       const readout = el.querySelector(".knob-readout");
       if (readout) readout.textContent = textVal;
@@ -239,7 +236,7 @@
     jewelOff: "plates/pilot-jewel-off.png",
     swUp: "plates/bat-switch-up.png",
     swDown: "plates/bat-switch-down.png",
-    knob: "plates/knob-cream.png"
+    knob: "plates/knob-cream-strip.png"
   };
 
   Object.values(PLATE_PATHS).forEach((src) => {
@@ -575,6 +572,143 @@
       cancelAnimationFrame(rafId);
       updateMeters(0);
     }
+  });
+
+  // Interactive Delay & Reverb overlay bays (parity with Desktop & iOS)
+  const delayBay = document.getElementById("delay-bay");
+  const reverbBay = document.getElementById("reverb-bay");
+  const reverb2Bay = document.getElementById("reverb2-bay");
+  const pillDelay = document.getElementById("pill-delay");
+  const pillReverb = document.getElementById("pill-reverb");
+  const pillReverb2 = document.getElementById("pill-reverb2");
+
+  function closeFxBays() {
+    if (delayBay) delayBay.hidden = true;
+    if (reverbBay) reverbBay.hidden = true;
+    if (reverb2Bay) reverb2Bay.hidden = true;
+  }
+
+  function wireFxBay(bay, pill, powerBtn, moreBtn, moreGrid, resetBtn) {
+    if (!bay) return;
+    if (pill) {
+      pill.addEventListener("click", () => {
+        const willOpen = bay.hidden;
+        closeFxBays();
+        bay.hidden = !willOpen;
+      });
+    }
+    if (powerBtn) {
+      powerBtn.addEventListener("click", () => {
+        const bypassed = bay.getAttribute("data-bypassed") === "true";
+        const nextBypassed = !bypassed;
+        bay.setAttribute("data-bypassed", String(nextBypassed));
+        powerBtn.setAttribute("data-active", String(!nextBypassed));
+        powerBtn.textContent = nextBypassed ? "BYPASSED" : "ACTIVE";
+      });
+    }
+    if (moreBtn && moreGrid) {
+      moreBtn.addEventListener("click", () => {
+        const nextOpen = moreGrid.hidden;
+        moreGrid.hidden = !nextOpen;
+        moreBtn.setAttribute("data-active", String(nextOpen));
+        moreBtn.textContent = nextOpen ? "LESS ▴" : "MORE ▾";
+      });
+    }
+    if (resetBtn) {
+      resetBtn.addEventListener("click", () => {
+        bay.querySelectorAll(".fx-slider input[type='range']").forEach((inp) => {
+          if (inp.dataset.default !== undefined) {
+            inp.value = inp.dataset.default;
+            inp.dispatchEvent(new Event("input"));
+          }
+        });
+      });
+    }
+    bay.querySelectorAll("[data-chip-group]").forEach((group) => {
+      group.querySelectorAll(".chip-btn").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          group.querySelectorAll(".chip-btn").forEach((b) => b.setAttribute("data-active", "false"));
+          btn.setAttribute("data-active", "true");
+          if (group.dataset.chipGroup === "reverb-era") {
+            bay.setAttribute("data-era", btn.textContent.trim());
+          }
+        });
+      });
+    });
+    bay.querySelectorAll(".fx-slider input[type='range']").forEach((inp) => {
+      const out = inp.parentElement.querySelector("output");
+      const unit = inp.dataset.unit || "";
+      const warnAbove = inp.dataset.warnAbove ? Number(inp.dataset.warnAbove) : Infinity;
+      const syncOut = () => {
+        if (out) out.textContent = `${inp.value}${unit}`;
+        inp.parentElement.classList.toggle("is-warn", Number(inp.value) > warnAbove);
+      };
+      inp.addEventListener("input", syncOut);
+      syncOut();
+    });
+    bay.querySelectorAll("[data-close-overlay]").forEach((btn) => {
+      btn.addEventListener("click", closeFxBays);
+    });
+  }
+
+  wireFxBay(
+    delayBay,
+    pillDelay,
+    document.getElementById("delay-power-chip"),
+    document.getElementById("delay-more-chip"),
+    document.getElementById("delay-more-grid"),
+    document.getElementById("delay-reset-chip")
+  );
+  wireFxBay(
+    reverbBay,
+    pillReverb,
+    document.getElementById("reverb-power-chip"),
+    document.getElementById("reverb-more-chip"),
+    document.getElementById("reverb-more-grid"),
+    document.getElementById("reverb-reset-chip")
+  );
+  wireFxBay(
+    reverb2Bay,
+    pillReverb2,
+    document.getElementById("reverb2-power-chip"),
+    document.getElementById("reverb2-more-chip"),
+    document.getElementById("reverb2-more-grid"),
+    document.getElementById("reverb2-reset-chip")
+  );
+
+  ["delay-sync-chip", "delay-trails-chip", "reverb-freeze-chip", "reverb-trails-chip", "reverb2-trails-chip"].forEach((id) => {
+    const btn = document.getElementById(id);
+    if (!btn) return;
+    btn.addEventListener("click", () => {
+      const cur = btn.getAttribute("data-active") === "true";
+      btn.setAttribute("data-active", String(!cur));
+    });
+  });
+
+  const rev2VintageBtn = document.getElementById("reverb2-vintage-chip");
+  if (rev2VintageBtn && reverb2Bay) {
+    rev2VintageBtn.addEventListener("click", () => {
+      const cur = rev2VintageBtn.getAttribute("data-active") === "true";
+      rev2VintageBtn.setAttribute("data-active", String(!cur));
+      reverb2Bay.setAttribute("data-vintage", String(!cur));
+    });
+  }
+
+  const tapChip = document.getElementById("delay-tap-chip");
+  if (tapChip) {
+    let lastTapMs = 0;
+    tapChip.addEventListener("click", () => {
+      const now = performance.now();
+      if (lastTapMs > 0 && now - lastTapMs < 2500) {
+        const bpm = clamp(Math.round(60000 / (now - lastTapMs)), 40, 240);
+        tapChip.textContent = `TAP ${bpm} BPM`;
+      }
+      lastTapMs = now;
+    });
+  }
+
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") closeFxBays();
   });
 
   populateSelects();

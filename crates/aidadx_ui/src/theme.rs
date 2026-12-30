@@ -103,6 +103,40 @@ pub const CABINET_BADGE_INK: RgbaColor = RgbaColor::rgb(0xA7, 0xA2, 0x95);
 /// Locked conditioning knob tint (`#7E7A70`).
 pub const KNOB_LOCKED: RgbaColor = RgbaColor::rgb(0x7E, 0x7A, 0x70);
 
+// ==================== SIGNAL-CHAIN BLOCK PALETTE (1:1 MOD DWARF HMI LED <-> UI) ====================
+// Mirrors `mode_aidax.c` on MOD Dwarf (7 discrete RGB-LEDs: YELLOW, GREEN, RED, WHITE, CYAN, MAGENTA, BLUE).
+
+/// Signal-chain `GATE` block accent — Dwarf `YELLOW` -> Amber (`#F5A623`).
+pub const BLOCK_GATE_ACCENT: RgbaColor = RgbaColor::rgb(0xF5, 0xA6, 0x23);
+/// Signal-chain `GATE` block active recessed fill (`#2F230C`).
+pub const BLOCK_GATE_FILL: RgbaColor = RgbaColor::rgb(0x2F, 0x23, 0x0C);
+/// Signal-chain `NEURAL AMP` block accent — Dwarf `GREEN` -> Acid-Lime (`#9EF902`).
+pub const BLOCK_AMP_ACCENT: RgbaColor = ACID_LIME;
+/// Signal-chain `NEURAL AMP` block active recessed fill (`#2A3911`).
+pub const BLOCK_AMP_FILL: RgbaColor = PILL_ACTIVE_OLIVE;
+/// Signal-chain `TONE EQ` block accent — Dwarf `RED` -> Crimson (`#F04E4E`).
+pub const BLOCK_EQ_ACCENT: RgbaColor = RgbaColor::rgb(0xF0, 0x4E, 0x4E);
+/// Signal-chain `TONE EQ` block active recessed fill (`#311414`).
+pub const BLOCK_EQ_FILL: RgbaColor = RgbaColor::rgb(0x31, 0x14, 0x14);
+/// Signal-chain `CAB IR` block accent — Dwarf `WHITE` -> Silkscreen (`#E8DFC8`).
+pub const BLOCK_CAB_ACCENT: RgbaColor = RgbaColor::rgb(0xE8, 0xDF, 0xC8);
+/// Signal-chain `CAB IR` block active recessed fill (`#2A2823`).
+pub const BLOCK_CAB_FILL: RgbaColor = RgbaColor::rgb(0x2A, 0x28, 0x23);
+/// Signal-chain `DELAY` block accent — Dwarf `CYAN` -> Cyan (`#7CE8FF`).
+pub const BLOCK_DELAY_ACCENT: RgbaColor = RgbaColor::rgb(0x7C, 0xE8, 0xFF);
+/// Signal-chain `DELAY` block bright pulse highlight (`#B8F4FF`).
+pub const BLOCK_DELAY_BRIGHT: RgbaColor = RgbaColor::rgb(0xB8, 0xF4, 0xFF);
+/// Signal-chain `DELAY` block active recessed fill (`#12272F`).
+pub const BLOCK_DELAY_FILL: RgbaColor = RgbaColor::rgb(0x12, 0x27, 0x2F);
+/// Signal-chain `REVERB 1` (Aether) block accent — Dwarf `MAGENTA` -> Purple/Magenta (`#C77DFF`).
+pub const BLOCK_REVERB1_ACCENT: RgbaColor = RgbaColor::rgb(0xC7, 0x7D, 0xFF);
+/// Signal-chain `REVERB 1` (Aether) block active recessed fill (`#271734`).
+pub const BLOCK_REVERB1_FILL: RgbaColor = RgbaColor::rgb(0x27, 0x17, 0x34);
+/// Signal-chain `REVERB 2` (Taj Mahal) block accent — Dwarf `BLUE` -> Cobalt Blue (`#4DA6FF`).
+pub const BLOCK_REVERB2_ACCENT: RgbaColor = RgbaColor::rgb(0x4D, 0xA6, 0xFF);
+/// Signal-chain `REVERB 2` (Taj Mahal) block active recessed fill (`#122336`).
+pub const BLOCK_REVERB2_FILL: RgbaColor = RgbaColor::rgb(0x12, 0x23, 0x36);
+
 // ==================== TUNER & REVERB COMP 3 TOKENS ====================
 
 /// Acid-Lime in-tune center lock (`#53F700`, `|cents| <= 2.0`, `TICKET-028`).
@@ -124,14 +158,23 @@ pub const REVERB_ERA_1970S_FILL: RgbaColor = RgbaColor::rgb(0x2D, 0x24, 0x14);
 pub const REVERB_ERA_1980S_ACCENT: RgbaColor = RgbaColor::rgb(0x6E, 0xC4, 0xD8);
 /// Reverb `1980s` era dark cool recessed surface (`#16272E`).
 pub const REVERB_ERA_1980S_FILL: RgbaColor = RgbaColor::rgb(0x16, 0x27, 0x2E);
-/// Reverb `NOW` era canonical Acid-Lime accent (`#9EF902`).
-pub const REVERB_ERA_NOW_ACCENT: RgbaColor = ACID_LIME;
-/// Reverb `NOW` era dark olive surface (`#2A3911`).
-pub const REVERB_ERA_NOW_FILL: RgbaColor = PILL_ACTIVE_OLIVE;
+/// Reverb `NOW` era canonical Reverb 1 Magenta accent (`#C77DFF`, Dwarf `MAGENTA`).
+pub const REVERB_ERA_NOW_ACCENT: RgbaColor = BLOCK_REVERB1_ACCENT;
+/// Reverb `NOW` era dark recessed Magenta surface (`#271734`).
+pub const REVERB_ERA_NOW_FILL: RgbaColor = BLOCK_REVERB1_FILL;
 /// Reverb `FREEZE` latch icy-cyan accent (`#7CE8FF`).
 pub const REVERB_FREEZE_ACCENT: RgbaColor = RgbaColor::rgb(0x7C, 0xE8, 0xFF);
 /// Reverb `FREEZE` latch recessed icy-blue surface (`#142933`).
 pub const REVERB_FREEZE_FILL: RgbaColor = RgbaColor::rgb(0x14, 0x29, 0x33);
+
+/// Reverb 2 (NHE Taj Mahal) `VINTAGE` 1988 accent — Dwarf `BLUE` -> Cobalt Blue (`#4DA6FF`).
+pub const REVERB2_VINTAGE_ACCENT: RgbaColor = BLOCK_REVERB2_ACCENT;
+/// Reverb 2 (NHE Taj Mahal) `VINTAGE` dark cobalt recessed fill (`#122336`).
+pub const REVERB2_VINTAGE_FILL: RgbaColor = BLOCK_REVERB2_FILL;
+/// Reverb 2 (NHE Taj Mahal) clean modern bright ice-blue accent (`#78BEFF`).
+pub const REVERB2_CLEAN_ACCENT: RgbaColor = RgbaColor::rgb(0x78, 0xBE, 0xFF);
+/// Reverb 2 (NHE Taj Mahal) clean dark slate-blue fill (`#162A3D`).
+pub const REVERB2_CLEAN_FILL: RgbaColor = RgbaColor::rgb(0x16, 0x2A, 0x3D);
 
 /// Maps a [`ReverbColor`] era to its `(accent, fill)` Comp 3 tint pair.
 pub const fn reverb_era_colors(color: ReverbColor) -> (RgbaColor, RgbaColor) {
@@ -179,10 +222,10 @@ pub const fn gate_state_color(state: GateState, bypassed: bool) -> RgbaColor {
 
 // ==================== STEREO DELAY COMP 3 TOKENS (TICKET-029) ====================
 
-/// Stereo Delay tempo-pulsing LED bright core (`#CDFF05`, `TICKET-029`).
-pub const DELAY_PULSE_CORE: RgbaColor = ACID_LIME_BRIGHT;
-/// Stereo Delay active LED base color: canonical Acid-Lime (`#9EF902`).
-pub const DELAY_LED_ON: RgbaColor = ACID_LIME;
+/// Stereo Delay tempo-pulsing LED bright core (`#B8F4FF`, Dwarf `CYAN`).
+pub const DELAY_PULSE_CORE: RgbaColor = BLOCK_DELAY_BRIGHT;
+/// Stereo Delay active LED base color: Dwarf `CYAN` (`#7CE8FF`).
+pub const DELAY_LED_ON: RgbaColor = BLOCK_DELAY_ACCENT;
 /// Stereo Delay bypassed LED color: unlit charcoal (`#363530`).
 pub const DELAY_LED_OFF: RgbaColor = GATE_LED_OFF;
 /// Stereo Delay `FEEDBACK > 100%` self-oscillation warning arc amber (`#F5A623`).
@@ -191,8 +234,8 @@ pub const DELAY_SELF_OSC_WARN: RgbaColor = TUNER_AMBER;
 pub const DELAY_HOST_SYNC_ACCENT: RgbaColor = REVERB_FREEZE_ACCENT;
 /// Stereo Delay `HOST` tempo-sync subtle recessed fill (`#142933`).
 pub const DELAY_HOST_SYNC_FILL: RgbaColor = REVERB_FREEZE_FILL;
-/// Stereo Delay `TAP` / `SYNC` / `TRAILS` active olive surface (`#2A3911`).
-pub const DELAY_ACTIVE_FILL: RgbaColor = PILL_ACTIVE_OLIVE;
+/// Stereo Delay `TAP` / `SYNC` / `TRAILS` active cyan recessed surface (`#12272F`).
+pub const DELAY_ACTIVE_FILL: RgbaColor = BLOCK_DELAY_FILL;
 
 // ==================== DRUM SEQUENCER COMP 3 TOKENS (TICKET-031) ====================
 
@@ -291,19 +334,29 @@ impl LogicalRect {
     }
 }
 
-/// Five silkscreened faceplate section headers registered onto `amp-head-chassis.png` (`y = 66.43%`).
-pub const FACEPLATE_HEADERS: [(&str, f32); 5] = [
-    ("POWER & INPUT", 0.1466),
-    ("NEURAL", 0.3422),
-    ("TONE STACK", 0.5526),
-    ("POWER AMP", 0.7393),
-    ("MASTER", 0.8818),
+/// Five silkscreened faceplate section bays `(title, left_frac, right_frac)` rendered dynamically
+/// onto the clean brushed bronze faceplate so dividers & hairlines match knob spacing pixel-for-pixel.
+pub const FACEPLATE_BAYS: [(&str, f32, f32); 5] = [
+    ("POWER & INPUT", 0.064, 0.254),
+    ("NEURAL", 0.254, 0.406),
+    ("TONE STACK", 0.406, 0.703),
+    ("POWER AMP", 0.703, 0.855),
+    ("MASTER", 0.855, 0.936),
 ];
 
-/// Original `amp-head-chassis.png` vertical UV split where the recessed baffle begins.
-pub const CHASSIS_BAFFLE_TOP_UV: f32 = 0.12718;
-/// Original `amp-head-chassis.png` vertical UV split where the bronze faceplate begins.
-pub const CHASSIS_FACEPLATE_TOP_UV: f32 = 0.62892;
+/// Five silkscreened faceplate section header centers (`y = 62.0%`).
+pub const FACEPLATE_HEADERS: [(&str, f32); 5] = [
+    ("POWER & INPUT", 0.1590),
+    ("NEURAL", 0.3300),
+    ("TONE STACK", 0.5545),
+    ("POWER AMP", 0.7790),
+    ("MASTER", 0.8955),
+];
+
+/// Mastered dark-studio `amp-head-chassis.png` (`1920x902`) vertical UV split where the recessed baffle begins.
+pub const CHASSIS_BAFFLE_TOP_UV: f32 = 0.15948;
+/// Mastered dark-studio `amp-head-chassis.png` (`1920x902`) vertical UV split where the bronze faceplate begins.
+pub const CHASSIS_FACEPLATE_TOP_UV: f32 = 0.59483;
 /// `lime-triangle-baffle.png` vertical UV bounds for distortion-free 3-slice rendering.
 pub const BAFFLE_TOP_BEVEL_START_UV: f32 = 0.048;
 pub const BAFFLE_TOP_BEVEL_END_UV: f32 = 0.108;
@@ -357,13 +410,39 @@ impl StageLayout {
 
         let top_bar = stage.sub_rect(0.0, 0.0, 1.0, 0.06667);
         let signal_chain_strip = stage.sub_rect(0.175, 0.08056, 0.650, 0.06944);
-        let amp_head_unit = stage.sub_rect(0.02381, 0.16389, 0.95238, 0.70000);
-        // 3-slice vertical split inside `amp_head_unit` (504 px total at 720p):
-        // - top tolex + handle: `0.00000..0.13690` (69 px at 720p, natural 1:1)
-        // - acid-lime baffle:   `0.13690..0.53373` (200 px at 720p, 1:1 center-cropped 3-slice)
-        // - bronze faceplate:   `0.53373..1.00000` (235 px at 720p, crisp hardware ratio)
-        let baffle_stage = amp_head_unit.sub_rect(0.03203, 0.13690, 0.93594, 0.39683);
-        let faceplate_band = amp_head_unit.sub_rect(0.0, 0.53373, 1.0, 0.46627);
+        // Lock `amp_head_unit` to the exact 1:1 natural aspect ratio of `amp-head-chassis.png`
+        // (`1920x902` = 2.128603) so the handle, Tolex, corner protectors, bronze faceplate,
+        // rubber feet, and floor shadow render with ZERO horizontal or vertical distortion.
+        let chassis_aspect = 1920.0_f32 / 902.0_f32;
+        let max_h = stage.h * 0.742;
+        let max_w = stage.w * 0.960;
+        let (amp_w, amp_h) = if max_h * chassis_aspect <= max_w {
+            (max_h * chassis_aspect, max_h)
+        } else {
+            (max_w, max_w / chassis_aspect)
+        };
+        let amp_top = stage.y + stage.h * 0.155 + (max_h - amp_h) * 0.5;
+        let amp_head_unit = LogicalRect::new(
+            stage.x + (stage.w - amp_w) * 0.5,
+            amp_top,
+            amp_w,
+            amp_h,
+        );
+        // Exact visible woven acid-lime baffle UV bounds of `amp-head-chassis.png` (`3840x1804`):
+        // - woven baffle: `u = 0.0643..0.9341` (center `0.4992`), `v = 0.1685..0.5865` (center `0.3775`)
+        // - bronze faceplate + bottom Tolex + feet + floor shadow: `v = 0.59483..1.00000`
+        let baffle_stage = amp_head_unit.sub_rect(
+            0.0643,
+            0.1685,
+            0.8698,
+            0.5865 - 0.1685,
+        );
+        let faceplate_band = amp_head_unit.sub_rect(
+            0.0,
+            CHASSIS_FACEPLATE_TOP_UV,
+            1.0,
+            1.0 - CHASSIS_FACEPLATE_TOP_UV,
+        );
 
         let orig_span = 1.0 - CHASSIS_FACEPLATE_TOP_UV;
         let map_y = |orig_y: f32| {
@@ -371,13 +450,16 @@ impl StageLayout {
         };
         let map_h = |orig_h: f32| (orig_h / orig_span) * faceplate_band.h;
 
+        let jewel_w = amp_head_unit.w * 0.0430;
+        let jewel_h = map_h(0.0890);
+        let control_cy = map_y(0.7140);
         let pilot_jewel = LogicalRect::new(
-            amp_head_unit.x + amp_head_unit.w * 0.06719,
-            map_y(0.7108),
-            amp_head_unit.w * 0.04375,
-            map_h(0.09756),
+            amp_head_unit.x + amp_head_unit.w * 0.1040 - jewel_w * 0.5,
+            control_cy - jewel_h * 0.5,
+            jewel_w,
+            jewel_h,
         );
-        let bottom_bar = stage.sub_rect(0.0, 1.0 - 0.11389, 1.0, 0.11389);
+        let bottom_bar = stage.sub_rect(0.0, 1.0 - 0.09444, 1.0, 0.09444);
 
         Self {
             viewport,
@@ -430,10 +512,8 @@ pub struct TopBarDrumGeometry {
     pub show_drums_bpm: bool,
     pub model_slot: LogicalRect,
     pub cab_slot: LogicalRect,
-    pub tuner_rect: LogicalRect,
-    pub drums_rect: LogicalRect,
-    pub drums_play_rect: LogicalRect,
-    pub drums_bay_rect: LogicalRect,
+    pub preset_manager_rect: LogicalRect,
+    pub os_rect: LogicalRect,
     pub reset_rect: LogicalRect,
     pub cpu_bar_rect: LogicalRect,
     pub cpu_label_left: f32,
@@ -441,8 +521,9 @@ pub struct TopBarDrumGeometry {
     pub use_full_host_status: bool,
 }
 
-/// Computes non-overlapping Zone 1 `top_bar` rects for `AMP`, `CAB`, `TUNER`, `DRUMS` split-button,
-/// host audio status readout, `CPU` bar, and gear/reset button.
+/// Computes non-overlapping Zone 1 `top_bar` rects for `AMP`, `CAB`, `FINE-TUNE ⌄`, `CAB IR ⌄`,
+/// host audio status readout, `OS 1x`, `CPU` bar, and gear/reset button.
+/// (`DRUMS` transport & bay trigger live in the Zone 4 Bottom Bar alongside the Inline Tuner.)
 pub fn compute_top_bar_drum_geometry(
     top_bar: LogicalRect,
     cpu_label_w: f32,
@@ -458,49 +539,34 @@ pub fn compute_top_bar_drum_geometry(
     let slot_h = (h * 0.72).max(24.0);
     let slot_y = cy - slot_h * 0.5;
 
-    // Trimmed AMP/CAB widths (0.212) + 0.048 gap (preserving "CAB" label) frees 76.8px at 960px.
-    let model_slot = LogicalRect::new(top_bar.x + w * 0.188, slot_y, w * 0.212, slot_h);
-    let cab_slot = LogicalRect::new(top_bar.x + w * 0.448, slot_y, w * 0.212, slot_h);
+    // Balanced AMP + CAB + segmented PRESETS (<name>* ⌄ | < | >) cluster in Zone 1 Top Bar.
+    let (model_slot, cab_slot) = if compact_header {
+        let model_w = w * 0.215;
+        let cab_w = w * 0.180;
+        let m = LogicalRect::new(top_bar.x + w * 0.140, slot_y, model_w, slot_h);
+        let c = LogicalRect::new(m.right() + 34.0, slot_y, cab_w, slot_h);
+        (m, c)
+    } else {
+        let model_w = w * 0.215;
+        let cab_w = w * 0.172;
+        let cab_gap = if w < 1200.0 { 38.0 } else { 42.0 };
+        let m = LogicalRect::new(top_bar.x + w * 0.176, slot_y, model_w, slot_h);
+        let c = LogicalRect::new(m.right() + cab_gap, slot_y, cab_w, slot_h);
+        (m, c)
+    };
 
-    let btn_h = (slot_h * 0.88).max(24.0);
+    let btn_h = (slot_h * 0.92).max(24.0);
     let btn_y = cy - btn_h * 0.5;
 
-    let tuner_w = if compact_header {
-        64.0
+    let preset_w = if compact_header {
+        152.0
     } else if w < 1200.0 {
-        72.0
+        172.0
     } else {
-        (w * 0.064).clamp(72.0, 84.0)
+        (w * 0.148).clamp(174.0, 200.0)
     };
-    let tuner_gap = if compact_header {
-        4.0
-    } else if w < 1200.0 {
-        6.0
-    } else {
-        (w * 0.007).clamp(6.0, 9.0)
-    };
-    let tuner_rect = LogicalRect::new(cab_slot.right() + tuner_gap, btn_y, tuner_w, btn_h);
-
-    let drums_gap = if compact_header { 4.0 } else { 5.0 };
-    let drums_w = if !show_drums_bpm {
-        // 960px compact: [Play+LED 26px | DRUMS 62px] = 88px (BPM shown in hover tooltip)
-        88.0
-    } else if w < 1200.0 {
-        // 1120px compact-BPM: [Play+LED 26px | DRUMS 135 90px] = 116px (>= 11px clearance to 192k/2048)
-        116.0
-    } else {
-        // 1280px+ standard: [Play+LED 28px | DRUMS 135 108px] = 136px
-        (w * 0.106).clamp(132.0, 148.0)
-    };
-    let drums_play_w = if w < 1200.0 { 26.0 } else { 28.0 };
-    let drums_rect = LogicalRect::new(tuner_rect.right() + drums_gap, btn_y, drums_w, btn_h);
-    let drums_play_rect = LogicalRect::new(drums_rect.x, drums_rect.y, drums_play_w, btn_h);
-    let drums_bay_rect = LogicalRect::new(
-        drums_rect.x + drums_play_w,
-        drums_rect.y,
-        (drums_w - drums_play_w).max(40.0),
-        btn_h,
-    );
+    let btn_gap = if compact_header { 8.0 } else { 10.0 };
+    let preset_manager_rect = LogicalRect::new(cab_slot.right() + btn_gap, btn_y, preset_w, btn_h);
 
     let right_edge = top_bar.right() - if compact_header { 6.0 } else { pad_x };
     let gear_w = (w * 0.020).max(24.0);
@@ -524,26 +590,35 @@ pub fn compute_top_bar_drum_geometry(
     let cpu_label_gap = if compact_header { 4.0 } else { 6.0 };
     let cpu_label_left = cpu_bar_rect.x - cpu_label_gap - cpu_label_w;
 
-    let host_gap = if compact_header {
-        6.0
+    // Oversampling (`OS 1x/2x/4x`) pill positioned right between `48k/128` and `CPU`.
+    let os_w = if compact_header {
+        40.0
     } else if w < 1200.0 {
-        8.0
+        42.0
     } else {
-        w * 0.011
+        46.0
     };
-    let host_right = cpu_label_left - host_gap;
+    let os_h = (slot_h * 0.80).max(22.0);
+    let os_gap_right = if compact_header { 6.0 } else { 8.0 };
+    let os_rect = LogicalRect::new(
+        cpu_label_left - os_gap_right - os_w,
+        cy - os_h * 0.5,
+        os_w,
+        os_h,
+    );
+
+    let host_gap = if compact_header { 6.0 } else { 8.0 };
+    let host_right = os_rect.x - host_gap;
     let use_full_host_status =
-        !compact_header && (host_right - host_status_full_w >= drums_rect.right() + 8.0);
+        !compact_header && (host_right - host_status_full_w >= preset_manager_rect.right() + 8.0);
 
     TopBarDrumGeometry {
         compact_header,
         show_drums_bpm,
         model_slot,
         cab_slot,
-        tuner_rect,
-        drums_rect,
-        drums_play_rect,
-        drums_bay_rect,
+        preset_manager_rect,
+        os_rect,
         reset_rect,
         cpu_bar_rect,
         cpu_label_left,

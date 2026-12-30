@@ -13,11 +13,13 @@ use std::cell::RefCell;
 #[cfg(target_arch = "wasm32")]
 use std::rc::Rc;
 
-use aidadx_core::pipeline::{ParameterIndex, PARAMETERS};
+use aidadx_core::pipeline::{
+    DrumRuntimeConfig, GateState, ParameterIndex, StepPattern, TunerTelemetrySnapshot, PARAMETERS,
+};
 #[cfg(target_arch = "wasm32")]
 use aidadx_ui::backend::WgpuUiBackend;
-use aidadx_ui::model::{FileSlotKind, ParamEditSink, UiModel};
-use egui::{Event, Modifiers, MouseWheelUnit, PointerButton, Pos2, RawInput, Vec2};
+use aidadx_ui::model::{FileSlotKind, ParamEditSink, RigPresetEntry, UiModel};
+use egui::{Event, Key, Modifiers, MouseWheelUnit, PointerButton, Pos2, RawInput, Vec2};
 #[cfg(target_arch = "wasm32")]
 use egui_wgpu::ScreenDescriptor;
 use serde::Serialize;
@@ -34,8 +36,15 @@ pub const STAGE_HEIGHT: u32 = 720;
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum UiHostEvent {
     ParamChanged { index: u32, plain_value: f32 },
+    ExtendedParamChanged { id: u32, plain_value: f32 },
     BypassChanged { bypassed: bool },
+    InternalBpmChanged { bpm: f64 },
     RequestFileOpen { slot: String },
+    UserPresetsChanged { json: String },
+    DrumAudition { pad: usize, velocity: u8 },
+    DrumPatternChanged { pattern_json: String },
+    DrumConfigChanged { config_json: String },
+    DrumLoadKit { path: String },
 }
 
 /// Collects parameter edits & file slot requests generated during one `egui` frame.
@@ -62,16 +71,49 @@ impl ParamEditSink for WebEditSink {
 
     fn end_edit(&mut self, _index: ParameterIndex) {}
 
+    fn set_extended_parameter(&mut self, id: u32, value: f32) {
+        self.events.push(UiHostEvent::ExtendedParamChanged {
+            id,
+            plain_value: value,
+        });
+    }
+
+    fn set_internal_bpm(&mut self, bpm: f64) {
+        self.events.push(UiHostEvent::InternalBpmChanged { bpm });
+    }
+
     fn open_file_dialog(&mut self, slot: FileSlotKind) {
         let name = match slot {
-            FileSlotKind::NeuralModel => "model",
-            FileSlotKind::CabinetIr => "cabinet",
-            FileSlotKind::DrumMidi => "drum_midi",
-            FileSlotKind::DrumSample(_) => "drum_sample",
-            FileSlotKind::DrumKit => "drum_kit",
+            FileSlotKind::NeuralModel => "model".to_owned(),
+            FileSlotKind::CabinetIr => "cabinet".to_owned(),
+            FileSlotKind::DrumMidi => "drum_midi".to_owned(),
+            FileSlotKind::DrumSample(pad) => format!("drum_sample:{pad}"),
+            FileSlotKind::DrumKit => "drum_kit".to_owned(),
         };
-        self.events.push(UiHostEvent::RequestFileOpen {
-            slot: name.to_owned(),
+        self.events.push(UiHostEvent::RequestFileOpen { slot: name });
+    }
+
+    fn audition_drum_pad(&mut self, pad: usize, velocity: u8) {
+        self.events.push(UiHostEvent::DrumAudition { pad, velocity });
+    }
+
+    fn set_drum_pattern(&mut self, pattern: &StepPattern) {
+        if let Ok(pattern_json) = pattern.to_compact_json() {
+            self.events
+                .push(UiHostEvent::DrumPatternChanged { pattern_json });
+        }
+    }
+
+    fn set_drum_config(&mut self, config: &DrumRuntimeConfig) {
+        if let Ok(config_json) = serde_json::to_string(config) {
+            self.events
+                .push(UiHostEvent::DrumConfigChanged { config_json });
+        }
+    }
+
+    fn load_drum_kit(&mut self, path: &str) {
+        self.events.push(UiHostEvent::DrumLoadKit {
+            path: path.to_owned(),
         });
     }
 }
@@ -86,12 +128,17 @@ pub struct WebUiState {
     pixels_per_point: f32,
     width_px: u32,
     height_px: u32,
+    last_user_presets_json: String,
+    last_drum_beat_pulse: u32,
 }
 
 impl WebUiState {
     pub fn new(width_px: u32, height_px: u32, pixels_per_point: f32) -> Self {
+        let model = UiModel::default();
+        let last_user_presets_json =
+            serde_json::to_string(&model.user_presets).unwrap_or_else(|_| "[]".to_owned());
         Self {
-            model: UiModel::default(),
+            model,
             pending_events: Vec::new(),
             sink: WebEditSink::default(),
             modifiers: Modifiers::NONE,
@@ -99,6 +146,8 @@ impl WebUiState {
             pixels_per_point: pixels_per_point.max(0.5),
             width_px: width_px.max(1),
             height_px: height_px.max(1),
+            last_user_presets_json,
+            last_drum_beat_pulse: 0,
         }
     }
 
@@ -151,6 +200,57 @@ impl WebUiState {
             return;
         }
         self.modifiers.shift = shift;
+    }
+
+    /// Forward DOM keyboard keydown/keyup events (no-op on `mod` variant).
+    pub fn push_key(&mut self, dom_key: &str, pressed: bool) {
+        if IS_MOD_VARIANT {
+            return;
+        }
+        if dom_key == "Shift" {
+            self.modifiers.shift = pressed;
+            return;
+        }
+        let key = match dom_key {
+            "Enter" => Some(Key::Enter),
+            "Escape" => Some(Key::Escape),
+            "Backspace" => Some(Key::Backspace),
+            "Delete" => Some(Key::Delete),
+            "Tab" => Some(Key::Tab),
+            "ArrowLeft" => Some(Key::ArrowLeft),
+            "ArrowRight" => Some(Key::ArrowRight),
+            "ArrowUp" => Some(Key::ArrowUp),
+            "ArrowDown" => Some(Key::ArrowDown),
+            "Home" => Some(Key::Home),
+            "End" => Some(Key::End),
+            " " => Some(Key::Space),
+            _ => None,
+        };
+        if let Some(k) = key {
+            self.pending_events.push(Event::Key {
+                key: k,
+                physical_key: Some(k),
+                pressed,
+                repeat: false,
+                modifiers: self.modifiers,
+            });
+        } else if pressed && dom_key.chars().count() == 1 && !self.modifiers.ctrl && !self.modifiers.command {
+            self.pending_events.push(Event::Text(dom_key.to_owned()));
+        }
+    }
+
+    /// Imports persisted user presets from browser `localStorage` JSON.
+    pub fn import_user_presets_json(&mut self, json: &str) {
+        if let Ok(presets) = serde_json::from_str::<Vec<RigPresetEntry>>(json) {
+            self.model.user_presets = presets;
+            self.last_user_presets_json =
+                serde_json::to_string(&self.model.user_presets).unwrap_or_else(|_| "[]".to_owned());
+        }
+    }
+
+    /// Exports current user presets as JSON for browser `localStorage`.
+    pub fn export_user_presets_json(&self) -> String {
+        serde_json::to_string(&self.model.user_presets).unwrap_or_else(|_| "[]".to_owned())
     }
 
     pub fn set_meters(&mut self, meter_in: f32, meter_out: f32) {
@@ -220,6 +320,81 @@ impl WebUiState {
         }
     }
 
+    pub fn set_extended_param_from_host(&mut self, id: u32, plain_value: f32) {
+        let _ = self.model.params.set_extended_param(id, plain_value);
+    }
+
+    pub fn set_delay_tail_level(&mut self, level: f32) {
+        self.model.outputs.set_delay_tail_level(level);
+        self.model.poll_engine_outputs();
+    }
+
+    pub fn set_reverb_tail_level(&mut self, level: f32) {
+        self.model.outputs.set_reverb_tail_level(level);
+        self.model.poll_engine_outputs();
+    }
+
+    pub fn set_reverb2_tail_level(&mut self, level: f32) {
+        self.model.outputs.set_reverb2_tail_level(level);
+        self.model.poll_engine_outputs();
+    }
+
+    pub fn set_gate_telemetry(&mut self, gain_reduction_db: f32, key_level_db: f32, state: u8) {
+        let gate_state = match state {
+            1 => GateState::HoldRelease,
+            2 => GateState::Open,
+            _ => GateState::Closed,
+        };
+        self.model
+            .outputs
+            .gate()
+            .store(gain_reduction_db, key_level_db, gate_state);
+        self.model.poll_engine_outputs();
+    }
+
+    pub fn set_tuner_telemetry(
+        &mut self,
+        freq_hz: f32,
+        cents: f32,
+        clarity: f32,
+        midi_note: i32,
+        locked: bool,
+    ) {
+        self.model.outputs.tuner().publish(&TunerTelemetrySnapshot {
+            freq_hz,
+            cents,
+            clarity,
+            midi_note,
+            locked,
+        });
+        self.model.poll_engine_outputs();
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn set_drum_telemetry(
+        &mut self,
+        playing: bool,
+        current_step: u32,
+        current_bar: u32,
+        beat_pulse_counter: u32,
+        count_in_remaining: u32,
+        active_voices: u32,
+        pad_hit_mask: u32,
+    ) {
+        let added = beat_pulse_counter.saturating_sub(self.last_drum_beat_pulse);
+        self.last_drum_beat_pulse = beat_pulse_counter;
+        self.model.outputs.drums().publish(
+            playing,
+            current_step,
+            current_bar,
+            added,
+            count_in_remaining,
+            active_voices,
+            pad_hit_mask,
+        );
+        self.model.poll_engine_outputs();
+    }
+
     pub fn set_bypass_from_host(&mut self, bypassed: bool) {
         self.model.params.bypass = bypassed;
     }
@@ -233,7 +408,14 @@ impl WebUiState {
     }
 
     pub fn drain_host_events(&mut self) -> Vec<UiHostEvent> {
-        std::mem::take(&mut self.sink.events)
+        let mut events = std::mem::take(&mut self.sink.events);
+        let cur_json =
+            serde_json::to_string(&self.model.user_presets).unwrap_or_else(|_| "[]".to_owned());
+        if cur_json != self.last_user_presets_json {
+            self.last_user_presets_json = cur_json.clone();
+            events.push(UiHostEvent::UserPresetsChanged { json: cur_json });
+        }
+        events
     }
 }
 
@@ -361,6 +543,18 @@ impl WebUiApp {
         self.state.borrow_mut().set_shift(shift);
     }
 
+    pub fn on_key(&mut self, dom_key: &str, pressed: bool) {
+        self.state.borrow_mut().push_key(dom_key, pressed);
+    }
+
+    pub fn import_user_presets_json(&mut self, json: &str) {
+        self.state.borrow_mut().import_user_presets_json(json);
+    }
+
+    pub fn export_user_presets_json(&self) -> String {
+        self.state.borrow().export_user_presets_json()
+    }
+
     pub fn set_meters(&mut self, meter_in: f32, meter_out: f32) {
         self.state.borrow_mut().set_meters(meter_in, meter_out);
     }
@@ -379,8 +573,67 @@ impl WebUiApp {
             .set_param_from_host(index, plain_value);
     }
 
+    pub fn set_extended_param(&mut self, id: u32, plain_value: f32) {
+        self.state
+            .borrow_mut()
+            .set_extended_param_from_host(id, plain_value);
+    }
+
+    pub fn set_gate_telemetry(&mut self, gain_reduction_db: f32, key_level_db: f32, state: u8) {
+        self.state
+            .borrow_mut()
+            .set_gate_telemetry(gain_reduction_db, key_level_db, state);
+    }
+
+    pub fn set_tuner_telemetry(
+        &mut self,
+        freq_hz: f32,
+        cents: f32,
+        clarity: f32,
+        midi_note: i32,
+        locked: bool,
+    ) {
+        self.state
+            .borrow_mut()
+            .set_tuner_telemetry(freq_hz, cents, clarity, midi_note, locked);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn set_drum_telemetry(
+        &mut self,
+        playing: bool,
+        current_step: u32,
+        current_bar: u32,
+        beat_pulse_counter: u32,
+        count_in_remaining: u32,
+        active_voices: u32,
+        pad_hit_mask: u32,
+    ) {
+        self.state.borrow_mut().set_drum_telemetry(
+            playing,
+            current_step,
+            current_bar,
+            beat_pulse_counter,
+            count_in_remaining,
+            active_voices,
+            pad_hit_mask,
+        );
+    }
+
     pub fn set_bypass(&mut self, bypassed: bool) {
         self.state.borrow_mut().set_bypass_from_host(bypassed);
+    }
+
+    pub fn set_delay_tail_level(&mut self, level: f32) {
+        self.state.borrow_mut().set_delay_tail_level(level);
+    }
+
+    pub fn set_reverb_tail_level(&mut self, level: f32) {
+        self.state.borrow_mut().set_reverb_tail_level(level);
+    }
+
+    pub fn set_reverb2_tail_level(&mut self, level: f32) {
+        self.state.borrow_mut().set_reverb2_tail_level(level);
     }
 
     /// Render one frame and return any outgoing host events as a JSON array string.
@@ -455,5 +708,26 @@ mod tests {
         st.set_meters(0.4, 0.8);
         st.set_model_input_size(3);
         assert_eq!(st.model.model_input_size() as u8, 3);
+    }
+
+    #[test]
+    fn web_ui_state_roundtrips_user_presets_and_emits_storage_event() {
+        let mut st = WebUiState::new(1280, 720, 1.0);
+        assert!(st.model.save_current_rig_preset("Web Lead"));
+        let events = st.drain_host_events();
+        let saved_json = events
+            .iter()
+            .find_map(|e| match e {
+                UiHostEvent::UserPresetsChanged { json } => Some(json.clone()),
+                _ => None,
+            })
+            .expect("UserPresetsChanged event emitted on save");
+
+        let mut fresh = WebUiState::new(1280, 720, 1.0);
+        fresh.import_user_presets_json(&saved_json);
+        assert_eq!(fresh.model.user_presets.len(), 1);
+        assert_eq!(fresh.model.user_presets[0].name, "Web Lead");
+        // No redundant event when unchanged
+        assert!(fresh.drain_host_events().is_empty());
     }
 }
