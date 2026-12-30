@@ -1049,6 +1049,15 @@ impl AidaEngine {
 
         self.process_mono_chain(out, outputs);
 
+        // Render drums off-chain so per-pad Room aux send (Snare/Toms + subtle Crashes, no Kick)
+        // feeds Reverb 1 & Reverb 2 while dry drums sum strictly post-Global-Bypass/TunerMute.
+        let drums_rendered = self.drums.render_block_for_engine(n, outputs.drums());
+        let drum_aux = if drums_rendered {
+            Some(self.drums.reverb_send_buffers(n))
+        } else {
+            None
+        };
+
         // Post-master stereo FX (Delay -> Reverb 1 -> Reverb 2) -> single mono downmix
         // (skipped when all are idle for bit-exact legacy parity).
         let delay_active = !self.delay.is_idle();
@@ -1064,14 +1073,16 @@ impl AidaEngine {
                 outputs.set_delay_tail_level(0.0);
             }
             if reverb_active {
-                self.reverb.process_stereo(out, &mut self.reverb_r[..n]);
+                self.reverb
+                    .process_stereo_with_aux(out, &mut self.reverb_r[..n], drum_aux);
                 outputs.set_reverb_tail_level(self.reverb.tail_level());
             } else {
                 self.reverb.mark_audio_processed();
                 outputs.set_reverb_tail_level(0.0);
             }
             if reverb2_active {
-                self.reverb2.process_stereo(out, &mut self.reverb_r[..n]);
+                self.reverb2
+                    .process_stereo_with_aux(out, &mut self.reverb_r[..n], drum_aux);
                 outputs.set_reverb2_tail_level(self.reverb2.tail_level());
             } else {
                 self.reverb2.mark_audio_processed();
@@ -1111,8 +1122,13 @@ impl AidaEngine {
             self.tuner_mute.process_mono(out);
         }
 
-        // Parallel Drum Machine (strictly post-amp/cab/FX/Global-Bypass/TunerMuteRamp).
-        self.drums.process_add_mono(out, outputs.drums());
+        // Parallel Drum Machine dry sum (strictly post-amp/cab/FX/Global-Bypass/TunerMuteRamp).
+        if drums_rendered {
+            let (dl, dr) = self.drums.dry_buffers(n);
+            for i in 0..n {
+                out[i] += 0.5 * (dl[i] + dr[i]);
+            }
+        }
 
         for &s in out.iter() {
             meter_out = meter_out.max(s.abs());
@@ -1184,7 +1200,16 @@ impl AidaEngine {
         self.process_mono_chain(left, outputs);
         right.copy_from_slice(left);
 
-        // Post-master true stereo delay -> reverb.
+        // Render drums off-chain so per-pad Room aux send (Snare/Toms + subtle Crashes, no Kick)
+        // feeds Reverb 1 & Reverb 2 while dry drums sum strictly post-Global-Bypass/TunerMute.
+        let drums_rendered = self.drums.render_block_for_engine(n, outputs.drums());
+        let drum_aux = if drums_rendered {
+            Some(self.drums.reverb_send_buffers(n))
+        } else {
+            None
+        };
+
+        // Post-master true stereo delay -> reverb 1 -> reverb 2.
         if !self.delay.is_idle() {
             self.delay.process_stereo(left, right);
             outputs.set_delay_tail_level(self.delay.tail_level());
@@ -1194,7 +1219,7 @@ impl AidaEngine {
         }
 
         if !self.reverb.is_idle() {
-            self.reverb.process_stereo(left, right);
+            self.reverb.process_stereo_with_aux(left, right, drum_aux);
             outputs.set_reverb_tail_level(self.reverb.tail_level());
         } else {
             self.reverb.mark_audio_processed();
@@ -1202,7 +1227,7 @@ impl AidaEngine {
         }
 
         if !self.reverb2.is_idle() {
-            self.reverb2.process_stereo(left, right);
+            self.reverb2.process_stereo_with_aux(left, right, drum_aux);
             outputs.set_reverb2_tail_level(self.reverb2.tail_level());
         } else {
             self.reverb2.mark_audio_processed();
@@ -1234,8 +1259,14 @@ impl AidaEngine {
             self.tuner_mute.process_stereo(left, right);
         }
 
-        // Parallel Stereo Drum Machine (strictly post-amp/cab/FX/Global-Bypass/TunerMuteRamp).
-        self.drums.process_add_stereo(left, right, outputs.drums());
+        // Parallel Stereo Drum Machine dry sum (strictly post-amp/cab/FX/Global-Bypass/TunerMuteRamp).
+        if drums_rendered {
+            let (dl, dr) = self.drums.dry_buffers(n);
+            for i in 0..n {
+                left[i] += dl[i];
+                right[i] += dr[i];
+            }
+        }
 
         // Stereo peak output meter.
         for (&l, &r) in left.iter().zip(right.iter()) {

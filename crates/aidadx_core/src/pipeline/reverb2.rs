@@ -769,6 +769,17 @@ impl Reverb2Engine {
 
     /// Processes a stereo audio block in-place. RT-safe (zero allocations).
     pub fn process_stereo(&mut self, left: &mut [f32], right: &mut [f32]) {
+        self.process_stereo_with_aux(left, right, None);
+    }
+
+    /// Processes stereo audio in place, optionally injecting an external stereo aux send
+    /// (e.g. Drum Room send) into the wet Taj Mahal tank **only** without altering the dry path.
+    pub fn process_stereo_with_aux(
+        &mut self,
+        left: &mut [f32],
+        right: &mut [f32],
+        aux_send: Option<(&[f32], &[f32])>,
+    ) {
         let len = left.len().min(right.len());
         if len == 0 {
             return;
@@ -825,8 +836,16 @@ impl Reverb2Engine {
                 let predelay_ms = (self.predelay_smoother.next() - 8.0).max(0.0);
                 let pd_samples = predelay_ms * 0.001 * sr_f32;
 
-                send_l[k] = self.predelay_l.process_zero_latency(il * input_send, pd_samples);
-                send_r[k] = self.predelay_r.process_zero_latency(ir * input_send, pd_samples);
+                let (aux_l, aux_r) = match aux_send {
+                    Some((al, ar)) if n < al.len() && n < ar.len() => {
+                        (sanitize_input(al[n]), sanitize_input(ar[n]))
+                    }
+                    _ => (0.0, 0.0),
+                };
+                send_l[k] =
+                    self.predelay_l.process_zero_latency((il + aux_l) * input_send, pd_samples);
+                send_r[k] =
+                    self.predelay_r.process_zero_latency((ir + aux_r) * input_send, pd_samples);
 
                 mix_buf[k] = mix;
                 in_send_buf[k] = input_send;

@@ -1185,3 +1185,80 @@ fn avl_bundled_drum_kits_load_and_render_audio() {
         }
     }
 }
+
+#[test]
+fn drum_room_routes_snare_toms_and_subtle_crashes_to_reverb1_and_reverb2_without_kick() {
+    // Verify per-pad send weights: Kick & Hi-Hats dry, Snare/Toms full, Crashes lighter.
+    assert_eq!(DrumPad::Kick.reverb_send_weight(), 0.0);
+    assert_eq!(DrumPad::HiHatClosed.reverb_send_weight(), 0.0);
+    assert_eq!(DrumPad::HiHatOpen.reverb_send_weight(), 0.0);
+    assert_eq!(DrumPad::Snare.reverb_send_weight(), 1.0);
+    assert_eq!(DrumPad::RackTom1.reverb_send_weight(), 1.0);
+    assert_eq!(DrumPad::RackTom2.reverb_send_weight(), 1.0);
+    assert_eq!(DrumPad::FloorTom.reverb_send_weight(), 1.0);
+    assert!(
+        DrumPad::CrashL.reverb_send_weight() > 0.0
+            && DrumPad::CrashL.reverb_send_weight() < DrumPad::Snare.reverb_send_weight()
+    );
+    assert!(
+        DrumPad::CrashR.reverb_send_weight() > 0.0
+            && DrumPad::CrashR.reverb_send_weight() < DrumPad::RackTom1.reverb_send_weight()
+    );
+
+    let measure_reverb_tails = |pad: DrumPad, room_pct: f32, rev1_on: bool, rev2_on: bool| -> (f32, f32) {
+        let mut params = ParamSnapshot::new();
+        params.net_bypass = true;
+        params.eq_bypass = true;
+        params.cabsim_bypass = true;
+        params.drums.play = false;
+        params.drums.level_db = 0.0;
+        params.drums.room_pct = room_pct;
+        params.reverb.bypass = !rev1_on;
+        params.reverb.mix = 50.0;
+        params.reverb.decay_s = 2.5;
+        params.reverb2.bypass = !rev2_on;
+        params.reverb2.mix = 50.0;
+        params.reverb2.decay = 65.0;
+
+        let mut engine = AidaEngine::new();
+        let outputs = EngineOutputs::new();
+        engine.prepare(SR, 256, &params);
+        engine.drum_audition_queue().push(pad.index(), 120);
+
+        let mut max_rev1 = 0.0f32;
+        let mut max_rev2 = 0.0f32;
+        let mut l = vec![0.0f32; 256];
+        let mut r = vec![0.0f32; 256];
+        for _ in 0..32 {
+            l.fill(0.0);
+            r.fill(0.0);
+            engine.process_stereo(&mut l, &mut r, &outputs);
+            max_rev1 = max_rev1.max(outputs.reverb_tail_level());
+            max_rev2 = max_rev2.max(outputs.reverb2_tail_level());
+        }
+        (max_rev1, max_rev2)
+    };
+
+    // 1. Kick with ROOM = 100% must never excite Reverb 1 or Reverb 2.
+    let (kick_r1, kick_r2) = measure_reverb_tails(DrumPad::Kick, 100.0, true, true);
+    assert_eq!(kick_r1, 0.0, "Kick must not route into Reverb 1");
+    assert_eq!(kick_r2, 0.0, "Kick must not route into Reverb 2");
+
+    // 2. Snare with ROOM = 0% must not excite Reverb 1 or Reverb 2.
+    let (snare0_r1, snare0_r2) = measure_reverb_tails(DrumPad::Snare, 0.0, true, true);
+    assert_eq!(snare0_r1, 0.0, "ROOM 0% must send nothing to Reverb 1");
+    assert_eq!(snare0_r2, 0.0, "ROOM 0% must send nothing to Reverb 2");
+
+    // 3. Snare, Toms, and Crashes with ROOM = 100% excite both Reverb 1 and Reverb 2.
+    let (snare_r1, snare_r2) = measure_reverb_tails(DrumPad::Snare, 100.0, true, true);
+    assert!(snare_r1 > 1e-3, "Snare must excite Reverb 1 (got {snare_r1})");
+    assert!(snare_r2 > 1e-3, "Snare must excite Reverb 2 (got {snare_r2})");
+
+    let (tom_r1, tom_r2) = measure_reverb_tails(DrumPad::RackTom1, 100.0, true, true);
+    assert!(tom_r1 > 1e-3, "Tom must excite Reverb 1 (got {tom_r1})");
+    assert!(tom_r2 > 1e-3, "Tom must excite Reverb 2 (got {tom_r2})");
+
+    let (crash_r1, crash_r2) = measure_reverb_tails(DrumPad::CrashL, 100.0, true, true);
+    assert!(crash_r1 > 1e-4, "Crash must excite Reverb 1 (got {crash_r1})");
+    assert!(crash_r2 > 1e-4, "Crash must excite Reverb 2 (got {crash_r2})");
+}

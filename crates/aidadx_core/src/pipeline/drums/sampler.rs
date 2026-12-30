@@ -70,9 +70,16 @@ impl DrumVoice {
         }
     }
 
-    /// Renders this voice into `(left, right)` over `0..n` samples.
+    /// Renders this voice into `(left, right)` over `0..n` samples, optionally accumulating
+    /// per-pad weighted reverb send into `(send_l, send_r)`.
     #[inline]
-    fn render(&mut self, kit: &DrumKit, left: &mut [f32], right: &mut [f32]) {
+    fn render_with_send(
+        &mut self,
+        kit: &DrumKit,
+        left: &mut [f32],
+        right: &mut [f32],
+        mut send: Option<(&mut [f32], &mut [f32])>,
+    ) {
         if !self.active {
             return;
         }
@@ -94,6 +101,8 @@ impl DrumVoice {
             self.active = false;
             return;
         }
+        let send_weight = DrumPad::from_index(self.pad as usize)
+            .map_or(0.0, DrumPad::reverb_send_weight);
         let max_phase = sample_len as f64;
         let n = left.len().min(right.len());
         let mut i = 0usize;
@@ -115,8 +124,16 @@ impl DrumVoice {
             }
             let (sl, sr) = sample.sample_at_interp(self.phase);
             let env = self.fade_gain;
-            left[i] += sl * self.gain_l * env;
-            right[i] += sr * self.gain_r * env;
+            let out_l = sl * self.gain_l * env;
+            let out_r = sr * self.gain_r * env;
+            left[i] += out_l;
+            right[i] += out_r;
+            if send_weight > 0.0 {
+                if let Some((ref mut s_l, ref mut s_r)) = send {
+                    s_l[i] += out_l * send_weight;
+                    s_r[i] += out_r * send_weight;
+                }
+            }
 
             self.phase += self.phase_inc;
             if self.fade_step != 0.0 {
@@ -458,6 +475,7 @@ impl DrumSampler {
 
     /// Renders all active voices and steal tails additively into `(left, right)`.
     /// Zero allocations, zero locks.
+    #[allow(dead_code)]
     pub fn render_block(&mut self, kit: &DrumKit, left: &mut [f32], right: &mut [f32]) {
         let n = left.len().min(right.len());
         if n == 0 {
@@ -468,12 +486,49 @@ impl DrumSampler {
 
         for v in &mut self.voices {
             if v.active {
-                v.render(kit, l, r);
+                v.render_with_send(kit, l, r, None);
             }
         }
         for t in &mut self.steal_tails {
             if t.active {
-                t.render(kit, l, r);
+                t.render_with_send(kit, l, r, None);
+            }
+        }
+        self.sample_counter = self.sample_counter.wrapping_add(n as u64);
+    }
+
+    /// Renders all active voices and steal tails additively into `(left, right)` and
+    /// accumulates per-pad weighted reverb send into `(send_l, send_r)`.
+    /// Zero allocations, zero locks.
+    pub fn render_block_with_send(
+        &mut self,
+        kit: &DrumKit,
+        left: &mut [f32],
+        right: &mut [f32],
+        send_l: &mut [f32],
+        send_r: &mut [f32],
+    ) {
+        let n = left
+            .len()
+            .min(right.len())
+            .min(send_l.len())
+            .min(send_r.len());
+        if n == 0 {
+            return;
+        }
+        let l = &mut left[..n];
+        let r = &mut right[..n];
+        let sl = &mut send_l[..n];
+        let sr = &mut send_r[..n];
+
+        for v in &mut self.voices {
+            if v.active {
+                v.render_with_send(kit, l, r, Some((sl, sr)));
+            }
+        }
+        for t in &mut self.steal_tails {
+            if t.active {
+                t.render_with_send(kit, l, r, Some((sl, sr)));
             }
         }
         self.sample_counter = self.sample_counter.wrapping_add(n as u64);

@@ -1944,6 +1944,17 @@ impl VintageReverb {
 
     /// Processes a stereo audio block in-place. RT-safe (zero allocations).
     pub fn process_stereo(&mut self, left: &mut [f32], right: &mut [f32]) {
+        self.process_stereo_with_aux(left, right, None);
+    }
+
+    /// Processes stereo audio in place, optionally injecting an external stereo aux send
+    /// (e.g. Drum Room send) into the wet reverb tank **only** without altering the dry path.
+    pub fn process_stereo_with_aux(
+        &mut self,
+        left: &mut [f32],
+        right: &mut [f32],
+        aux_send: Option<(&[f32], &[f32])>,
+    ) {
         let len = left.len().min(right.len());
         if len == 0 {
             return;
@@ -2042,8 +2053,14 @@ impl VintageReverb {
 
                 // 1. Input send + Pre-Delay (0-sample latency at 0.0 ms).
                 let tank_in_scale = 1.0 - freeze_mix;
-                let send_l = in_l * input_send * tank_in_scale;
-                let send_r = in_r * input_send * tank_in_scale;
+                let (aux_l, aux_r) = match aux_send {
+                    Some((al, ar)) if n < al.len() && n < ar.len() => {
+                        (sanitize_input(al[n]), sanitize_input(ar[n]))
+                    }
+                    _ => (0.0, 0.0),
+                };
+                let send_l = (in_l + aux_l) * input_send * tank_in_scale;
+                let send_r = (in_r + aux_r) * input_send * tank_in_scale;
                 let predelay_samples = predelay_ms * 0.001 * sr_f32;
                 let pd_l = self.predelay_l.process_zero_latency(send_l, predelay_samples);
                 let pd_r = self.predelay_r.process_zero_latency(send_r, predelay_samples);

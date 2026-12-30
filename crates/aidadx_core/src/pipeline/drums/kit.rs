@@ -228,6 +228,29 @@ impl DrumPad {
         }
     }
 
+    /// Relative send weight (`0.0..=1.0`) fed into Reverb 1 & Reverb 2 via the drum `ROOM` knob.
+    ///
+    /// - Kick & Hi-Hats stay dry (`0.0`) for tight low end and crisp articulation.
+    /// - Snare, Sidestick, and Toms get full room send (`0.85..=1.0`).
+    /// - Crashes/China get a lighter touch (`0.35`) and Ride stays subtle (`0.20`).
+    #[inline]
+    pub const fn reverb_send_weight(self) -> f32 {
+        match self {
+            Self::Kick => 0.0,
+            Self::Snare => 1.0,
+            Self::Sidestick => 0.85,
+            Self::HiHatClosed => 0.0,
+            Self::HiHatOpen => 0.0,
+            Self::RackTom1 => 1.0,
+            Self::RackTom2 => 1.0,
+            Self::FloorTom => 1.0,
+            Self::CrashL => 0.35,
+            Self::CrashR => 0.35,
+            Self::Ride => 0.20,
+            Self::China => 0.35,
+        }
+    }
+
     /// Choke group ID (`0` = none, `1` = Hi-Hat, `2` = Crash L, `3` = Crash R / China).
     #[inline]
     pub const fn choke_group(self) -> u8 {

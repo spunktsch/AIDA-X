@@ -271,9 +271,11 @@ pub struct DrumEngine {
     config_slot: Arc<DrumConfigSlot>,
     audition_queue: Arc<AuditionQueue>,
 
-    // Pre-allocated stereo scratch buffers for mixing into AidaEngine
+    // Pre-allocated stereo scratch buffers for dry drums & Reverb 1/2 aux send
     scratch_l: Vec<f32>,
     scratch_r: Vec<f32>,
+    send_l: Vec<f32>,
+    send_r: Vec<f32>,
 
     // Sample-accurate f64 clock state
     was_rolling: bool,
@@ -320,6 +322,8 @@ impl DrumEngine {
             audition_queue: Arc::new(AuditionQueue::new()),
             scratch_l: vec![0.0; 512],
             scratch_r: vec![0.0; 512],
+            send_l: vec![0.0; 512],
+            send_r: vec![0.0; 512],
             was_rolling: false,
             internal_beat: 0.0,
             count_in_active: false,
@@ -344,6 +348,8 @@ impl DrumEngine {
         let cap = max_block_size.max(1);
         self.scratch_l.resize(cap, 0.0);
         self.scratch_r.resize(cap, 0.0);
+        self.send_l.resize(cap, 0.0);
+        self.send_r.resize(cap, 0.0);
         self.sampler.prepare(sr);
         self.bus.prepare(sr);
         self.bus.set_targets(
@@ -588,7 +594,39 @@ impl DrumEngine {
         }
     }
 
-    /// Core zero-alloc block renderer into `(self.scratch_l[..n], self.scratch_r[..n])`.
+    /// Renders `n` frames (`n <= max_block_size`) into internal dry (`scratch_l/r`) and
+    /// Reverb 1/2 aux send (`send_l/r`) buffers. Returns `true` when drums rendered audio,
+    /// or `false` when completely idle (buffers untouched). Zero heap allocations, zero locks.
+    pub fn render_block_for_engine(&mut self, n: usize, telemetry: &AtomicDrumTelemetry) -> bool {
+        self.poll_handoffs();
+        if n == 0 || n > self.scratch_l.len() {
+            return false;
+        }
+        if self.is_idle() {
+            self.was_rolling = false;
+            self.count_in_active = false;
+            telemetry.publish(false, 0, 0, 0, 0, 0, 0);
+            return false;
+        }
+        self.render_into_scratch(n, 0, telemetry);
+        true
+    }
+
+    /// Returns the dry stereo drum buffers rendered by [`Self::render_block_for_engine`].
+    #[inline]
+    pub fn dry_buffers(&self, n: usize) -> (&[f32], &[f32]) {
+        (&self.scratch_l[..n], &self.scratch_r[..n])
+    }
+
+    /// Returns the post-fader weighted Reverb 1 & Reverb 2 aux send buffers rendered by
+    /// [`Self::render_block_for_engine`] (Snare/Toms full, Crashes subtle, Kick dry = 0).
+    #[inline]
+    pub fn reverb_send_buffers(&self, n: usize) -> (&[f32], &[f32]) {
+        (&self.send_l[..n], &self.send_r[..n])
+    }
+
+    /// Core zero-alloc block renderer into `(self.scratch_l[..n], self.scratch_r[..n])`
+    /// and `(self.send_l[..n], self.send_r[..n])`.
     fn render_into_scratch(
         &mut self,
         n: usize,
@@ -597,6 +635,8 @@ impl DrumEngine {
     ) {
         self.scratch_l[..n].fill(0.0);
         self.scratch_r[..n].fill(0.0);
+        self.send_l[..n].fill(0.0);
+        self.send_r[..n].fill(0.0);
 
         // Temporarily detach boxed kit & config so we can mutably borrow `self` cleanly
         // without any cloning or allocation.
@@ -829,11 +869,20 @@ impl DrumEngine {
             }
         }
 
-        // 4. Render polyphonic sampler & Punchy Drum Bus
-        self.sampler
-            .render_block(&kit, &mut self.scratch_l[..n], &mut self.scratch_r[..n]);
-        self.bus
-            .process_stereo(&mut self.scratch_l[..n], &mut self.scratch_r[..n]);
+        // 4. Render polyphonic sampler (dry + per-pad weighted reverb send) & Punchy Drum Bus
+        self.sampler.render_block_with_send(
+            &kit,
+            &mut self.scratch_l[..n],
+            &mut self.scratch_r[..n],
+            &mut self.send_l[..n],
+            &mut self.send_r[..n],
+        );
+        self.bus.process_stereo_with_send(
+            &mut self.scratch_l[..n],
+            &mut self.scratch_r[..n],
+            &mut self.send_l[..n],
+            &mut self.send_r[..n],
+        );
 
         // 5. Restore detached boxes & publish telemetry
         let active_voices = self.sampler.active_voice_count();
