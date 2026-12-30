@@ -468,8 +468,7 @@ public struct AidaStageLayout: Equatable {
 
     public static let faceplateSwitches: [AidaFaceplateSwitchSpec] = [
         AidaFaceplateSwitchSpec(address: 17, topPoleLabel: "ON", bottomPoleLabel: "BYP", xFrac: 0.1580, invertUpPole: false),
-        AidaFaceplateSwitchSpec(address: 4, topPoleLabel: "PRE", bottomPoleLabel: "POST", xFrac: 0.4380, invertUpPole: true),
-        AidaFaceplateSwitchSpec(address: 10, topPoleLabel: "PEAK", bottomPoleLabel: "BP", xFrac: 0.4820, invertUpPole: false),
+        AidaFaceplateSwitchSpec(address: 4, topPoleLabel: "PRE", bottomPoleLabel: "POST", xFrac: 0.4600, invertUpPole: true),
     ]
 
     public static let fineTuneTrims: [AidaFineTuneTrimSpec] = [

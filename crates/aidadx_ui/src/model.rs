@@ -345,9 +345,10 @@ pub struct FaceplateSwitchSpec {
     pub x_frac: f32,
 }
 
-/// Canonical 3 faceplate 3D Acid-Lime pill toggle switches (`ON/BYP` in POWER & INPUT,
-/// `PRE/POST` + `PEAK/BP` as a paired 2-switch bank on the left of TONE STACK).
-pub const FACEPLATE_SWITCHES: [FaceplateSwitchSpec; 3] = [
+/// Canonical 2 faceplate 3D Acid-Lime pill toggle switches (`ON/BYP` in POWER & INPUT,
+/// `PRE/POST` on the left of TONE STACK). `MTYPE` (`PEAK/BP`) is deferred to backlog
+/// (`tickets/ui/backlog/TICKET-044.md`) while keeping the DSP parameter ABI intact.
+pub const FACEPLATE_SWITCHES: [FaceplateSwitchSpec; 2] = [
     FaceplateSwitchSpec {
         param: ParameterIndex::GLOBALBYPASS,
         top_pole_label: "ON",
@@ -358,13 +359,7 @@ pub const FACEPLATE_SWITCHES: [FaceplateSwitchSpec; 3] = [
         param: ParameterIndex::EQPOS,
         top_pole_label: "PRE",
         bottom_pole_label: "POST",
-        x_frac: 0.4380,
-    },
-    FaceplateSwitchSpec {
-        param: ParameterIndex::MTYPE,
-        top_pole_label: "PEAK",
-        bottom_pole_label: "BP",
-        x_frac: 0.4820,
+        x_frac: 0.4600,
     },
 ];
 

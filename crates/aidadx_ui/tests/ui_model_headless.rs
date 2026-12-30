@@ -59,9 +59,9 @@ fn ui_model_binds_all_21_input_parameters_and_formats_canonical_units() {
     let mut model = UiModel::new(outputs);
     let mut sink = RecordingSink::default();
 
-    // Verify all 9 faceplate knobs + 3 switches + 7 fine-tune trims map to non-output core parameters.
+    // Verify all 9 faceplate knobs + 2 switches + 5 fine-tune trims map to non-output core parameters.
     assert_eq!(FACEPLATE_KNOBS.len(), 9);
-    assert_eq!(FACEPLATE_SWITCHES.len(), 3);
+    assert_eq!(FACEPLATE_SWITCHES.len(), 2);
     assert_eq!(FINETUNE_TRIMS.len(), 5);
     for k in &FACEPLATE_KNOBS {
         assert!(!k.param.is_output());

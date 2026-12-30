@@ -24,7 +24,7 @@ public struct AidaEqStageView: View {
                 badgeText: viewModel.plainValue(.eqPos) > 0.5 ? "PRE" : "POST"
             )
 
-            // 3D Acid-Lime bat-handle toggle switches matching Amp Head (`PRE/POST` & `PEAK/BP`)
+            // 3D Acid-Lime bat-handle toggle switch matching Amp Head (`PRE/POST`)
             HStack(spacing: 28) {
                 AidaComp3BatSwitch(
                     viewModel: viewModel,
@@ -32,14 +32,6 @@ public struct AidaEqStageView: View {
                     topPoleLabel: "PRE",
                     bottomPoleLabel: "POST",
                     invertUpPole: true,
-                    switchSize: isCompact ? 34 : 40
-                )
-                AidaComp3BatSwitch(
-                    viewModel: viewModel,
-                    address: AidaParamAddr.mType.rawValue,
-                    topPoleLabel: "PEAK",
-                    bottomPoleLabel: "BP",
-                    invertUpPole: false,
                     switchSize: isCompact ? 34 : 40
                 )
             }

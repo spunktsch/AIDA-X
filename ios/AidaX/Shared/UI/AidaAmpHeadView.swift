@@ -521,19 +521,6 @@ public struct AidaAmpHeadView: View {
                                     )
                                     .frame(maxWidth: .infinity)
 
-                                    AidaComp3BatSwitch(
-                                        viewModel: viewModel,
-                                        address: AidaParamAddr.mType.rawValue,
-                                        topPoleLabel: "PEAK",
-                                        bottomPoleLabel: "BP",
-                                        invertUpPole: false,
-                                        switchSize: switchSize,
-                                        fontSize: switchFont,
-                                        minHitWidth: isIpadPortrait ? 48 : 36,
-                                        minHitHeight: knobSize + 14
-                                    )
-                                    .frame(maxWidth: .infinity)
-
                                     AidaTouchRotaryKnob(
                                         viewModel: viewModel,
                                         addr: .bass,

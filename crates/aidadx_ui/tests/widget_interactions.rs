@@ -72,7 +72,7 @@ mod gpu_widget_event_tests {
     use std::sync::atomic::Ordering;
     use std::sync::Arc;
 
-    use aidadx_core::pipeline::{EngineOutputs, EqPosition, MidType, ParameterIndex};
+    use aidadx_core::pipeline::{EngineOutputs, EqPosition, ParameterIndex};
     use aidadx_ui::app::AidaUiApp;
     use aidadx_ui::model::{FilePresetEntry, FileSlotKind, ParamEditSink, UiModel};
     use aidadx_ui::theme::StageLayout;
@@ -295,20 +295,15 @@ mod gpu_widget_event_tests {
         );
         assert_eq!(model.params.param2, p2_before);
 
-        // 4. Click `PRE/POST` and `PEAK/BP` switches using canonical `FACEPLATE_SWITCHES` positions.
+        // 4. Click `PRE/POST` switch using canonical `FACEPLATE_SWITCHES` position.
         let sw_pre_pos = Pos2::new(
             cab.x + cab.w * aidadx_ui::model::FACEPLATE_SWITCHES[1].x_frac,
             layout.faceplate_y(0.7660),
         );
         click_at(&ctx, &mut app, &mut model, &mut sink, sw_pre_pos);
         assert_eq!(model.params.eq_pos, EqPosition::Pre);
-
-        let sw_mtype_pos = Pos2::new(
-            cab.x + cab.w * aidadx_ui::model::FACEPLATE_SWITCHES[2].x_frac,
-            layout.faceplate_y(0.7660),
-        );
-        click_at(&ctx, &mut app, &mut model, &mut sink, sw_mtype_pos);
-        assert_eq!(model.params.mid_type, MidType::Bandpass);
+        // Settle one frame so the signal-chain bar re-lays out `TONE EQ` into the left slot.
+        run_frame(&ctx, &mut app, &mut model, &mut sink, vec![], Modifiers::NONE);
 
         // 5. Click `TONE EQ` signal-chain pill (in `PRE` mode it moves to the left slot).
         let (eq_pre_x, eq_pre_y) =
