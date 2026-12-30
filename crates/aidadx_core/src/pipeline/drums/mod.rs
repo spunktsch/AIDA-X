@@ -30,7 +30,7 @@ pub use kit::{
 };
 pub use loader::{
     decode_drum_sample_bytes, load_drum_kit_manifest, load_drum_sample_file,
-    SILENCE_TRIM_THRESHOLD,
+    read_drum_kit_manifest_name, SILENCE_TRIM_THRESHOLD,
 };
 pub use midi::{
     parse_smf_bytes, parse_smf_file, quantize_to_grid, remap_midi_note, CompiledGroove,

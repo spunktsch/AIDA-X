@@ -29,6 +29,16 @@ pub fn decode_drum_sample_bytes(
     target_sample_rate: f64,
     trim_silence: bool,
 ) -> Result<DrumSample, DrumLoadError> {
+    decode_drum_sample_bytes_with_options(bytes, target_sample_rate, trim_silence, 0, None)
+}
+
+fn decode_drum_sample_bytes_with_options(
+    bytes: &[u8],
+    target_sample_rate: f64,
+    trim_silence: bool,
+    offset_samples: usize,
+    gain_db: Option<f32>,
+) -> Result<DrumSample, DrumLoadError> {
     if !(target_sample_rate.is_finite() && target_sample_rate > 0.0) {
         return Err(DrumLoadError::InvalidFormat(format!(
             "invalid target sample rate {target_sample_rate}"
@@ -56,8 +66,18 @@ pub fn decode_drum_sample_bytes(
         ));
     }
 
-    // Optional leading-silence trim (< -60 dBFS) before resampling so transient starts at frame 0.
-    if trim_silence {
+    // Apply explicit manifest start offset (at source sample rate) when specified.
+    if offset_samples > 0 {
+        let skip = offset_samples.min(left.len().saturating_sub(1));
+        if skip > 0 {
+            left.drain(0..skip);
+            if let Some(ref mut rv) = right {
+                let rskip = skip.min(rv.len());
+                rv.drain(0..rskip);
+            }
+        }
+    } else if trim_silence {
+        // Optional leading-silence trim (< -60 dBFS) before resampling so transient starts at frame 0.
         trim_leading_silence(&mut left, right.as_mut(), SILENCE_TRIM_THRESHOLD);
         if left.is_empty() {
             return Err(DrumLoadError::Empty(
@@ -77,6 +97,22 @@ pub fn decode_drum_sample_bytes(
         }
     }
 
+    // Apply optional manifest layer level trim off-RT (zero runtime cost on the audio thread).
+    if let Some(db) = gain_db {
+        if db.is_finite() && db.abs() > 1e-4 {
+            let clamped_db = db.clamp(-48.0, 24.0);
+            let linear = 10.0f32.powf(clamped_db / 20.0);
+            for s in &mut left {
+                *s *= linear;
+            }
+            if let Some(ref mut rv) = right {
+                for s in rv.iter_mut() {
+                    *s *= linear;
+                }
+            }
+        }
+    }
+
     Ok(match right {
         Some(rv) => DrumSample::stereo(left, rv, target_sample_rate),
         None => DrumSample::mono(left, target_sample_rate),
@@ -89,6 +125,16 @@ pub fn load_drum_sample_file(
     target_sample_rate: f64,
     trim_silence: bool,
 ) -> Result<DrumSample, DrumLoadError> {
+    load_drum_sample_file_with_options(path, target_sample_rate, trim_silence, 0, None)
+}
+
+fn load_drum_sample_file_with_options(
+    path: &Path,
+    target_sample_rate: f64,
+    trim_silence: bool,
+    offset_samples: usize,
+    gain_db: Option<f32>,
+) -> Result<DrumSample, DrumLoadError> {
     let meta = std::fs::metadata(path).map_err(|e| DrumLoadError::Io(e.to_string()))?;
     if meta.len() > MAX_DRUM_SAMPLE_FILE_BYTES {
         return Err(DrumLoadError::InvalidFormat(format!(
@@ -98,7 +144,13 @@ pub fn load_drum_sample_file(
         )));
     }
     let bytes = std::fs::read(path).map_err(|e| DrumLoadError::Io(e.to_string()))?;
-    decode_drum_sample_bytes(&bytes, target_sample_rate, trim_silence)
+    decode_drum_sample_bytes_with_options(
+        &bytes,
+        target_sample_rate,
+        trim_silence,
+        offset_samples,
+        gain_db,
+    )
 }
 
 /// Validates and resolves a relative sample path from `.aidax-kit.json`, preventing path
@@ -138,6 +190,28 @@ fn resolve_manifest_sample_path(
         )));
     }
     Ok(canonical)
+}
+
+/// Lightweight header-only read of the `"name"` field in a `.aidax-kit.json` manifest
+/// without decoding any audio samples.
+pub fn read_drum_kit_manifest_name(manifest_path: &Path) -> Option<String> {
+    let meta = std::fs::metadata(manifest_path).ok()?;
+    if meta.len() > MAX_DRUM_MANIFEST_BYTES {
+        return None;
+    }
+    let json_text = std::fs::read_to_string(manifest_path).ok()?;
+    #[derive(Deserialize)]
+    struct KitNameHeader {
+        #[serde(default)]
+        name: String,
+    }
+    let header: KitNameHeader = serde_json::from_str(&json_text).ok()?;
+    let trimmed = header.name.trim();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed.to_owned())
+    }
 }
 
 /// Loads a folder-based multi-velocity / round-robin `.aidax-kit.json` manifest off-RT.
@@ -197,8 +271,13 @@ pub fn load_drum_kit_manifest(
             for rel_path in &layer.rr {
                 let sample_path =
                     resolve_manifest_sample_path(base_dir, &canonical_base, rel_path)?;
-                let sample =
-                    load_drum_sample_file(&sample_path, target_sample_rate, trim_silence)?;
+                let sample = load_drum_sample_file_with_options(
+                    &sample_path,
+                    target_sample_rate,
+                    trim_silence,
+                    layer.offset_samples,
+                    layer.gain_db,
+                )?;
                 cumulative_ram_bytes = cumulative_ram_bytes.saturating_add(sample.memory_bytes());
                 if cumulative_ram_bytes > MAX_DRUM_KIT_LOAD_RAM_BYTES {
                     return Err(DrumLoadError::InvalidFormat(format!(
@@ -262,6 +341,10 @@ struct KitLayerManifest {
     vel_min: u8,
     #[serde(default = "default_vel_max")]
     vel_max: u8,
+    #[serde(default)]
+    gain_db: Option<f32>,
+    #[serde(default)]
+    offset_samples: usize,
     rr: Vec<String>,
 }
 

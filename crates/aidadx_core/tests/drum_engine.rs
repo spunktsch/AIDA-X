@@ -1121,3 +1121,67 @@ fn step_pattern_empty_nan_bpm_and_smf_running_status_cancel() {
     );
 }
 
+#[test]
+fn avl_bundled_drum_kits_load_and_render_audio() {
+    let drums_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../files/drums");
+    let expected_kits = [
+        ("Tiny_Black_Pearl.aidax-kit.json", "AVL Tiny Black Pearl"),
+        ("Tiny_Red_Zeppelin.aidax-kit.json", "AVL Tiny Red Zeppelin"),
+        ("Tiny_Blonde_Bop.aidax-kit.json", "AVL Tiny Blonde Bop"),
+        ("Tiny_Buskman.aidax-kit.json", "AVL Tiny Buskman"),
+    ];
+
+    for (filename, expected_name) in expected_kits {
+        let manifest_path = drums_dir.join(filename);
+        let kit = load_drum_kit_manifest(&manifest_path, SR, true)
+            .unwrap_or_else(|e| panic!("failed to load {filename}: {e}"));
+        assert_eq!(kit.name(), expected_name);
+        assert!(
+            !kit.exceeds_desktop_ram_budget(),
+            "{expected_name} exceeded 256 MB desktop RAM budget ({} bytes)",
+            kit.memory_bytes()
+        );
+
+        for pad in DrumPad::ALL {
+            let pad_samples = kit
+                .pad(pad.index())
+                .unwrap_or_else(|| panic!("{expected_name} missing pad {pad:?}"));
+            assert_eq!(
+                pad_samples.layers.len(),
+                5,
+                "{expected_name} pad {:?} expected 5 velocity layers",
+                pad
+            );
+            for layer in &pad_samples.layers {
+                assert!(!layer.rr.is_empty());
+                assert!(!layer.rr[0].is_empty());
+            }
+        }
+
+        // Load kit into DrumEngine and audition every pad at high velocity -> finite non-silent audio.
+        let mut drums = DrumEngine::new(SR);
+        drums.prepare(SR, 512);
+        drums.load_drum_kit(kit);
+        let mut params = DrumParams::new();
+        params.play = false;
+        params.level_db = 0.0;
+        drums.set_params(params);
+
+        let telemetry = AtomicDrumTelemetry::new();
+        for pad in DrumPad::ALL {
+            drums.audition_pad(pad.index(), 118);
+            let mut l = vec![0.0f32; 512];
+            let mut r = vec![0.0f32; 512];
+            drums.process_add_stereo(&mut l, &mut r, &telemetry);
+            let peak = l
+                .iter()
+                .chain(r.iter())
+                .fold(0.0f32, |acc, &v| acc.max(v.abs()));
+            assert!(
+                peak.is_finite() && peak > 1e-4,
+                "{expected_name} pad {:?} produced silent or non-finite audio (peak={peak})",
+                pad
+            );
+        }
+    }
+}
