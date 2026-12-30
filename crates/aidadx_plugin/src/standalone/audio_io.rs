@@ -686,7 +686,7 @@ impl AtomicParamBridge {
             + TUNER_PARAM_COUNT
             + DELAY_PARAM_COUNT
             + REVERB_PARAM_COUNT
-            + DRUM_PARAM_COUNT;
+            + (DRUM_PARAM_COUNT - 1);
         let arr = std::array::from_fn(|i| {
             f32::from_bits(self.extended_values[base + i].load(Ordering::Relaxed))
         });
