@@ -1,0 +1,548 @@
+{
+  "name": "AVL Tiny Black Pearl",
+  "version": 1,
+  "pads": {
+    "kick": {
+      "gm_note": 36,
+      "layers": [
+        {
+          "vel_min": 1,
+          "vel_max": 26,
+          "rr": [
+            "Tiny_Black_Pearl/36-Pearl-22-Kick-1.flac"
+          ],
+          "gain_db": 0.7
+        },
+        {
+          "vel_min": 27,
+          "vel_max": 52,
+          "rr": [
+            "Tiny_Black_Pearl/36-Pearl-22-Kick-2.flac"
+          ],
+          "gain_db": -1.7
+        },
+        {
+          "vel_min": 53,
+          "vel_max": 77,
+          "rr": [
+            "Tiny_Black_Pearl/36-Pearl-22-Kick-3.flac"
+          ],
+          "gain_db": -1.2
+        },
+        {
+          "vel_min": 78,
+          "vel_max": 102,
+          "rr": [
+            "Tiny_Black_Pearl/36-Pearl-22-Kick-4.flac"
+          ],
+          "gain_db": -2.6,
+          "offset_samples": 10
+        },
+        {
+          "vel_min": 103,
+          "vel_max": 127,
+          "rr": [
+            "Tiny_Black_Pearl/36-Pearl-22-Kick-5.flac"
+          ],
+          "gain_db": -2.8
+        }
+      ]
+    },
+    "snare": {
+      "gm_note": 38,
+      "layers": [
+        {
+          "vel_min": 1,
+          "vel_max": 65,
+          "rr": [
+            "Tiny_Black_Pearl/38-Pearl-14-Snare-1.flac"
+          ],
+          "gain_db": 5.7
+        },
+        {
+          "vel_min": 66,
+          "vel_max": 87,
+          "rr": [
+            "Tiny_Black_Pearl/38-Pearl-14-Snare-2.flac"
+          ],
+          "gain_db": -0.2
+        },
+        {
+          "vel_min": 88,
+          "vel_max": 106,
+          "rr": [
+            "Tiny_Black_Pearl/38-Pearl-14-Snare-3.flac"
+          ],
+          "gain_db": -0.9
+        },
+        {
+          "vel_min": 107,
+          "vel_max": 119,
+          "rr": [
+            "Tiny_Black_Pearl/38-Pearl-14-Snare-4.flac"
+          ],
+          "gain_db": -1.2
+        },
+        {
+          "vel_min": 120,
+          "vel_max": 127,
+          "rr": [
+            "Tiny_Black_Pearl/38-Pearl-14-Snare-5.flac"
+          ],
+          "gain_db": -1.4
+        }
+      ]
+    },
+    "sidestick": {
+      "gm_note": 37,
+      "layers": [
+        {
+          "vel_min": 1,
+          "vel_max": 26,
+          "rr": [
+            "Tiny_Black_Pearl/37-Pearl-14-SideStick-1.flac"
+          ],
+          "gain_db": -3.5
+        },
+        {
+          "vel_min": 27,
+          "vel_max": 52,
+          "rr": [
+            "Tiny_Black_Pearl/37-Pearl-14-SideStick-2.flac"
+          ],
+          "gain_db": -3.3
+        },
+        {
+          "vel_min": 53,
+          "vel_max": 77,
+          "rr": [
+            "Tiny_Black_Pearl/37-Pearl-14-SideStick-3.flac"
+          ],
+          "gain_db": -3.8
+        },
+        {
+          "vel_min": 78,
+          "vel_max": 102,
+          "rr": [
+            "Tiny_Black_Pearl/37-Pearl-14-SideStick-4.flac"
+          ],
+          "gain_db": -4.9
+        },
+        {
+          "vel_min": 103,
+          "vel_max": 127,
+          "rr": [
+            "Tiny_Black_Pearl/37-Pearl-14-SideStick-5.flac"
+          ],
+          "gain_db": -6.4
+        }
+      ]
+    },
+    "hh_closed": {
+      "gm_note": 42,
+      "layers": [
+        {
+          "vel_min": 1,
+          "vel_max": 26,
+          "rr": [
+            "Tiny_Black_Pearl/42-Sabian-13-HatClosed-1.flac"
+          ],
+          "gain_db": 4.7
+        },
+        {
+          "vel_min": 27,
+          "vel_max": 52,
+          "rr": [
+            "Tiny_Black_Pearl/42-Sabian-13-HatClosed-2.flac"
+          ],
+          "gain_db": 3.6
+        },
+        {
+          "vel_min": 53,
+          "vel_max": 77,
+          "rr": [
+            "Tiny_Black_Pearl/42-Sabian-13-HatClosed-3.flac"
+          ],
+          "gain_db": -1.8
+        },
+        {
+          "vel_min": 78,
+          "vel_max": 102,
+          "rr": [
+            "Tiny_Black_Pearl/42-Sabian-13-HatClosed-4.flac"
+          ],
+          "gain_db": -3.4
+        },
+        {
+          "vel_min": 103,
+          "vel_max": 127,
+          "rr": [
+            "Tiny_Black_Pearl/42-Sabian-13-HatClosed-5.flac"
+          ],
+          "gain_db": -1.8
+        }
+      ]
+    },
+    "hh_open": {
+      "gm_note": 46,
+      "layers": [
+        {
+          "vel_min": 1,
+          "vel_max": 26,
+          "rr": [
+            "Tiny_Black_Pearl/46-Sabian-13-HatSemi-1.flac"
+          ],
+          "gain_db": -0.5
+        },
+        {
+          "vel_min": 27,
+          "vel_max": 52,
+          "rr": [
+            "Tiny_Black_Pearl/46-Sabian-13-HatSemi-2.flac"
+          ],
+          "gain_db": -2.3
+        },
+        {
+          "vel_min": 53,
+          "vel_max": 77,
+          "rr": [
+            "Tiny_Black_Pearl/46-Sabian-13-HatSemi-3.flac"
+          ],
+          "gain_db": -3.0
+        },
+        {
+          "vel_min": 78,
+          "vel_max": 102,
+          "rr": [
+            "Tiny_Black_Pearl/46-Sabian-13-HatSemi-4.flac"
+          ],
+          "gain_db": -5.4
+        },
+        {
+          "vel_min": 103,
+          "vel_max": 127,
+          "rr": [
+            "Tiny_Black_Pearl/46-Sabian-13-HatSemi-5.flac"
+          ],
+          "gain_db": -4.7
+        }
+      ]
+    },
+    "rack_tom_1": {
+      "gm_note": 48,
+      "layers": [
+        {
+          "vel_min": 1,
+          "vel_max": 26,
+          "rr": [
+            "Tiny_Black_Pearl/47-Pearl-12-TomEdge-1.flac"
+          ],
+          "gain_db": 7.7
+        },
+        {
+          "vel_min": 27,
+          "vel_max": 52,
+          "rr": [
+            "Tiny_Black_Pearl/47-Pearl-12-TomEdge-2.flac"
+          ],
+          "gain_db": 3.7
+        },
+        {
+          "vel_min": 53,
+          "vel_max": 77,
+          "rr": [
+            "Tiny_Black_Pearl/47-Pearl-12-TomEdge-3.flac"
+          ],
+          "gain_db": 2.2
+        },
+        {
+          "vel_min": 78,
+          "vel_max": 102,
+          "rr": [
+            "Tiny_Black_Pearl/47-Pearl-12-TomEdge-4.flac"
+          ],
+          "gain_db": -0.2
+        },
+        {
+          "vel_min": 103,
+          "vel_max": 127,
+          "rr": [
+            "Tiny_Black_Pearl/47-Pearl-12-TomEdge-5.flac"
+          ],
+          "gain_db": -3.1
+        }
+      ]
+    },
+    "rack_tom_2": {
+      "gm_note": 45,
+      "layers": [
+        {
+          "vel_min": 1,
+          "vel_max": 26,
+          "rr": [
+            "Tiny_Black_Pearl/45-Pearl-12-Tom-1.flac"
+          ],
+          "gain_db": 1.6
+        },
+        {
+          "vel_min": 27,
+          "vel_max": 52,
+          "rr": [
+            "Tiny_Black_Pearl/45-Pearl-12-Tom-2.flac"
+          ],
+          "gain_db": -2.4
+        },
+        {
+          "vel_min": 53,
+          "vel_max": 77,
+          "rr": [
+            "Tiny_Black_Pearl/45-Pearl-12-Tom-3.flac"
+          ],
+          "gain_db": -4.3
+        },
+        {
+          "vel_min": 78,
+          "vel_max": 102,
+          "rr": [
+            "Tiny_Black_Pearl/45-Pearl-12-Tom-4.flac"
+          ],
+          "gain_db": -5.0
+        },
+        {
+          "vel_min": 103,
+          "vel_max": 127,
+          "rr": [
+            "Tiny_Black_Pearl/45-Pearl-12-Tom-5.flac"
+          ],
+          "gain_db": -5.9
+        }
+      ]
+    },
+    "floor_tom": {
+      "gm_note": 43,
+      "layers": [
+        {
+          "vel_min": 1,
+          "vel_max": 26,
+          "rr": [
+            "Tiny_Black_Pearl/41-Pearl-16-FloorTom-1.flac"
+          ],
+          "gain_db": 8.9
+        },
+        {
+          "vel_min": 27,
+          "vel_max": 52,
+          "rr": [
+            "Tiny_Black_Pearl/41-Pearl-16-FloorTom-2.flac"
+          ],
+          "gain_db": 4.0
+        },
+        {
+          "vel_min": 53,
+          "vel_max": 77,
+          "rr": [
+            "Tiny_Black_Pearl/41-Pearl-16-FloorTom-3.flac"
+          ],
+          "gain_db": 0.5
+        },
+        {
+          "vel_min": 78,
+          "vel_max": 102,
+          "rr": [
+            "Tiny_Black_Pearl/41-Pearl-16-FloorTom-4.flac"
+          ],
+          "gain_db": -0.6
+        },
+        {
+          "vel_min": 103,
+          "vel_max": 127,
+          "rr": [
+            "Tiny_Black_Pearl/41-Pearl-16-FloorTom-5.flac"
+          ],
+          "gain_db": -2.3,
+          "offset_samples": 1
+        }
+      ]
+    },
+    "crash_l": {
+      "gm_note": 49,
+      "layers": [
+        {
+          "vel_min": 1,
+          "vel_max": 26,
+          "rr": [
+            "Tiny_Black_Pearl/49-SabianAA-16-Crash-1.flac"
+          ],
+          "gain_db": 8.5
+        },
+        {
+          "vel_min": 27,
+          "vel_max": 52,
+          "rr": [
+            "Tiny_Black_Pearl/49-SabianAA-16-Crash-2.flac"
+          ],
+          "gain_db": 7.1
+        },
+        {
+          "vel_min": 53,
+          "vel_max": 77,
+          "rr": [
+            "Tiny_Black_Pearl/49-SabianAA-16-Crash-3.flac"
+          ],
+          "gain_db": -0.4
+        },
+        {
+          "vel_min": 78,
+          "vel_max": 102,
+          "rr": [
+            "Tiny_Black_Pearl/49-SabianAA-16-Crash-4.flac"
+          ],
+          "gain_db": -1.4
+        },
+        {
+          "vel_min": 103,
+          "vel_max": 127,
+          "rr": [
+            "Tiny_Black_Pearl/49-SabianAA-16-Crash-5.flac"
+          ],
+          "gain_db": -4.9
+        }
+      ]
+    },
+    "crash_r": {
+      "gm_note": 57,
+      "layers": [
+        {
+          "vel_min": 1,
+          "vel_max": 26,
+          "rr": [
+            "Tiny_Black_Pearl/57-SabianAAX-17-Crash-1.flac"
+          ],
+          "gain_db": 16.5
+        },
+        {
+          "vel_min": 27,
+          "vel_max": 52,
+          "rr": [
+            "Tiny_Black_Pearl/57-SabianAAX-17-Crash-2.flac"
+          ],
+          "gain_db": 10.2
+        },
+        {
+          "vel_min": 53,
+          "vel_max": 77,
+          "rr": [
+            "Tiny_Black_Pearl/57-SabianAAX-17-Crash-3.flac"
+          ],
+          "gain_db": 4.9
+        },
+        {
+          "vel_min": 78,
+          "vel_max": 102,
+          "rr": [
+            "Tiny_Black_Pearl/57-SabianAAX-17-Crash-4.flac"
+          ],
+          "gain_db": -4.4
+        },
+        {
+          "vel_min": 103,
+          "vel_max": 127,
+          "rr": [
+            "Tiny_Black_Pearl/57-SabianAAX-17-Crash-5.flac"
+          ],
+          "gain_db": -6.6
+        }
+      ]
+    },
+    "ride": {
+      "gm_note": 51,
+      "layers": [
+        {
+          "vel_min": 1,
+          "vel_max": 26,
+          "rr": [
+            "Tiny_Black_Pearl/51-SabianAAX-20-Ride-1.flac"
+          ],
+          "gain_db": 2.0
+        },
+        {
+          "vel_min": 27,
+          "vel_max": 52,
+          "rr": [
+            "Tiny_Black_Pearl/51-SabianAAX-20-Ride-2.flac"
+          ],
+          "gain_db": 0.6
+        },
+        {
+          "vel_min": 53,
+          "vel_max": 77,
+          "rr": [
+            "Tiny_Black_Pearl/51-SabianAAX-20-Ride-3.flac"
+          ],
+          "gain_db": -5.5
+        },
+        {
+          "vel_min": 78,
+          "vel_max": 102,
+          "rr": [
+            "Tiny_Black_Pearl/51-SabianAAX-20-Ride-4.flac"
+          ],
+          "gain_db": -5.4
+        },
+        {
+          "vel_min": 103,
+          "vel_max": 127,
+          "rr": [
+            "Tiny_Black_Pearl/51-SabianAAX-20-Ride-5.flac"
+          ],
+          "gain_db": -6.4
+        }
+      ]
+    },
+    "china": {
+      "gm_note": 52,
+      "layers": [
+        {
+          "vel_min": 1,
+          "vel_max": 26,
+          "rr": [
+            "Tiny_Black_Pearl/55-Zildjian-10-Splash-1.flac"
+          ],
+          "gain_db": -3.9
+        },
+        {
+          "vel_min": 27,
+          "vel_max": 52,
+          "rr": [
+            "Tiny_Black_Pearl/55-Zildjian-10-Splash-2.flac"
+          ],
+          "gain_db": -8.1
+        },
+        {
+          "vel_min": 53,
+          "vel_max": 77,
+          "rr": [
+            "Tiny_Black_Pearl/55-Zildjian-10-Splash-3.flac"
+          ],
+          "gain_db": -8.8
+        },
+        {
+          "vel_min": 78,
+          "vel_max": 102,
+          "rr": [
+            "Tiny_Black_Pearl/55-Zildjian-10-Splash-4.flac"
+          ],
+          "gain_db": -9.6
+        },
+        {
+          "vel_min": 103,
+          "vel_max": 127,
+          "rr": [
+            "Tiny_Black_Pearl/55-Zildjian-10-Splash-5.flac"
+          ],
+          "gain_db": -10.2
+        }
+      ]
+    }
+  }
+}

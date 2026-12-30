@@ -7,6 +7,7 @@
 /build/
 /resources/
 !/files/*.json
+!/files/drums/*.aidax-kit.json
 !/ios/AidaX/AidaXApp/Assets.xcassets/**/Contents.json
 /target/
 /.kilo/worktrees/

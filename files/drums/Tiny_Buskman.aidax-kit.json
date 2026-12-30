@@ -1,0 +1,574 @@
+{
+  "name": "AVL Tiny Buskman",
+  "version": 1,
+  "pads": {
+    "kick": {
+      "gm_note": 36,
+      "layers": [
+        {
+          "vel_min": 1,
+          "vel_max": 26,
+          "rr": [
+            "Tiny_Buskman/36-Meinl-Cajon-Thump-2.flac"
+          ],
+          "gain_db": 11.6,
+          "offset_samples": 80
+        },
+        {
+          "vel_min": 27,
+          "vel_max": 52,
+          "rr": [
+            "Tiny_Buskman/36-Meinl-Cajon-Thump-4.flac"
+          ],
+          "gain_db": 10.4,
+          "offset_samples": 78
+        },
+        {
+          "vel_min": 53,
+          "vel_max": 78,
+          "rr": [
+            "Tiny_Buskman/36-Meinl-Cajon-Thump-6.flac"
+          ],
+          "gain_db": 5.9
+        },
+        {
+          "vel_min": 79,
+          "vel_max": 103,
+          "rr": [
+            "Tiny_Buskman/36-Meinl-Cajon-Thump-8.flac"
+          ],
+          "gain_db": 3.6
+        },
+        {
+          "vel_min": 104,
+          "vel_max": 127,
+          "rr": [
+            "Tiny_Buskman/36-Meinl-Cajon-Thump-10.flac"
+          ],
+          "gain_db": 1.4
+        }
+      ]
+    },
+    "snare": {
+      "gm_note": 38,
+      "layers": [
+        {
+          "vel_min": 1,
+          "vel_max": 26,
+          "rr": [
+            "Tiny_Buskman/38-Meinl-Cajon-Slap-LH-2.flac"
+          ],
+          "gain_db": 22.7
+        },
+        {
+          "vel_min": 27,
+          "vel_max": 52,
+          "rr": [
+            "Tiny_Buskman/38-Meinl-Cajon-Slap-LH-4.flac"
+          ],
+          "gain_db": 10.3
+        },
+        {
+          "vel_min": 53,
+          "vel_max": 78,
+          "rr": [
+            "Tiny_Buskman/38-Meinl-Cajon-Slap-LH-6.flac"
+          ],
+          "gain_db": 8.0
+        },
+        {
+          "vel_min": 79,
+          "vel_max": 103,
+          "rr": [
+            "Tiny_Buskman/38-Meinl-Cajon-Slap-LH-8.flac"
+          ],
+          "gain_db": 8.3,
+          "offset_samples": 210
+        },
+        {
+          "vel_min": 104,
+          "vel_max": 127,
+          "rr": [
+            "Tiny_Buskman/38-Meinl-Cajon-Slap-LH-10.flac"
+          ],
+          "gain_db": 4.6,
+          "offset_samples": 435
+        }
+      ]
+    },
+    "sidestick": {
+      "gm_note": 37,
+      "layers": [
+        {
+          "vel_min": 1,
+          "vel_max": 26,
+          "rr": [
+            "Tiny_Buskman/37-FingerSnaps-2.flac"
+          ],
+          "gain_db": 20.9,
+          "offset_samples": 109
+        },
+        {
+          "vel_min": 27,
+          "vel_max": 52,
+          "rr": [
+            "Tiny_Buskman/37-FingerSnaps-4.flac"
+          ],
+          "gain_db": 4.2,
+          "offset_samples": 559
+        },
+        {
+          "vel_min": 53,
+          "vel_max": 78,
+          "rr": [
+            "Tiny_Buskman/37-FingerSnaps-6.flac"
+          ],
+          "gain_db": 6.4,
+          "offset_samples": 383
+        },
+        {
+          "vel_min": 79,
+          "vel_max": 103,
+          "rr": [
+            "Tiny_Buskman/37-FingerSnaps-8.flac"
+          ],
+          "gain_db": 3.7,
+          "offset_samples": 366
+        },
+        {
+          "vel_min": 104,
+          "vel_max": 127,
+          "rr": [
+            "Tiny_Buskman/37-FingerSnaps-10.flac"
+          ],
+          "gain_db": 4.2,
+          "offset_samples": 325
+        }
+      ]
+    },
+    "hh_closed": {
+      "gm_note": 42,
+      "layers": [
+        {
+          "vel_min": 1,
+          "vel_max": 26,
+          "rr": [
+            "Tiny_Buskman/42-GonBops-Triple-Shaker-2.flac"
+          ],
+          "gain_db": 6.7,
+          "offset_samples": 717
+        },
+        {
+          "vel_min": 27,
+          "vel_max": 52,
+          "rr": [
+            "Tiny_Buskman/42-GonBops-Triple-Shaker-4.flac"
+          ],
+          "gain_db": -1.9,
+          "offset_samples": 181
+        },
+        {
+          "vel_min": 53,
+          "vel_max": 78,
+          "rr": [
+            "Tiny_Buskman/42-GonBops-Triple-Shaker-6.flac"
+          ],
+          "gain_db": -1.7,
+          "offset_samples": 426
+        },
+        {
+          "vel_min": 79,
+          "vel_max": 103,
+          "rr": [
+            "Tiny_Buskman/42-GonBops-Triple-Shaker-8.flac"
+          ],
+          "gain_db": -2.2,
+          "offset_samples": 954
+        },
+        {
+          "vel_min": 104,
+          "vel_max": 127,
+          "rr": [
+            "Tiny_Buskman/42-GonBops-Triple-Shaker-10.flac"
+          ],
+          "gain_db": -5.8,
+          "offset_samples": 733
+        }
+      ]
+    },
+    "hh_open": {
+      "gm_note": 46,
+      "layers": [
+        {
+          "vel_min": 1,
+          "vel_max": 26,
+          "rr": [
+            "Tiny_Buskman/46-GP-Bump-Tambourine-2.flac"
+          ],
+          "gain_db": -3.6,
+          "offset_samples": 270
+        },
+        {
+          "vel_min": 27,
+          "vel_max": 52,
+          "rr": [
+            "Tiny_Buskman/46-GP-Bump-Tambourine-4.flac"
+          ],
+          "gain_db": -6.7,
+          "offset_samples": 226
+        },
+        {
+          "vel_min": 53,
+          "vel_max": 78,
+          "rr": [
+            "Tiny_Buskman/46-GP-Bump-Tambourine-6.flac"
+          ],
+          "gain_db": -6.4,
+          "offset_samples": 461
+        },
+        {
+          "vel_min": 79,
+          "vel_max": 103,
+          "rr": [
+            "Tiny_Buskman/46-GP-Bump-Tambourine-8.flac"
+          ],
+          "gain_db": -9.1,
+          "offset_samples": 355
+        },
+        {
+          "vel_min": 104,
+          "vel_max": 127,
+          "rr": [
+            "Tiny_Buskman/46-GP-Bump-Tambourine-10.flac"
+          ],
+          "gain_db": -10.6,
+          "offset_samples": 408
+        }
+      ]
+    },
+    "rack_tom_1": {
+      "gm_note": 48,
+      "layers": [
+        {
+          "vel_min": 1,
+          "vel_max": 26,
+          "rr": [
+            "Tiny_Buskman/47-Meinl-Conga-Small-RH-2.flac"
+          ],
+          "gain_db": 15.9
+        },
+        {
+          "vel_min": 27,
+          "vel_max": 52,
+          "rr": [
+            "Tiny_Buskman/47-Meinl-Conga-Small-RH-4.flac"
+          ],
+          "gain_db": 11.0
+        },
+        {
+          "vel_min": 53,
+          "vel_max": 78,
+          "rr": [
+            "Tiny_Buskman/47-Meinl-Conga-Small-RH-6.flac"
+          ],
+          "gain_db": 5.4
+        },
+        {
+          "vel_min": 79,
+          "vel_max": 103,
+          "rr": [
+            "Tiny_Buskman/47-Meinl-Conga-Small-RH-8.flac"
+          ],
+          "gain_db": 1.0,
+          "offset_samples": 511
+        },
+        {
+          "vel_min": 104,
+          "vel_max": 127,
+          "rr": [
+            "Tiny_Buskman/47-Meinl-Conga-Small-RH-10.flac"
+          ],
+          "gain_db": -2.4,
+          "offset_samples": 427
+        }
+      ]
+    },
+    "rack_tom_2": {
+      "gm_note": 45,
+      "layers": [
+        {
+          "vel_min": 1,
+          "vel_max": 26,
+          "rr": [
+            "Tiny_Buskman/45-Meinl-Conga-Small-LH-2.flac"
+          ],
+          "gain_db": 16.0
+        },
+        {
+          "vel_min": 27,
+          "vel_max": 52,
+          "rr": [
+            "Tiny_Buskman/45-Meinl-Conga-Small-LH-4.flac"
+          ],
+          "gain_db": 9.8
+        },
+        {
+          "vel_min": 53,
+          "vel_max": 78,
+          "rr": [
+            "Tiny_Buskman/45-Meinl-Conga-Small-LH-6.flac"
+          ],
+          "gain_db": 4.5
+        },
+        {
+          "vel_min": 79,
+          "vel_max": 103,
+          "rr": [
+            "Tiny_Buskman/45-Meinl-Conga-Small-LH-8.flac"
+          ],
+          "gain_db": -0.9
+        },
+        {
+          "vel_min": 104,
+          "vel_max": 127,
+          "rr": [
+            "Tiny_Buskman/45-Meinl-Conga-Small-LH-10.flac"
+          ],
+          "gain_db": -3.7
+        }
+      ]
+    },
+    "floor_tom": {
+      "gm_note": 43,
+      "layers": [
+        {
+          "vel_min": 1,
+          "vel_max": 26,
+          "rr": [
+            "Tiny_Buskman/43-Meinl-Conga-Large-RH-2.flac"
+          ],
+          "gain_db": 19.7
+        },
+        {
+          "vel_min": 27,
+          "vel_max": 52,
+          "rr": [
+            "Tiny_Buskman/43-Meinl-Conga-Large-RH-4.flac"
+          ],
+          "gain_db": 12.8
+        },
+        {
+          "vel_min": 53,
+          "vel_max": 78,
+          "rr": [
+            "Tiny_Buskman/43-Meinl-Conga-Large-RH-6.flac"
+          ],
+          "gain_db": 7.3
+        },
+        {
+          "vel_min": 79,
+          "vel_max": 103,
+          "rr": [
+            "Tiny_Buskman/43-Meinl-Conga-Large-RH-8.flac"
+          ],
+          "gain_db": 0.2,
+          "offset_samples": 437
+        },
+        {
+          "vel_min": 104,
+          "vel_max": 127,
+          "rr": [
+            "Tiny_Buskman/43-Meinl-Conga-Large-RH-10.flac"
+          ],
+          "gain_db": -1.6,
+          "offset_samples": 289
+        }
+      ]
+    },
+    "crash_l": {
+      "gm_note": 49,
+      "layers": [
+        {
+          "vel_min": 1,
+          "vel_max": 26,
+          "rr": [
+            "Tiny_Buskman/49-Paiste-2002-16-Cymbal-2.flac"
+          ],
+          "gain_db": 2.6
+        },
+        {
+          "vel_min": 27,
+          "vel_max": 52,
+          "rr": [
+            "Tiny_Buskman/49-Paiste-2002-16-Cymbal-4.flac"
+          ],
+          "gain_db": 1.6
+        },
+        {
+          "vel_min": 53,
+          "vel_max": 78,
+          "rr": [
+            "Tiny_Buskman/49-Paiste-2002-16-Cymbal-6.flac"
+          ],
+          "gain_db": -2.1
+        },
+        {
+          "vel_min": 79,
+          "vel_max": 103,
+          "rr": [
+            "Tiny_Buskman/49-Paiste-2002-16-Cymbal-8.flac"
+          ],
+          "gain_db": -6.1
+        },
+        {
+          "vel_min": 104,
+          "vel_max": 127,
+          "rr": [
+            "Tiny_Buskman/49-Paiste-2002-16-Cymbal-10.flac"
+          ],
+          "gain_db": -10.6
+        }
+      ]
+    },
+    "crash_r": {
+      "gm_note": 57,
+      "layers": [
+        {
+          "vel_min": 1,
+          "vel_max": 26,
+          "rr": [
+            "Tiny_Buskman/49-Paiste-2002-16-Cymbal-2.flac"
+          ],
+          "gain_db": 2.6
+        },
+        {
+          "vel_min": 27,
+          "vel_max": 52,
+          "rr": [
+            "Tiny_Buskman/49-Paiste-2002-16-Cymbal-4.flac"
+          ],
+          "gain_db": 1.6
+        },
+        {
+          "vel_min": 53,
+          "vel_max": 78,
+          "rr": [
+            "Tiny_Buskman/49-Paiste-2002-16-Cymbal-6.flac"
+          ],
+          "gain_db": -2.1
+        },
+        {
+          "vel_min": 79,
+          "vel_max": 103,
+          "rr": [
+            "Tiny_Buskman/49-Paiste-2002-16-Cymbal-8.flac"
+          ],
+          "gain_db": -6.1
+        },
+        {
+          "vel_min": 104,
+          "vel_max": 127,
+          "rr": [
+            "Tiny_Buskman/49-Paiste-2002-16-Cymbal-10.flac"
+          ],
+          "gain_db": -10.6
+        }
+      ]
+    },
+    "ride": {
+      "gm_note": 51,
+      "layers": [
+        {
+          "vel_min": 1,
+          "vel_max": 26,
+          "rr": [
+            "Tiny_Buskman/46-GP-Bump-Tambourine-2.flac"
+          ],
+          "gain_db": -3.6,
+          "offset_samples": 270
+        },
+        {
+          "vel_min": 27,
+          "vel_max": 52,
+          "rr": [
+            "Tiny_Buskman/46-GP-Bump-Tambourine-4.flac"
+          ],
+          "gain_db": -6.7,
+          "offset_samples": 226
+        },
+        {
+          "vel_min": 53,
+          "vel_max": 78,
+          "rr": [
+            "Tiny_Buskman/46-GP-Bump-Tambourine-6.flac"
+          ],
+          "gain_db": -6.4,
+          "offset_samples": 461
+        },
+        {
+          "vel_min": 79,
+          "vel_max": 103,
+          "rr": [
+            "Tiny_Buskman/46-GP-Bump-Tambourine-8.flac"
+          ],
+          "gain_db": -9.1,
+          "offset_samples": 355
+        },
+        {
+          "vel_min": 104,
+          "vel_max": 127,
+          "rr": [
+            "Tiny_Buskman/46-GP-Bump-Tambourine-10.flac"
+          ],
+          "gain_db": -10.6,
+          "offset_samples": 408
+        }
+      ]
+    },
+    "china": {
+      "gm_note": 52,
+      "layers": [
+        {
+          "vel_min": 1,
+          "vel_max": 26,
+          "rr": [
+            "Tiny_Buskman/49-Paiste-2002-16-Cymbal-2.flac"
+          ],
+          "gain_db": 2.6
+        },
+        {
+          "vel_min": 27,
+          "vel_max": 52,
+          "rr": [
+            "Tiny_Buskman/49-Paiste-2002-16-Cymbal-4.flac"
+          ],
+          "gain_db": 1.6
+        },
+        {
+          "vel_min": 53,
+          "vel_max": 78,
+          "rr": [
+            "Tiny_Buskman/49-Paiste-2002-16-Cymbal-6.flac"
+          ],
+          "gain_db": -2.1
+        },
+        {
+          "vel_min": 79,
+          "vel_max": 103,
+          "rr": [
+            "Tiny_Buskman/49-Paiste-2002-16-Cymbal-8.flac"
+          ],
+          "gain_db": -6.1
+        },
+        {
+          "vel_min": 104,
+          "vel_max": 127,
+          "rr": [
+            "Tiny_Buskman/49-Paiste-2002-16-Cymbal-10.flac"
+          ],
+          "gain_db": -10.6
+        }
+      ]
+    }
+  }
+}
